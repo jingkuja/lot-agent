@@ -567,6 +567,9 @@ async function main() {
     app.on("POST", [
       `${COMIC_DRAMA_API_ROOT}/edits/:id/items/:itemId/lines/:lineId/speech`,
       `${COMIC_DRAMA_API_ROOT}/edits/:id/auto-dialogue`,
+      `${COMIC_DRAMA_API_ROOT}/series/:id/clips/:clipId/pre-tts`,
+      `${COMIC_DRAMA_API_ROOT}/series/:id/clips/:clipId/lines/:lineId/pre-tts/release`,
+      `${COMIC_DRAMA_API_ROOT}/series/:id/pre-tts`,
       `${COMIC_DRAMA_API_ROOT}/voices/audition`,
       `${COMIC_DRAMA_API_ROOT}/voices`,
       `${COMIC_DRAMA_API_ROOT}/voices/character-design`,

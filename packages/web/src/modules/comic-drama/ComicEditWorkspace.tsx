@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  comicTimelineSchema, comicVideoItem, layoutComicTimeline,
+  comicTimelineSchema, comicVideoItem, layoutComicTimeline, planClipPreTtsPlacements,
   type ComicAutoDialoguePlan, type ComicAutoDialogueResult, type ComicEdit, type ComicEditAutoDialogueOverride,
   type ComicEditSource, type ComicTimeline,
 } from "@lot-agent/core/comic-drama";
@@ -733,6 +733,33 @@ export function ComicEditWorkspace({
             revision={project.revision}
             item={item}
             audioMode={source?.audioMode}
+            preTts={source?.preTts}
+            onSwitchTrackSource={mode => {
+              if (mode === "model_sync") {
+                apply({
+                  ...timeline,
+                  video: video.map(entry => entry.id === item.id ? { ...entry, volume: 1 } : entry),
+                  voice: timeline.voice.filter(v => !(v.anchor.kind === "clip" && v.anchor.videoItemId === item.id)),
+                });
+                return;
+              }
+              const hasClipVoice = timeline.voice.some(v => v.anchor.kind === "clip" && v.anchor.videoItemId === item.id);
+              const seeded = !hasClipVoice && source?.preTts
+                ? planClipPreTtsPlacements(source.preTts, item.id, item.outMs - item.inMs, () => crypto.randomUUID())
+                : { voice: [], subtitles: [] };
+              const existingSubLines = new Set(
+                timeline.subtitles
+                  .filter(s => s.anchor.kind === "clip" && s.anchor.videoItemId === item.id && s.lineId)
+                  .map(s => s.lineId!),
+              );
+              const missingSubs = seeded.subtitles.filter(s => !s.lineId || !existingSubLines.has(s.lineId));
+              apply({
+                ...timeline,
+                video: video.map(entry => entry.id === item.id ? { ...entry, volume: 0 } : entry),
+                voice: [...timeline.voice, ...seeded.voice],
+                subtitles: [...timeline.subtitles, ...missingSubs],
+              });
+            }}
             voice={timeline.voice}
             change={(voice, opts) => apply({
               ...timeline,
@@ -914,7 +941,11 @@ function BatchDialogueDialog({
               {plan.nativeAudioClips.map(clip => (
                 <li key={clip.videoItemId}>
                   <span>
-                    {clip.scene || t("未命名分镜")} · {t(clip.audioMode === "native_audio" ? "原生音画" : "参考音频")}
+                    {clip.scene || t("未命名分镜")} · {t(
+                      clip.audioMode === "audio_driven" ? "音频驱动"
+                        : clip.audioMode === "native_audio" ? "原生音画"
+                        : "参考音频",
+                    )}
                     {" · "}{t("{0} 句台词", [clip.lineCount])}
                   </span>
                   <label className="comic-video-replace">

@@ -1,11 +1,17 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { Pool, PoolClient } from "pg";
 import { Hono } from "hono";
 import { OpenaiVideoAdapter, ProviderError, type SpeechProvider } from "@lot-agent/core";
 import {
-  comicDramaClipDraftSchema, comicVideoTakeInput, layoutComicTimeline,
-  type ComicDramaClip, type ComicDramaDetail, type ComicEdit, type ComicGenerationQuote, type ComicTakeInput,
+  comicClipDialogueFingerprint, comicDramaClipDraftSchema, comicVideoTakeInput, layoutComicTimeline,
+  type ComicClipPreTts, type ComicDramaClip, type ComicDramaDetail, type ComicEdit, type ComicGenerationQuote,
+  type ComicTakeInput,
 } from "@lot-agent/core/comic-drama";
+import { inspectMedia } from "../marketing-video/media.js";
+import { stitchComicPreTtsWav } from "./pre-tts-audio.js";
 import { PgComicEdits } from "./edit-repository.js";
 import { editSeriesCast } from "./cast-store.js";
 import { createComicEditRoutes } from "./edit-routes.js";
@@ -1161,5 +1167,399 @@ describe("P1 audio modes: native_audio request flag and editor auto-dialogue ski
     expect(resReplace.mutedVideoItemIds).toEqual([videoItemNative]);
     expect(resReplace.edit.timeline.video.find(v => v.id === videoItemNative)?.volume).toBe(0);
     expect(resReplace.edit.timeline.video.find(v => v.id === videoItemSilent)?.volume).toBe(1);
+  });
+});
+
+function buildPcmWav(durationMs: number, sampleRate = 24_000): Buffer {
+  const numSamples = Math.max(1, Math.round((sampleRate * durationMs) / 1000));
+  const dataBytes = numSamples * 2;
+  const buf = Buffer.alloc(44 + dataBytes);
+  buf.write("RIFF", 0);
+  buf.writeUInt32LE(36 + dataBytes, 4);
+  buf.write("WAVEfmt ", 8);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write("data", 36);
+  buf.writeUInt32LE(dataBytes, 40);
+  return buf;
+}
+
+describe("Pre-TTS duration lock, audio_driven stitching, track isolation, and ownership", () => {
+  it("stitches per-line WAVs with exact lead/tail padding via FFmpeg", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pre-tts-test-"));
+    try {
+      const seg1 = join(dir, "line1.wav");
+      await writeFile(seg1, buildPcmWav(1100));
+      const stitched = await stitchComicPreTtsWav({
+        segments: [{ path: seg1, startMs: 350, durationMs: 1100 }],
+        targetDurationMs: 2200,
+        signal: new AbortController().signal,
+      });
+      const outFile = join(dir, "out.wav");
+      await writeFile(outFile, stitched);
+      const probed = await inspectMedia(outFile, new AbortController().signal);
+      expect(probed.format).toBe("wav");
+      expect(probed.audioCodec).toBe("pcm_s16le");
+      expect(probed.sampleRate).toBe(24000);
+      expect(probed.channels).toBe(1);
+      expect(Math.round(probed.duration * 1000)).toBeGreaterThanOrEqual(2180);
+      expect(Math.round(probed.duration * 1000)).toBeLessThanOrEqual(2220);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("synthesizes clip pre-TTS, locks duration, and shares speech cache with editor at zero extra cost", async () => {
+    const workDir = await mkdtemp(join(tmpdir(), "pre-tts-cache-"));
+    try {
+      const lineId = uuid(970);
+      const shotId = uuid(971);
+      const masterId = uuid(972);
+      const lineWavId = uuid(973);
+      const videoItemId = uuid(974);
+      const editId = uuid(975);
+      const segPath = join(workDir, `${lineWavId}.wav`);
+      await writeFile(segPath, buildPcmWav(3800));
+
+      let seriesRev = 3;
+      let clipRev = 2;
+      let savedDraft: Record<string, unknown> = {
+        schemaVersion: 1,
+        durationMs: 4000,
+        scene: "雨夜门前",
+        shots: [{ id: shotId, framingKey: "medium", movementKey: "fixed", description: "开口", durationShare: 100 }],
+        lines: [{ id: lineId, speaker: null, text: "这把伞先借你。", emotionKey: null, speed: 1 }],
+        videoInputs: { references: [], audioMode: "audio_driven" },
+      };
+
+      const cache = new Map<string, { status: string; mediaId: string | null; durationMs: number | null; attemptId: string | null }>();
+      let uploadCount = 0;
+      const runQuery = async (sql: string, params: unknown[] = []) => {
+        if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [], rowCount: 0 };
+        if (sql.includes("FROM lot_comic_drama.cd_series s") && sql.includes("JOIN lot_comic_drama.cd_clips c")) {
+          return {
+            rows: [{
+              seriesRevision: seriesRev,
+              videoModel: "doubao-seedance-2-0",
+              archivedAt: null,
+              clipRevision: clipRev,
+              draft: savedDraft,
+              characters: [],
+            }],
+            rowCount: 1,
+          };
+        }
+        if (sql.includes("FROM lot_comic_drama.cd_clips c JOIN")) {
+          return { rows: [{ revision: clipRev, draft: savedDraft, characters: [] }], rowCount: 1 };
+        }
+        if (sql.includes("FROM lot_comic_drama.cd_speech_cache c LEFT JOIN")) {
+          const entry = cache.get(`${params[0]}:${params[1]}`);
+          return entry ? { rows: [{ ...entry, activeAttemptId: entry.attemptId }], rowCount: 1 } : { rows: [], rowCount: 0 };
+        }
+        if (sql.includes("INSERT INTO lot_comic_drama.cd_speech_cache")) {
+          cache.set(`${params[0]}:${params[1]}`, {
+            status: "submitting", mediaId: null, durationMs: null, attemptId: String(params[3]),
+          });
+          return { rows: [], rowCount: 1 };
+        }
+        if (sql.includes("UPDATE lot_comic_drama.cd_speech_cache SET status='ready'")) {
+          cache.set(`${params[0]}:${params[1]}`, {
+            status: "ready", mediaId: String(params[2]), durationMs: 3800, attemptId: String(params[4]),
+          });
+          return { rows: [], rowCount: 1 };
+        }
+        if (sql.includes("SELECT revision, archived_at AS \"archivedAt\"") && sql.includes("FOR UPDATE")) {
+          return { rows: [{ revision: seriesRev, archivedAt: null }], rowCount: 1 };
+        }
+        if (sql.includes("SELECT revision, draft FROM lot_comic_drama.cd_clips") && sql.includes("FOR UPDATE")) {
+          return { rows: [{ revision: clipRev, draft: savedDraft }], rowCount: 1 };
+        }
+        if (sql.includes("UPDATE lot_comic_drama.cd_clips") && sql.includes("SET draft=$2")) {
+          savedDraft = params[1] as Record<string, unknown>;
+          clipRev += 1;
+          return {
+            rows: [{ id: clipA, episodeId: seriesId, revision: clipRev, selectionRevision: 1, ordinal: 1, draft: savedDraft }],
+            rowCount: 1,
+          };
+        }
+        if (sql.includes("UPDATE lot_comic_drama.cd_series SET revision=revision+1")) {
+          seriesRev += 1;
+          return { rows: [{ revision: seriesRev }], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      };
+      const pool = {
+        query: vi.fn(runQuery),
+        connect: vi.fn(async () => ({ query: vi.fn(runQuery), release: vi.fn() })),
+      } as unknown as Pool;
+
+      const editState: ComicEdit = {
+        id: editId, seriesId, title: "缓存复用测试", revision: 1, updatedAt: new Date().toISOString(),
+        timeline: {
+          schemaVersion: 1, aspectRatio: "9:16",
+          video: [{ id: videoItemId, takeId: take1, sourceDurationMs: 5000, inMs: 0, outMs: 5000, volume: 0, transitionIn: { kind: "cut", durationMs: 0 } }],
+          voice: [], sfx: [], music: [], subtitles: [],
+        },
+        sources: [{
+          takeId: take1, mediaId: uuid(976), seriesTitle: "S1", clipId: clipA, scene: "雨夜门前",
+          version: 1, durationMs: 5000, aspectRatio: "9:16", adopted: null, audioMode: "audio_driven",
+        }],
+        audioSources: [],
+      };
+      const edits = {
+        get: vi.fn(async () => editState),
+        update: vi.fn(async (_o: string, _id: string, input: { timeline: ComicEdit["timeline"] }) => {
+          editState.revision += 1;
+          editState.timeline = input.timeline;
+          return editState;
+        }),
+      } as unknown as PgComicEdits;
+
+      const media = {
+        assertAvailable: vi.fn(),
+        renderSource: vi.fn(async () => ({ path: segPath, durationMs: 3800 })),
+        upload: vi.fn(async (_req: Request, owner: string, _kind: string, persist: (file: unknown) => Promise<unknown>) => {
+          uploadCount += 1;
+          const isMaster = uploadCount > 1;
+          const id = isMaster ? masterId : lineWavId;
+          const durationMs = isMaster ? 4500 : 3800;
+          return persist({
+            id, owner, storageKey: `${id}.wav`, thumbnailKey: null, mime: "audio/wav",
+            sizeBytes: 12000, hasThumbnail: false, width: null, height: null, durationMs,
+          });
+        }),
+      } as unknown as ComicMediaLibrary;
+
+      const synthesize = vi.fn(async () => ({ audio: buildPcmWav(3800), mime: "audio/wav", gatewayRequestId: "gw-qwen" }));
+      const speech = new ComicEditSpeech(pool, edits, media, {
+        presetModel: "qwen-audio-3.0-tts-plus",
+        ownerSpeech: async () => ({ synthesize } as unknown as SpeechProvider),
+      });
+
+      const first = await speech.synthesizeClipPreTts(
+        ownerId, seriesId, clipA, { expectedSeriesRevision: 3, expectedClipRevision: 2 }, new AbortController().signal,
+      );
+      expect(synthesize).toHaveBeenCalledTimes(1);
+      expect(first.synthesizedCount).toBe(1);
+      expect(first.cachedCount).toBe(0);
+      expect(first.clip.draft.durationMs).toBe(5000);
+      expect(first.preTts.speechDurationMs).toBe(3800);
+      expect(first.preTts.recommendedDurationMs).toBe(5000);
+      expect(first.preTts.masterMediaId).toBe(masterId);
+
+      // Re-running pre-TTS or editor auto-dialogue hits cd_speech_cache at ZERO extra TTS calls!
+      const second = await speech.synthesizeClipPreTts(
+        ownerId, seriesId, clipA,
+        { expectedSeriesRevision: first.seriesRevision, expectedClipRevision: first.clipRevision },
+        new AbortController().signal,
+      );
+      expect(synthesize).toHaveBeenCalledTimes(1);
+      expect(second.cachedCount).toBe(1);
+      expect(second.synthesizedCount).toBe(0);
+
+      const editorRes = await speech.autoDialogue(
+        ownerId, editId,
+        { expectedRevision: 1, includeVoice: true, includeSubtitles: true, overflowMode: "ask" },
+        new AbortController().signal,
+      );
+      expect(synthesize).toHaveBeenCalledTimes(1);
+      expect(editorRes.cachedCount).toBe(1);
+      expect(editorRes.synthesizedCount).toBe(0);
+      expect(editorRes.voicedCount).toBe(1);
+      expect(editorRes.edit.timeline.voice[0].mediaId).toBe(lineWavId);
+    } finally {
+      await rm(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it("prepares audio_driven and locked silent_tts requests correctly", async () => {
+    const media = {
+      videoReference: vi.fn(async (_owner: string, id: string) => `https://cdn.example.invalid/${id}`),
+    };
+    const keyframeMedia = uuid(980);
+    const masterAudioMedia = uuid(981);
+    const lineAudioMedia = uuid(982);
+    const lines = [{ id: uuid(983), speaker: "Lin", text: "台词", emotionKey: null, speed: 1 }];
+    const preTts: ComicClipPreTts = {
+      schemaVersion: 1,
+      dialogueFingerprint: comicClipDialogueFingerprint(lines),
+      masterMediaId: masterAudioMedia,
+      masterDurationMs: 4500,
+      speechDurationMs: 3800,
+      leadMs: 350,
+      tailMs: 350,
+      recommendedDurationMs: 5000,
+      exceedsMaxSeconds: false,
+      lines: [{ lineId: lines[0].id, speaker: "Lin", text: "台词", mediaId: lineAudioMedia, durationMs: 3800, startMs: 350 }],
+      updatedAt: "2026-11-30T10:00:00.000Z",
+    };
+
+    const audioDrivenReq = await prepareComicVideoRequest(media, ownerId, {
+      id: take1,
+      input: {
+        schemaVersion: 1, promptVersion: 1, seriesId, styleKey: "thick_painting", clipId: clipA,
+        clipRevision: 1, seriesRevision: 1, mode: "references", modelId: "doubao-seedance-2-0",
+        aspectRatio: "9:16", resolution: "1080p", durationMs: 5000, firstFrame: null,
+        references: [{
+          kind: "image", label: "opening_frame", mediaId: keyframeMedia, version: 1,
+          mime: "image/png", sizeBytes: 100, width: 720, height: 1280,
+        }],
+        timedReferences: [{
+          kind: "audio", label: "pre_tts_dialogue", mediaId: masterAudioMedia, version: 1,
+          sizeBytes: 12000, durationMs: 4500, mime: "audio/wav", audioCodec: "pcm_s16le",
+          sampleRate: 24000, channels: 1,
+        }],
+        audioMode: "audio_driven",
+        preTts,
+        prompt: "Scene",
+      },
+    });
+    expect(audioDrivenReq.generate_audio).toBe(true);
+    expect(audioDrivenReq.durationSec).toBe(5);
+    expect(audioDrivenReq.reference_audio).toEqual([`https://cdn.example.invalid/${masterAudioMedia}`]);
+    expect(audioDrivenReq.input_reference).toEqual([`https://cdn.example.invalid/${keyframeMedia}`]);
+
+    const silentReq = await prepareComicVideoRequest(media, ownerId, {
+      id: take2,
+      input: {
+        schemaVersion: 1, promptVersion: 1, seriesId, styleKey: "thick_painting", clipId: clipB,
+        clipRevision: 1, seriesRevision: 1, mode: "from_keyframe", modelId: "doubao-seedance-2-0",
+        aspectRatio: "9:16", resolution: "1080p", durationMs: 5000,
+        firstFrame: { takeId: null, mediaId: keyframeMedia, version: 1, mime: "image/png", sizeBytes: 100, width: 720, height: 1280 },
+        references: [],
+        audioMode: "silent_tts",
+        preTts,
+        prompt: "Scene",
+      },
+    });
+    expect(silentReq.generate_audio).toBe(false);
+    expect(silentReq.reference_audio).toBeUndefined();
+    expect(silentReq.durationSec).toBe(5);
+  });
+
+  it("auto-seeds aligned voice + subtitles from preTts in editor and mutes video track only for audio_driven", async () => {
+    const lineId1 = uuid(990);
+    const wavId1 = uuid(991);
+    const masterId = uuid(992);
+    const mediaVid1 = uuid(993);
+    const mediaVid2 = uuid(994);
+    const preTts: ComicClipPreTts = {
+      schemaVersion: 1,
+      dialogueFingerprint: "abcd1234",
+      masterMediaId: masterId,
+      masterDurationMs: 4500,
+      speechDurationMs: 3800,
+      leadMs: 350,
+      tailMs: 350,
+      recommendedDurationMs: 5000,
+      exceedsMaxSeconds: false,
+      lines: [{ lineId: lineId1, speaker: "Lin", text: "干声复用", mediaId: wavId1, durationMs: 3800, startMs: 350 }],
+      updatedAt: "2026-11-30T10:00:00.000Z",
+    };
+
+    const editId = uuid(995);
+    let insertedEdit: Record<string, unknown> | null = null;
+    const sourcesList = [
+      {
+        takeId: take1, mediaId: mediaVid1, seriesTitle: "S1", seriesId, clipId: clipA,
+        scene: "驱动镜头", version: 1, durationMs: 5000, aspectRatio: "9:16", adopted: null,
+        audioMode: "audio_driven", preTts,
+      },
+      {
+        takeId: take2, mediaId: mediaVid2, seriesTitle: "S1", seriesId, clipId: clipB,
+        scene: "后期镜头", version: 1, durationMs: 5000, aspectRatio: "9:16", adopted: null,
+        audioMode: "silent_tts", preTts,
+      },
+    ];
+    const client = {
+      query: vi.fn(async (sql: string, params: unknown[] = []) => {
+        if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [], rowCount: 0 };
+        if (sql.includes("FROM lot_comic_drama.cd_series s") && sql.includes("ARRAY(SELECT adopted_video_take_id")) {
+          return { rows: [{ aspect: "9:16", adopted: [take1, take2] }], rowCount: 1 };
+        }
+        if (sql.includes("FROM lot_comic_drama.cd_takes t JOIN")) {
+          return { rows: sourcesList, rowCount: sourcesList.length };
+        }
+        if (sql.includes("FROM lot_comic_drama.cd_media")) {
+          return { rows: [{ id: wavId1, durationMs: 3800 }], rowCount: 1 };
+        }
+        if (sql.includes("INSERT INTO lot_comic_drama.cd_edits")) {
+          insertedEdit = {
+            id: editId, seriesId, dramaEditTaskId: null, dramaId: uuid(99), dramaTitle: "剧",
+            episodeNo: 1, episodeTitle: "S1", title: params[2], revision: 1, updatedAt: new Date(),
+            dramaArchivedAt: null, timeline: params[3],
+          };
+          return { rows: [{ id: editId }], rowCount: 1 };
+        }
+        if (sql.includes("FROM lot_comic_drama.cd_edits e")) {
+          return { rows: insertedEdit ? [insertedEdit] : [], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      }),
+      release: vi.fn(),
+    } as unknown as PoolClient;
+
+    const edits = new PgComicEdits({ connect: async () => client } as unknown as Pool);
+    const created = await edits.create(ownerId, { title: "轨道隔离测试", seriesId });
+    expect(created.timeline.video).toHaveLength(2);
+    expect(created.timeline.video[0].volume).toBe(0);
+    expect(created.timeline.video[1].volume).toBe(1);
+    expect(created.timeline.voice).toHaveLength(2);
+    expect(created.timeline.subtitles).toHaveLength(2);
+    expect(created.timeline.voice[0].mediaId).toBe(wavId1);
+    expect(created.timeline.voice[0].anchor).toEqual({ kind: "clip", videoItemId: created.timeline.video[0].id, offsetMs: 350 });
+  });
+
+  it("rejects forged or unowned preTts audio media IDs in saveClip", async () => {
+    const client = {
+      query: vi.fn(async (sql: string) => {
+        if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [], rowCount: 0 };
+        if (sql.includes("FROM lot_comic_drama.cd_series WHERE owner_id=$1 AND id=$2")) {
+          return {
+            rows: [{
+              id: seriesId, dramaId: uuid(99), parentId: null, title: "S1", logline: "", seriesGroup: null,
+              episodeNo: 1, styleKey: "thick_painting", aspectRatio: "9:16", videoModel: "doubao-seedance-2-0",
+              revision: 1, archivedAt: null,
+            }],
+            rowCount: 1,
+          };
+        }
+        if (sql.includes("FROM lot_comic_drama.cd_clips WHERE series_id=$1 AND id=$2")) {
+          return {
+            rows: [{
+              id: clipA, episodeId: seriesId, revision: 1, selectionRevision: 1, ordinal: 1,
+              draft: { schemaVersion: 1, durationMs: 5000, scene: "S", shots: [], lines: [] },
+            }],
+            rowCount: 1,
+          };
+        }
+        if (sql.includes("FROM lot_comic_drama.cd_media WHERE owner_id=$1")) {
+          return { rows: [], rowCount: 0 };
+        }
+        return { rows: [], rowCount: 0 };
+      }),
+      release: vi.fn(),
+    } as unknown as PoolClient;
+    const repo = new PgComicDramaRepository({ connect: async () => client } as unknown as Pool);
+    const preTts: ComicClipPreTts = {
+      schemaVersion: 1, dialogueFingerprint: "abcd1234", masterMediaId: uuid(999), masterDurationMs: 4500,
+      speechDurationMs: 3800, leadMs: 350, tailMs: 350, recommendedDurationMs: 5000, exceedsMaxSeconds: false,
+      lines: [{ lineId: uuid(998), speaker: "Lin", text: "台词", mediaId: uuid(997), durationMs: 3800, startMs: 350 }],
+      updatedAt: "2026-11-30T10:00:00.000Z",
+    };
+    await expect(repo.saveClip(ownerId, seriesId, clipA, {
+      expectedRevision: 1,
+      expectedSeriesRevision: 1,
+      draft: comicDramaClipDraftSchema.parse({
+        schemaVersion: 1, durationMs: 5000, scene: "S", shots: [],
+        lines: [{ id: uuid(998), speaker: "Lin", text: "台词", emotionKey: null, speed: 1 }],
+        videoInputs: { references: [], audioMode: "audio_driven", preTts },
+      }),
+    })).rejects.toThrow("INVALID_MATERIAL_REFERENCE");
   });
 });

@@ -1,6 +1,7 @@
 import { comicCastDefaultAppearance, type ComicClipCasting, type ComicSeriesCast } from "./cast.js";
 import {
-  comicVideoDurationSupported, comicVideoModel, comicVideoProfile, mapComicVideoResolution, resolveComicVideoAudioMode,
+  COMIC_PRE_TTS_MIN_DURATION_MARGIN_MS, comicPreTtsFitsDuration, comicVideoDurationSupported, comicVideoModel,
+  comicVideoProfile, isComicPreTtsFresh, mapComicVideoResolution, resolveComicVideoAudioMode,
   type ComicVideoAudioMode, type ComicVideoOperation, type ComicVideoResolution,
 } from "./models.js";
 import type { ComicGenerationMode } from "./generation.js";
@@ -104,6 +105,37 @@ export type ComicClipCheckIssue =
     clipOrdinal: number;
     audioMode: Exclude<ComicVideoAudioMode, "reference_audio">;
     audioCount: number;
+    modelId: string | null;
+  }
+  | {
+    code: "PRE_TTS_NO_LINES";
+    clipId: string;
+    clipOrdinal: number;
+    modelId: string | null;
+  }
+  | {
+    code: "PRE_TTS_REQUIRED";
+    clipId: string;
+    clipOrdinal: number;
+    modelId: string | null;
+  }
+  | {
+    code: "PRE_TTS_STALE";
+    clipId: string;
+    clipOrdinal: number;
+    speechDurationMs: number;
+    recommendedDurationMs: number;
+    modelId: string | null;
+  }
+  | {
+    code: "DURATION_SHORTER_THAN_TTS";
+    clipId: string;
+    clipOrdinal: number;
+    durationMs: number;
+    speechDurationMs: number;
+    minDurationMs: number;
+    recommendedDurationMs: number;
+    exceedsMaxSeconds: boolean;
     modelId: string | null;
   };
 
@@ -308,9 +340,11 @@ export function checkComicClipIssues(
     });
   }
 
-  // 3. Estimated dialogue duration exceeds clip durationMs
+  // 3. Dialogue duration check (prefer exact pre-TTS measurement over heuristic estimate when fresh)
+  const preTts = clip.draft.videoInputs?.preTts;
+  const preTtsFresh = isComicPreTtsFresh(clip.draft.lines, preTts);
   const estimatedMs = estimateComicDialogueMs(clip.draft.lines);
-  if (estimatedMs > clip.draft.durationMs) {
+  if (!preTtsFresh && estimatedMs > clip.draft.durationMs) {
     issues.push({
       code: "DIALOGUE_TOO_LONG",
       clipId: clip.id,
@@ -363,9 +397,15 @@ export function checkComicClipIssues(
   if (profile) {
     const videoInputs = clip.draft.videoInputs;
     const manualRefs = videoInputs?.references ?? [];
-    const audioCount = manualRefs.filter(ref => ref.kind === "audio").length;
+    const manualAudioCount = manualRefs.filter(ref => ref.kind === "audio").length;
     const videoCount = manualRefs.filter(ref => ref.kind === "video").length;
-    const totalFiles = count + audioCount + videoCount;
+    const hasSpokenLines = clip.draft.lines.some(entry => entry.text.trim().length > 0);
+    const effectiveAudioMode = resolveComicVideoAudioMode(videoInputs?.audioMode, manualAudioCount > 0);
+    const hasAutoPreTtsAudio = effectiveAudioMode === "audio_driven" && preTtsFresh;
+    const audioCount = manualAudioCount + (hasAutoPreTtsAudio ? 1 : 0);
+    const hasApprovedKeyframe = Boolean(clip.progress?.keyframeApproved && clip.progress?.keyframeMediaId);
+    const effectiveImageCount = count + (effectiveAudioMode === "audio_driven" && hasApprovedKeyframe ? 1 : 0);
+    const totalFiles = effectiveImageCount + audioCount + videoCount;
 
     if (!comicVideoDurationSupported(clip.draft.durationMs, profile)) {
       issues.push({
@@ -425,7 +465,7 @@ export function checkComicClipIssues(
       });
     }
 
-    if (audioCount > 0 && !profile.referenceMedia.audioOnly && count === 0 && videoCount === 0) {
+    if (audioCount > 0 && !profile.referenceMedia.audioOnly && effectiveImageCount === 0 && videoCount === 0) {
       issues.push({
         code: "AUDIO_ONLY_UNSUPPORTED",
         clipId: clip.id,
@@ -435,21 +475,61 @@ export function checkComicClipIssues(
       });
     }
 
-    const effectiveAudioMode = resolveComicVideoAudioMode(videoInputs?.audioMode, audioCount > 0);
-    if (effectiveAudioMode === "reference_audio" && audioCount === 0) {
+    if (effectiveAudioMode === "reference_audio" && manualAudioCount === 0) {
       issues.push({
         code: "AUDIO_REFERENCE_REQUIRED",
         clipId: clip.id,
         clipOrdinal: clip.ordinal,
         modelId: series.videoModel,
       });
-    } else if ((videoInputs?.audioMode === "silent_tts" || videoInputs?.audioMode === "native_audio") && audioCount > 0) {
+    } else if (effectiveAudioMode === "audio_driven") {
+      if (!hasSpokenLines) {
+        issues.push({
+          code: "PRE_TTS_NO_LINES",
+          clipId: clip.id,
+          clipOrdinal: clip.ordinal,
+          modelId: series.videoModel,
+        });
+      } else if (!preTts) {
+        issues.push({
+          code: "PRE_TTS_REQUIRED",
+          clipId: clip.id,
+          clipOrdinal: clip.ordinal,
+          modelId: series.videoModel,
+        });
+      } else if (!preTtsFresh) {
+        issues.push({
+          code: "PRE_TTS_STALE",
+          clipId: clip.id,
+          clipOrdinal: clip.ordinal,
+          speechDurationMs: preTts.speechDurationMs,
+          recommendedDurationMs: preTts.recommendedDurationMs,
+          modelId: series.videoModel,
+        });
+      }
+    } else if ((videoInputs?.audioMode === "silent_tts" || videoInputs?.audioMode === "native_audio")
+      && manualAudioCount > 0) {
       issues.push({
         code: "AUDIO_MODE_CONFLICT",
         clipId: clip.id,
         clipOrdinal: clip.ordinal,
         audioMode: videoInputs.audioMode,
-        audioCount,
+        audioCount: manualAudioCount,
+        modelId: series.videoModel,
+      });
+    }
+
+    if (preTts && preTtsFresh && !videoInputs?.sourceDuration
+      && !comicPreTtsFitsDuration(clip.draft.durationMs, preTts)) {
+      issues.push({
+        code: "DURATION_SHORTER_THAN_TTS",
+        clipId: clip.id,
+        clipOrdinal: clip.ordinal,
+        durationMs: clip.draft.durationMs,
+        speechDurationMs: preTts.speechDurationMs,
+        minDurationMs: preTts.speechDurationMs + COMIC_PRE_TTS_MIN_DURATION_MARGIN_MS,
+        recommendedDurationMs: preTts.recommendedDurationMs,
+        exceedsMaxSeconds: preTts.exceedsMaxSeconds || preTts.recommendedDurationMs > profile.shotMaxSeconds * 1000,
         modelId: series.videoModel,
       });
     }

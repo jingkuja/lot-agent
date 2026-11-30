@@ -1,7 +1,8 @@
 import { z } from "zod";
 import {
-  comicVideoAudioModes, comicVideoDurationSupported, comicVideoProfile, comicVideoResolutions, resolveComicVideoAudioMode,
-  type ComicVideoAudioMode,
+  COMIC_PRE_TTS_MIN_DURATION_MARGIN_MS, comicClipPreTtsSchema, comicPreTtsFitsDuration, comicVideoAudioModes,
+  comicVideoDurationSupported, comicVideoProfile, comicVideoResolutions, isComicPreTtsFresh, resolveComicVideoAudioMode,
+  type ComicClipPreTts, type ComicVideoAudioMode,
 } from "./models.js";
 import { comicCastAsset, comicCastReferenceAsset, type ComicSeriesCast } from "./cast.js";
 import { resolveComicReferenceCast } from "./checks.js";
@@ -93,6 +94,7 @@ export const comicFrozenGenerationSchema = z.object({
   timedReferences: z.array(timedMedia).max(20).optional(),
   sourceDuration: z.literal(true).optional(),
   audioMode: z.enum(comicVideoAudioModes).optional(),
+  preTts: comicClipPreTtsSchema.optional(),
 }).strict().refine(item => !!item.firstFrame === (item.mode === "from_keyframe"));
 
 export type ComicGenerationImage = z.infer<typeof image>;
@@ -236,6 +238,7 @@ export type ComicVideoTake = ComicTake & {
   posterMediaId?: string | null;
   clipSelectionRevision?: number | null;
   audioMode?: ComicVideoAudioMode;
+  preTts?: ComicClipPreTts | null;
 };
 export type ComicVideoHistory = { entries: ComicVideoTake[]; nextCursor: string | null };
 export type ComicVideoReceipt = {
@@ -246,7 +249,8 @@ export type ComicGenerationIssue = {
   code: "MODEL_UNAVAILABLE" | "DURATION_UNSUPPORTED" | "NO_SHOTS" | "KEYFRAME_NOT_CONFIRMED" |
     "CAST_REFERENCE_MISSING" | "REFERENCE_LIMIT" | "REFERENCE_UNSUPPORTED" | "REFERENCE_MODE_CONFLICT" |
     "PROMPT_TOO_LONG" | "PROMPT_REFERENCE_UNBOUND" | "REFERENCE_UNVERIFIED" | "RESOLUTION_UNSUPPORTED" |
-    "VIDEO_SOURCE_REQUIRED" | "VIDEO_MODE_UNSUPPORTED" | "INVALID_GENERATION_REFERENCE" | "AUDIO_REFERENCE_REQUIRED";
+    "VIDEO_SOURCE_REQUIRED" | "VIDEO_MODE_UNSUPPORTED" | "INVALID_GENERATION_REFERENCE" | "AUDIO_REFERENCE_REQUIRED" |
+    "AUDIO_ONLY_UNSUPPORTED" | "PRE_TTS_REQUIRED" | "PRE_TTS_STALE" | "PRE_TTS_NO_LINES" | "DURATION_SHORTER_THAN_TTS";
   characterId?: string;
   mediaId?: string;
   label?: string;
@@ -259,7 +263,10 @@ export type ComicGenerationIssue = {
 type ComicGenerationField = "outputSeconds" | "images" | "audio" | "videos" | "files" | "seconds" | "audioSeconds" | "videoSeconds" |
   "bytes" | "edge" | "aspect" | "fps" | "pixels" | "format" | "codec" | "resolution" | "prompt" | "videoMode" | "audioMode";
 export type ComicGenerationNotice = {
-  code: "PROMPT_LIMIT_UNVERIFIED" | "PROMPT_RECOMMENDATION"; actual?: number; max?: number; unit?: "chars" | "words";
+  code: "PROMPT_LIMIT_UNVERIFIED" | "PROMPT_RECOMMENDATION" | "PRE_TTS_RECOMMENDED";
+  actual?: number;
+  max?: number;
+  unit?: "chars" | "words";
 };
 
 function frozenImage({ mediaId, version, mime, sizeBytes, width, height }: ComicGenerationImage): ComicGenerationImage {
@@ -279,6 +286,8 @@ type ResolvedInputs = {
   visualReferences?: readonly ComicGenerationReference[];
   lastFrame?: ComicGenerationImage;
   timedReferences?: ComicGenerationTimedMedia[];
+  preTtsAudio?: ComicGenerationTimedMedia;
+  keyframeAsReference?: ComicGenerationImage;
 };
 
 export function buildComicGenerationInput(input: ResolvedInputs):
@@ -332,9 +341,30 @@ export function buildComicGenerationInput(input: ResolvedInputs):
     descriptions.push(`${tag(references.length)} is the ${reference.kind} reference: ${reference.label}.`);
     references.push({ ...frozenImage(reference), kind: reference.kind, label: reference.label });
   }
-  const timedReferences = input.timedReferences ?? [];
-  const hasReferenceAudio = timedReferences.some(ref => ref.kind === "audio");
-  const audioMode = isVideo ? resolveComicVideoAudioMode(draft.videoInputs?.audioMode, hasReferenceAudio) : undefined;
+  if (useVideoReferences && input.keyframeAsReference
+    && !references.some(entry => entry.mediaId === input.keyframeAsReference!.mediaId)) {
+    descriptions.push(`${tag(references.length)} is the opening frame composition reference.`);
+    references.push({ ...frozenImage(input.keyframeAsReference), kind: "image", label: "opening_frame" });
+  }
+  const explicitTimed = input.timedReferences ?? [];
+  const preTts = draft.videoInputs?.preTts;
+  const preTtsFresh = isComicPreTtsFresh(draft.lines, preTts);
+  const spokenLineCount = draft.lines.filter(entry => entry.text.trim().length > 0).length;
+  const hasExplicitAudio = explicitTimed.some(ref => ref.kind === "audio");
+  const audioMode = isVideo ? resolveComicVideoAudioMode(draft.videoInputs?.audioMode, hasExplicitAudio) : undefined;
+  const timedReferences = audioMode === "audio_driven" && !strictFirstFrame && input.preTtsAudio
+    && !explicitTimed.some(ref => ref.mediaId === input.preTtsAudio!.mediaId)
+    ? [...explicitTimed, input.preTtsAudio]
+    : explicitTimed;
+  if (isVideo && audioMode === "audio_driven") {
+    if (!spokenLineCount) {
+      issues.push({ code: "PRE_TTS_NO_LINES", field: "audioMode" });
+    } else if (!preTts) {
+      issues.push({ code: "PRE_TTS_REQUIRED", field: "audioMode" });
+    } else if (!preTtsFresh) {
+      issues.push({ code: "PRE_TTS_STALE", field: "audioMode" });
+    }
+  }
   for (const kind of ["audio", "video"] as const) {
     timedReferences.filter(ref => ref.kind === kind).forEach((ref, index) => {
       const name = kind === "audio" ? "Audio" : "Video";
@@ -343,13 +373,18 @@ export function buildComicGenerationInput(input: ResolvedInputs):
     });
   }
   const style = input.styleDescription ?? comicSystemDictionary.style.find(item => item.key === series.styleKey)?.labels.en ?? series.styleKey;
+  const audioPromptLines = audioMode === "native_audio"
+    ? ["Generate synchronized spoken dialogue and natural ambient audio matching the scene and lines."]
+    : audioMode === "audio_driven"
+      ? ["Synchronize facial expressions and lip movements tightly to the reference dialogue audio track."]
+      : [];
   const prompt = [
     `Create a ${series.aspectRatio} comic drama ${isVideo ? "clip" : "opening frame"}. Visual style: ${style}.`,
     ...(firstFrame || forecastFirstFrame ? ["Start from the supplied first frame and preserve its composition."] : []),
     ...(lastFrame ? ["End on the supplied last frame."] : []),
     ...(mode === "edit" ? ["Edit the supplied source video according to the following shots and dialogue."] : []),
     ...(mode === "extend" ? ["Continue the supplied source video according to the following shots and dialogue."] : []),
-    ...(audioMode === "native_audio" ? ["Generate synchronized spoken dialogue and natural ambient audio matching the scene and lines."] : []),
+    ...audioPromptLines,
     "Keep each character's appearance and outfit consistent. Keep reference identities separate.",
     ...descriptions,
     ...(draft.scene ? [`Scene: ${draft.scene}.`] : []),
@@ -369,8 +404,14 @@ export function buildComicGenerationInput(input: ResolvedInputs):
     ...(timedReferences.length ? { timedReferences } : {}),
     ...(sourceDuration ? { sourceDuration: true } : {}),
     ...(audioMode ? { audioMode } : {}),
+    ...(isVideo && preTts && preTtsFresh ? { preTts } : {}),
   };
-  if (isVideo && profile) issues.push(...validateComicVideoInput(frozen, profile, forecastFirstFrame));
+  if (isVideo && profile) {
+    const validated = validateComicVideoInput(frozen, profile, forecastFirstFrame);
+    const hasPreTtsIssue = issues.some(issue =>
+      issue.code === "PRE_TTS_REQUIRED" || issue.code === "PRE_TTS_STALE" || issue.code === "PRE_TTS_NO_LINES");
+    issues.push(...(hasPreTtsIssue ? validated.filter(issue => issue.code !== "PRE_TTS_REQUIRED") : validated));
+  }
   return issues.length ? { ok: false, issues } : { ok: true, input: frozen };
 }
 
@@ -401,16 +442,50 @@ export function validateComicVideoInput(
     issues.push({ code: "RESOLUTION_UNSUPPORTED", field: "resolution", actual: input.resolution, allowed: profile.resolutions.join(" / ") });
   }
   if ((hasFirstFrame || lastFrame) && (references.length || timedReferences.length) || lastFrame && !hasFirstFrame
-    || firstFrame && mode !== "from_keyframe"
-    || audio.length && !rules.audioOnly && !references.length && !videos.length) {
+    || firstFrame && mode !== "from_keyframe") {
     issues.push({ code: "REFERENCE_MODE_CONFLICT" });
+  }
+  if (audio.length && !rules.audioOnly && !references.length && !videos.length) {
+    issues.push({ code: "REFERENCE_MODE_CONFLICT" });
+    issues.push({ code: "AUDIO_ONLY_UNSUPPORTED", field: "audioMode", actual: audio.length });
   }
   const effectiveAudioMode = resolveComicVideoAudioMode(input.audioMode, audio.length > 0);
   if (effectiveAudioMode === "reference_audio" && !audio.length) {
     issues.push({ code: "AUDIO_REFERENCE_REQUIRED", field: "audioMode", actual: 0, min: 1 });
   }
+  if (effectiveAudioMode === "audio_driven") {
+    if (mode === "from_keyframe") {
+      issues.push({ code: "REFERENCE_MODE_CONFLICT", field: "audioMode", actual: mode });
+    }
+    if (!input.preTts) {
+      issues.push({ code: "PRE_TTS_REQUIRED", field: "audioMode" });
+    } else {
+      if (!sourceDuration && !comicPreTtsFitsDuration(durationMs, input.preTts)) {
+        issues.push({
+          code: "DURATION_SHORTER_THAN_TTS",
+          field: "outputSeconds",
+          actual: durationMs / 1000,
+          min: Math.ceil((input.preTts.speechDurationMs + COMIC_PRE_TTS_MIN_DURATION_MARGIN_MS) / 1000),
+          max: profile.shotMaxSeconds,
+        });
+      }
+      if (!audio.length) {
+        issues.push({ code: "AUDIO_REFERENCE_REQUIRED", field: "audioMode", actual: 0, min: 1 });
+      }
+    }
+  }
   if ((input.audioMode === "silent_tts" || input.audioMode === "native_audio") && audio.length > 0) {
     issues.push({ code: "REFERENCE_MODE_CONFLICT", field: "audioMode", actual: input.audioMode });
+  }
+  if (effectiveAudioMode === "silent_tts" && !sourceDuration && input.preTts
+    && !comicPreTtsFitsDuration(durationMs, input.preTts)) {
+    issues.push({
+      code: "DURATION_SHORTER_THAN_TTS",
+      field: "outputSeconds",
+      actual: durationMs / 1000,
+      min: Math.ceil((input.preTts.speechDurationMs + COMIC_PRE_TTS_MIN_DURATION_MARGIN_MS) / 1000),
+      max: profile.shotMaxSeconds,
+    });
   }
   if ((mode === "edit" || mode === "extend") && videos.length !== 1) {
     issues.push({ code: "VIDEO_SOURCE_REQUIRED", field: "videos", actual: videos.length, min: 1, max: 1 });
@@ -477,10 +552,17 @@ export function validateComicVideoInput(
   return issues;
 }
 
-export function comicVideoPromptNotices(input: ComicFrozenGenerationInput): ComicGenerationNotice[] {
+export function comicVideoPromptNotices(
+  input: ComicFrozenGenerationInput,
+  context?: { hasSpokenLines?: boolean },
+): ComicGenerationNotice[] {
   const profile = comicVideoProfile(input.modelId);
   const notices: ComicGenerationNotice[] = [];
   if (profile?.promptLimitUnverified) notices.push({ code: "PROMPT_LIMIT_UNVERIFIED" });
+  const hasSpokenLines = context?.hasSpokenLines ?? /^Dialogue \(/m.test(input.prompt);
+  if (input.audioMode === "silent_tts" && !input.preTts && hasSpokenLines) {
+    notices.push({ code: "PRE_TTS_RECOMMENDED" });
+  }
   if (profile?.promptRecommendation) {
     const { chineseChars, englishWords } = profile.promptRecommendation;
     const chars = [...input.prompt.matchAll(/\p{Script=Han}/gu)].length;

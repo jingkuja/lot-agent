@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  type ComicLibraryVoice, type ComicLibraryVoiceChoices,
+  type ComicClipPreTts, type ComicLibraryVoice, type ComicLibraryVoiceChoices,
   type ComicSpeechLines, type ComicSpeechRequest, type ComicSpeechTake, type ComicTimeline, type ComicVideoAudioMode,
 } from "@lot-agent/core/comic-drama";
 import { ApiClientError } from "../../api/client.js";
@@ -30,6 +30,8 @@ export function ComicDialogueAudio({
   revision,
   item,
   audioMode,
+  preTts,
+  onSwitchTrackSource,
   voice,
   subtitles,
   change,
@@ -44,6 +46,8 @@ export function ComicDialogueAudio({
   revision: number;
   item: Video;
   audioMode?: ComicVideoAudioMode;
+  preTts?: ComicClipPreTts | null;
+  onSwitchTrackSource?: (mode: "tts_dry" | "model_sync") => void;
   voice: Audio[];
   change: (voice: Audio[], opts?: { muteVideo?: boolean }) => void;
   disabled: boolean;
@@ -181,6 +185,29 @@ export function ComicDialogueAudio({
                   ›
                 </button>
               </div>
+            </div>
+          )}
+        </div>
+      )}
+      {audioMode === "audio_driven" && (
+        <div className="comic-track-isolation" role="region" aria-label={t("轨源隔离")}>
+          <small>
+            {item.volume === 0
+              ? t("轨源隔离 · 当前使用对齐清晰干声（已静音原视频人声，避免双人声叠音）")
+              : t("轨源隔离 · 当前保留模型同步音轨（已清空叠加配音以避免叠音）")}
+            {preTts ? ` · ${t("实测语音 {0} 秒", [+(preTts.speechDurationMs / 1000).toFixed(1)])}` : ""}
+          </small>
+          {onSwitchTrackSource && !disabled && (
+            <div className="comic-actions">
+              {item.volume === 0 ? (
+                <button type="button" onClick={() => onSwitchTrackSource("model_sync")}>
+                  {t("切回模型同步音轨")}
+                </button>
+              ) : (
+                <button type="button" className="primary" onClick={() => onSwitchTrackSource("tts_dry")}>
+                  {t("复用对齐清晰干声（静音原声）")}
+                </button>
+              )}
             </div>
           )}
         </div>

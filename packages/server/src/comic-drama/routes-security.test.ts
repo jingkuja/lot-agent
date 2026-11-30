@@ -451,4 +451,69 @@ describe("comic-drama route security checks", () => {
     expect(purgeDeletedFile).toHaveBeenCalledTimes(1);
     expect(removeRenderFile).toHaveBeenCalledWith("out.mp4");
   });
+
+  it("validates pre-TTS clip/series routes and passes session owner", async () => {
+    const lineId = "44444444-4444-4444-8444-444444444444";
+    const synthesizeClipPreTts = vi.fn(async () => ({ ok: true }));
+    const releaseClipPreTtsLine = vi.fn(async () => ({ ok: true }));
+    const synthesizeSeriesPreTts = vi.fn(async () => ({ ok: true }));
+    const speech = {
+      synthesizeClipPreTts,
+      releaseClipPreTtsLine,
+      synthesizeSeriesPreTts,
+    } as unknown as ComicEditSpeech;
+    const app = new Hono<{ Variables: { userId: string } }>();
+    app.use("*", async (c, next) => { c.set("userId", ownerId); await next(); });
+    app.route("/", createComicEditRoutes({} as PgComicEdits, speech));
+
+    expect((await app.request(`/series/${seriesId}/clips/${clipId}/pre-tts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ expectedSeriesRevision: 0 }),
+    })).status).toBe(400);
+
+    const clipOk = await app.request(`/series/${seriesId}/clips/${clipId}/pre-tts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ expectedSeriesRevision: 2, expectedClipRevision: 3 }),
+    });
+    expect(clipOk.status).toBe(200);
+    expect(synthesizeClipPreTts).toHaveBeenCalledWith(
+      ownerId, seriesId, clipId, { expectedSeriesRevision: 2, expectedClipRevision: 3 },
+      expect.any(AbortSignal), undefined,
+    );
+
+    expect((await app.request(`/series/${seriesId}/clips/${clipId}/lines/${lineId}/pre-tts/release`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        expectedSeriesRevision: 2, expectedClipRevision: 3, voice: { kind: "preset", preset: "nova" },
+      }),
+    })).status).toBe(400);
+
+    const relOk = await app.request(`/series/${seriesId}/clips/${clipId}/lines/${lineId}/pre-tts/release`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        expectedSeriesRevision: 2, expectedClipRevision: 3,
+        voice: { kind: "preset", preset: "nova" }, acknowledgePossibleCharge: true,
+      }),
+    });
+    expect(relOk.status).toBe(200);
+    expect(releaseClipPreTtsLine).toHaveBeenCalledWith(
+      ownerId, seriesId, clipId, lineId,
+      { expectedSeriesRevision: 2, expectedClipRevision: 3, voice: { kind: "preset", preset: "nova" }, acknowledgePossibleCharge: true },
+      expect.any(AbortSignal), undefined,
+    );
+
+    const seriesOk = await app.request(`/series/${seriesId}/pre-tts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ expectedSeriesRevision: 2 }),
+    });
+    expect(seriesOk.status).toBe(200);
+    expect(synthesizeSeriesPreTts).toHaveBeenCalledWith(
+      ownerId, seriesId, { expectedSeriesRevision: 2 }, expect.any(AbortSignal), undefined,
+    );
+  });
 });

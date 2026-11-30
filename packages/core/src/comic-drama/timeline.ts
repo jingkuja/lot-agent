@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { MarketingCaptionsSchema } from "../marketing-video/index.js";
-import type { ComicDramaClipDraft } from "./index.js";
+import type { ComicClipPreTts, ComicDramaClipDraft } from "./index.js";
 
 const id = z.string().uuid();
 const ms = z.number().int().min(0).max(2_147_483_647);
@@ -230,4 +230,45 @@ export function planClipSfxPlacements(
   }
 
   return items;
+}
+
+/** Seed clip-anchored voice and subtitle tracks directly from pre-synthesized TTS timings at zero extra synthesis cost. */
+export function planClipPreTtsPlacements(
+  preTts: Pick<ComicClipPreTts, "lines">,
+  videoItemId: string,
+  videoDurationMs: number,
+  makeId: () => string,
+): { voice: ComicTimeline["voice"]; subtitles: ComicTimeline["subtitles"] } {
+  if (videoDurationMs <= 0) return { voice: [], subtitles: [] };
+  const voice: ComicTimeline["voice"] = [];
+  const subtitles: ComicTimeline["subtitles"] = [];
+  const maxOffset = Math.max(0, videoDurationMs - 1);
+  for (const line of preTts.lines) {
+    const offsetMs = Math.min(maxOffset, Math.max(0, line.startMs));
+    const availableMs = Math.max(1, videoDurationMs - offsetMs);
+    const durationMs = Math.max(1, Math.min(line.durationMs, availableMs));
+    voice.push({
+      id: makeId(),
+      mediaId: line.mediaId,
+      lineId: line.lineId,
+      anchor: { kind: "clip", videoItemId, offsetMs },
+      durationMs,
+      sourceInMs: 0,
+      volume: 1,
+      fadeInMs: 0,
+      fadeOutMs: 0,
+      loop: false,
+    });
+    const text = line.text.trim();
+    if (text) {
+      subtitles.push({
+        id: makeId(),
+        lineId: line.lineId,
+        anchor: { kind: "clip", videoItemId, offsetMs },
+        durationMs,
+        text,
+      });
+    }
+  }
+  return { voice, subtitles };
 }

@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import {
-  comicDramaClipDraftSchema, comicDramaIdSchema, comicEditUpdateSchema, comicTimelineSchema, comicVideoItem,
-  emptyComicTimeline, layoutComicTimeline, planClipSfxPlacements,
+  comicClipPreTtsSchema, comicDramaClipDraftSchema, comicDramaIdSchema, comicEditUpdateSchema, comicTimelineSchema,
+  comicVideoItem, emptyComicTimeline, layoutComicTimeline, planClipPreTtsPlacements, planClipSfxPlacements,
   type ComicDramaEditEpisodeItem, type ComicDramaEditTaskEntry, type ComicDramaEditTaskSummary,
   type ComicDramaEditTaskView, type ComicEdit, type ComicEditAppendSource, type ComicEditAudioSource,
   type ComicEditCreate, type ComicEditLastSummary, type ComicEditList, type ComicEditListEntry,
@@ -123,6 +123,7 @@ export class PgComicEdits {
         coalesce(t.input->>'audioMode', CASE WHEN EXISTS (
           SELECT 1 FROM jsonb_array_elements(coalesce(t.input->'timedReferences','[]'::jsonb)) tr WHERE tr->>'kind'='audio'
         ) THEN 'reference_audio' ELSE 'silent_tts' END) AS "audioMode",
+        t.input->'preTts' AS "preTts",
         CASE WHEN a.id IS NOT NULL AND am.duration_ms IS NOT NULL
           THEN jsonb_build_object('takeId',a.id,'version',a.video_version,'durationMs',am.duration_ms) END AS adopted
         FROM ${cd}.cd_takes t JOIN ${cd}.cd_generation_requests r ON (r.owner_id,r.id)=(t.owner_id,t.request_id)
@@ -639,6 +640,61 @@ export class PgComicEdits {
     return sfx;
   }
 
+  private async initialClipPreTts(
+    db: ComicQuery,
+    owner: string,
+    items: Array<{ videoItem: ComicTimeline["video"][number]; source: SourceRow }>,
+    maxItems = 1200,
+  ): Promise<{ voice: ComicTimeline["voice"]; subtitles: ComicTimeline["subtitles"] }> {
+    if (!items.length || maxItems <= 0) return { voice: [], subtitles: [] };
+    const mediaIds = new Set<string>();
+    const parsedByItem = new Map<string, ReturnType<typeof comicClipPreTtsSchema.parse>>();
+    for (const { videoItem, source } of items) {
+      const parsed = comicClipPreTtsSchema.safeParse(source.preTts);
+      if (!parsed.success) continue;
+      parsedByItem.set(videoItem.id, parsed.data);
+      for (const line of parsed.data.lines) mediaIds.add(line.mediaId);
+    }
+    if (!mediaIds.size) return { voice: [], subtitles: [] };
+    const { rows: wavRows } = await db.query<{ id: string }>(
+      `SELECT id FROM ${cd}.cd_media WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND mime='audio/wav' AND duration_ms>0`,
+      [owner, [...mediaIds]],
+    );
+    const validMediaIds = new Set(wavRows.map(row => row.id));
+    const voice: ComicTimeline["voice"] = [];
+    const subtitles: ComicTimeline["subtitles"] = [];
+    let remaining = maxItems;
+    for (const { videoItem, source } of items) {
+      const preTts = parsedByItem.get(videoItem.id);
+      if (!preTts) continue;
+      const validLines = preTts.lines.filter(line => validMediaIds.has(line.mediaId));
+      if (!validLines.length) continue;
+      const planned = planClipPreTtsPlacements(
+        { lines: validLines },
+        videoItem.id,
+        videoItem.outMs - videoItem.inMs,
+        randomUUID,
+      );
+      let placedVoice = false;
+      for (const item of planned.voice) {
+        if (remaining <= 0) break;
+        voice.push(item);
+        remaining -= 1;
+        placedVoice = true;
+      }
+      for (const item of planned.subtitles) {
+        if (remaining <= 0) break;
+        subtitles.push(item);
+        remaining -= 1;
+      }
+      // Track-source isolation: mute video track audio by default when aligned dry TTS is placed for audio_driven takes.
+      if (placedVoice && source.audioMode === "audio_driven") {
+        videoItem.volume = 0;
+      }
+    }
+    return { voice, subtitles };
+  }
+
   private async buildSeriesSeedTimeline(
     db: ComicQuery,
     owner: string,
@@ -656,9 +712,12 @@ export class PgComicEdits {
     const found = new Map((await this.sources(db, owner, series.adopted)).map(source => [source.takeId, source]));
     const initial = series.adopted.map(id => found.get(id) ?? libraryMissing());
     const timeline = emptyComicTimeline(aspectOverride ?? series.aspect);
-    const paired = initial.map(source => ({ videoItem: comicVideoItem(randomUUID(), source), clipId: source.clipId }));
+    const paired = initial.map(source => ({ videoItem: comicVideoItem(randomUUID(), source), source, clipId: source.clipId }));
     timeline.video = paired.map(entry => entry.videoItem);
     timeline.sfx = await this.initialClipSfx(db, owner, paired);
+    const preTtsTracks = await this.initialClipPreTts(db, owner, paired, Math.max(0, 1200 - timeline.sfx.length));
+    timeline.voice = preTtsTracks.voice;
+    timeline.subtitles = preTtsTracks.subtitles;
     return { aspect: series.aspect, timeline };
   }
 
@@ -835,9 +894,12 @@ export class PgComicEdits {
         aspect ??= exact.aspectRatio;
       }
       const timeline = emptyComicTimeline(aspect ?? "9:16");
-      const paired = initial.map(source => ({ videoItem: comicVideoItem(randomUUID(), source), clipId: source.clipId }));
+      const paired = initial.map(source => ({ videoItem: comicVideoItem(randomUUID(), source), source, clipId: source.clipId }));
       timeline.video = paired.map(entry => entry.videoItem);
       timeline.sfx = await this.initialClipSfx(db, owner, paired);
+      const preTtsTracks = await this.initialClipPreTts(db, owner, paired, Math.max(0, 1200 - timeline.sfx.length));
+      timeline.voice = preTtsTracks.voice;
+      timeline.subtitles = preTtsTracks.subtitles;
       const { rows: [inserted] } = await db.query<{ id: string }>(
         `INSERT INTO ${cd}.cd_edits(owner_id,series_id,title,timeline) VALUES($1,$2,$3,$4) RETURNING id`,
         [owner, seriesId, fields.title, timeline],
@@ -895,15 +957,23 @@ export class PgComicEdits {
       const byTake = new Map(addedSources.map(s => [s.takeId, s]));
       const paired = unadded.map(entry => {
         const src = byTake.get(entry.takeId) ?? libraryMissing();
-        return { videoItem: comicVideoItem(randomUUID(), src), clipId: src.clipId };
+        return { videoItem: comicVideoItem(randomUUID(), src), source: src, clipId: src.clipId };
       });
       const existingOverlays = row.timeline.voice.length + row.timeline.sfx.length
         + row.timeline.music.length + row.timeline.subtitles.length;
       const appendedSfx = await this.initialClipSfx(db, owner, paired, Math.max(0, 1200 - existingOverlays));
+      const appendedPreTts = await this.initialClipPreTts(
+        db,
+        owner,
+        paired,
+        Math.max(0, 1200 - existingOverlays - appendedSfx.length),
+      );
       const timeline: ComicTimeline = {
         ...row.timeline,
         video: [...row.timeline.video, ...paired.map(p => p.videoItem)],
+        voice: [...row.timeline.voice, ...appendedPreTts.voice],
         sfx: [...row.timeline.sfx, ...appendedSfx],
+        subtitles: [...row.timeline.subtitles, ...appendedPreTts.subtitles],
       };
       return this.save(db, owner, row, row.title, timeline);
     });
@@ -920,10 +990,18 @@ export class PgComicEdits {
       const existingOverlays = row.timeline.voice.length + row.timeline.sfx.length
         + row.timeline.music.length + row.timeline.subtitles.length;
       const appendedSfx = await this.initialClipSfx(db, owner, [{ videoItem, clipId: exact.clipId }], Math.max(0, 1200 - existingOverlays));
+      const appendedPreTts = await this.initialClipPreTts(
+        db,
+        owner,
+        [{ videoItem, source: exact }],
+        Math.max(0, 1200 - existingOverlays - appendedSfx.length),
+      );
       const timeline: ComicTimeline = {
         ...row.timeline,
         video: [...row.timeline.video, videoItem],
+        voice: [...row.timeline.voice, ...appendedPreTts.voice],
         sfx: [...row.timeline.sfx, ...appendedSfx],
+        subtitles: [...row.timeline.subtitles, ...appendedPreTts.subtitles],
       };
       return this.save(db, owner, row, row.title, timeline);
     });

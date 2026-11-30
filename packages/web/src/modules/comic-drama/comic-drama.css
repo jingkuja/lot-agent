@@ -5961,3 +5961,31 @@ ul.comic-version-list pre {
     grid-template-columns: 1fr;
   }
 }
+
+.comic-pre-tts-bar,
+.comic-track-isolation {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--cd-azure) 28%, var(--border));
+  background: color-mix(in srgb, var(--cd-azure) 6%, var(--bg-card));
+  color: var(--text);
+}
+
+.comic-pre-tts-meta {
+  display: grid;
+  gap: 6px;
+}
+
+.comic-pre-tts-meta > small,
+.comic-track-isolation > small {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.comic-pre-tts-audio {
+  width: 100%;
+  max-width: 420px;
+  height: 36px;
+}

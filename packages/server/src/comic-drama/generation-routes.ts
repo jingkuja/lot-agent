@@ -8,7 +8,7 @@ import {
   buildComicGenerationInput, comicCharacterGenerateSchema, comicDramaIdSchema, comicDramaRevisionSchema,
   comicGenerationConfirmSchema, comicMaterialGenerateSchema, comicNewMaterialGenerateSchema,
   comicEpisodeBudgetSchema, comicGenerationPreviewSchema, comicKeyframeReviewSchema, comicKeyframeSelectSchema, comicTakeReleaseSchema,
-  comicVideoProfile, validateComicVideoInput,
+  comicVideoProfile, isComicPreTtsFresh, validateComicVideoInput,
   type ComicCharacterGenerateRequest, type ComicCharacterUpload, type ComicDramaDetail, type ComicGenerationPreviewRequest, type ComicGenerationImage,
   type ComicFrozenGenerationInput, type ComicGenerationIssue, type ComicGenerationTimedMedia, type ComicMaterialGenerateRequest,
   type ComicGenerationQuote, type ComicGenerationReference, type ComicImageTakeInput, type ComicSkippedInvalidReference,
@@ -244,6 +244,18 @@ function createSeriesInputResolver(deps: ComicSeriesPreviewDeps) {
         } else timedReferences.push({ ...base, ...actual, label: ref.label });
         clipFrozen.push({ materialId: ref.materialId, ...base });
       }
+      let preTtsAudio: ComicGenerationTimedMedia | undefined;
+      if (isVideo && !strictFirstFrame && clip.draft.videoInputs?.audioMode === "audio_driven") {
+        const preTts = clip.draft.videoInputs.preTts;
+        if (preTts && isComicPreTtsFresh(clip.draft.lines, preTts)) {
+          const actual = await measure(preTts.masterMediaId);
+          if (!actual || actual.kind !== "audio" || actual.mime !== "audio/wav") {
+            refIssues.push(referenceUnverified({ mediaId: preTts.masterMediaId, label: "pre_tts_dialogue" }));
+          } else {
+            preTtsAudio = { mediaId: preTts.masterMediaId, version: 1, label: "pre_tts_dialogue", ...actual };
+          }
+        }
+      }
       if (refIssues.length) {
         skipped.push({ clipId: clip.id, reason: refIssues[0].code, issues: refIssues });
         continue;
@@ -252,10 +264,12 @@ function createSeriesInputResolver(deps: ComicSeriesPreviewDeps) {
         clipRefs.push(styleRef);
         clipFrozen.push({ materialId: null, mediaId: styleRef.mediaId, version: 1, styleKey: stylePreset.styleKey });
       }
+      const keyframeAsReference = isVideo && !strictFirstFrame && clip.draft.videoInputs?.audioMode === "audio_driven"
+        && versions?.frame ? versions.frame : undefined;
       const built = buildComicGenerationInput({ series: detail.series, clip, cast: detail.cast,
         modelId: model,
         styleDescription, mode: body.mode, firstFrame: versions?.frame ?? undefined, visualReferences: clipRefs, lastFrame, timedReferences,
-        forecastFirstFrame });
+        preTtsAudio, keyframeAsReference, forecastFirstFrame });
       if (!built.ok) {
         const reason = built.issues[0].code;
         const profile = comicVideoProfile(model);

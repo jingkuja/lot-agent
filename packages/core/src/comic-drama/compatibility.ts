@@ -196,13 +196,14 @@ export function adaptComicClipDraftForModel(
   }
 
   const hasVideoInputs = Boolean(
-    refs.length || nextResolution || nextSourceDuration || existing?.audioMode || nextAdaptation,
+    refs.length || nextResolution || nextSourceDuration || existing?.audioMode || existing?.preTts || nextAdaptation,
   );
   const nextVideoInputs: ComicDramaClipDraft["videoInputs"] = hasVideoInputs ? {
     references: refs,
     ...(nextResolution ? { resolution: nextResolution } : {}),
     ...(nextSourceDuration ? { sourceDuration: nextSourceDuration } : {}),
     ...(existing?.audioMode ? { audioMode: existing.audioMode } : {}),
+    ...(existing?.preTts ? { preTts: existing.preTts } : {}),
     ...(nextAdaptation ? { modelAdaptation: nextAdaptation } : {}),
   } : undefined;
 
@@ -241,7 +242,8 @@ export function analyzeComicModelSwitch(
     const { draft } = clip;
     const videoInputs = draft.videoInputs;
     const refs = videoInputs?.references ?? [];
-    const audioCount = refs.filter(ref => ref.kind === "audio").length;
+    const preTtsAudioCount = videoInputs?.audioMode === "audio_driven" && videoInputs.preTts ? 1 : 0;
+    const audioCount = refs.filter(ref => ref.kind === "audio").length + preTtsAudioCount;
     const videoCount = refs.filter(ref => ref.kind === "video").length;
     const allImages = prioritizedImageSlots(draft, hasStyleRef, opts?.cast);
     const activeImagesCount = Math.max(0, allImages.length - countFoldedInAdaptation(videoInputs?.modelAdaptation));

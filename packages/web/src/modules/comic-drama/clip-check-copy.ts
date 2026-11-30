@@ -48,13 +48,30 @@ export function describeComicClipCheckIssue(issue: ComicClipCheckIssue, t: Trans
     case "VIDEO_MODE_UNSUPPORTED":
       return t("当前视频模型不支持「{0}」模式", [t(issue.operation === "extend" ? "视频延长" : "视频编辑")]);
     case "AUDIO_ONLY_UNSUPPORTED":
-      return t("当前模型不支持仅传参考音频，请至少补充 1 张参考图或 1 段参考视频");
+      return t("Seedance 2.0 / MiniMax H3 不支持仅单传音频，请至少保留角色、场景参考图或确认首帧后再生成");
     case "AUDIO_REFERENCE_REQUIRED":
       return t("当前已选外部参考音频驱动口型，请先绑定参考音频");
     case "AUDIO_MODE_CONFLICT":
       return t("已绑定 {0} 段参考音频，但音频模式设为「{1}」，建议切换为外部参考音频或移除音频引用", [
         issue.audioCount,
-        t(issue.audioMode === "native_audio" ? "原生音画" : "后期配音"),
+        t(issue.audioMode === "native_audio" ? "原生音画" : issue.audioMode === "audio_driven" ? "音频驱动" : "后期配音"),
       ]);
+    case "PRE_TTS_NO_LINES":
+      return t("已选择「音频驱动」口型模式，但当前分镜暂无可合成的非空台词");
+    case "PRE_TTS_REQUIRED":
+      return t("已选择「音频驱动」模式，请先执行「预合成配音并定轴」生成参考干声");
+    case "PRE_TTS_STALE":
+      return t("台词内容或语速已改动，当前预合成音频已过期，请重新预合成定轴");
+    case "DURATION_SHORTER_THAN_TTS":
+      return issue.exceedsMaxSeconds
+        ? t("实测语音 {0} 秒加上气口余量已超过模型上限，建议拆分台词或改用更长时长模型（当前分镜 {1} 秒）", [
+          +(issue.speechDurationMs / 1000).toFixed(1),
+          +(issue.durationMs / 1000).toFixed(1),
+        ])
+        : t("分镜时长 {0} 秒不足以容纳 {1} 秒实测语音（含 ≥0.5s 余量建议 {2} 秒）", [
+          +(issue.durationMs / 1000).toFixed(1),
+          +(issue.speechDurationMs / 1000).toFixed(1),
+          +(issue.recommendedDurationMs / 1000).toFixed(0),
+        ]);
   }
 }

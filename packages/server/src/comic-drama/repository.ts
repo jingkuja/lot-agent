@@ -1624,6 +1624,19 @@ export class PgComicDramaRepository implements ComicDramaRepository {
       const invalidMats = await inspectMaterialRefs(client, owner, addedMats);
       if (invalidMats.size > 0) throw new ComicDramaError("INVALID_MATERIAL_REFERENCE");
     }
+    if (draft.videoInputs?.preTts) {
+      const preTtsMediaIds = [...new Set([
+        draft.videoInputs.preTts.masterMediaId,
+        ...draft.videoInputs.preTts.lines.map(line => line.mediaId),
+      ])];
+      const { rows: wavRows } = await client.query<{ id: string }>(
+        `SELECT id FROM lot_comic_drama.cd_media WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND mime='audio/wav'`,
+        [owner, preTtsMediaIds],
+      );
+      if (wavRows.length !== preTtsMediaIds.length) {
+        throw new ComicDramaError("INVALID_MATERIAL_REFERENCE");
+      }
+    }
     const { rows } = await client.query(`UPDATE lot_comic_drama.cd_clips SET draft=$2,revision=revision+1,updated_at=clock_timestamp()
       WHERE id=$1 RETURNING ${clipFields}`, [clipId, draft]);
     return comicDramaClipSchema.parse(rows[0]);

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ComicClipPreTts, ComicDramaClip } from "./index.js";
 import type { ComicVideoAudioMode } from "./models.js";
 import { comicTimelineSchema, type ComicTimeline } from "./timeline.js";
 import type { ComicLibraryVoice } from "./voices.js";
@@ -121,6 +122,7 @@ export type ComicEditSource = {
   seriesId?: string; seriesTitle: string; clipId: string | null; scene: string; version: number; durationMs: number;
   aspectRatio: ComicTimeline["aspectRatio"]; adopted: { takeId: string; version: number; durationMs: number } | null;
   audioMode?: ComicVideoAudioMode;
+  preTts?: ComicClipPreTts | null;
 };
 export type ComicEditAudioSource = { id: string; durationMs: number };
 export type ComicEdit = ComicEditListEntry & {
@@ -225,17 +227,74 @@ export const comicEditAutoDialoguePreviewSchema = z.object({
 export const comicEditAutoDialogueSchema = comicEditAutoDialoguePreviewSchema.extend({
   overflowMode: z.enum(["ask", "trim"]).default("ask"),
 }).strict();
+export const comicSpeechVoiceChoiceSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("preset"), preset: voice }).strict(),
+  z.object({ kind: z.literal("character"), characterId: id }).strict(),
+  z.object({ kind: z.literal("library"), voiceId: id }).strict(),
+]);
+export type ComicSpeechVoiceChoice = z.infer<typeof comicSpeechVoiceChoiceSchema>;
 export const comicSpeechRequestSchema = z.object({
   expectedRevision: revision, expectedClipRevision: revision,
-  voice: z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("preset"), preset: voice }).strict(),
-    z.object({ kind: z.literal("character"), characterId: id }).strict(),
-    z.object({ kind: z.literal("library"), voiceId: id }).strict(),
-  ]),
+  voice: comicSpeechVoiceChoiceSchema,
 }).strict();
 export const comicSpeechReleaseSchema = comicSpeechRequestSchema.extend({
   acknowledgePossibleCharge: z.literal(true),
 }).strict();
+export const comicClipPreTtsRequestSchema = z.object({
+  expectedSeriesRevision: revision,
+  expectedClipRevision: revision,
+  leadMs: z.number().int().min(0).max(1_000).optional(),
+  tailMs: z.number().int().min(0).max(1_000).optional(),
+  gapMs: z.number().int().min(0).max(1_000).optional(),
+  applyRecommendedDuration: z.boolean().optional(),
+  fallbackVoice: comicSpeechVoiceChoiceSchema.optional(),
+}).strict();
+export const comicClipPreTtsReleaseSchema = comicClipPreTtsRequestSchema.extend({
+  voice: comicSpeechVoiceChoiceSchema,
+  acknowledgePossibleCharge: z.literal(true),
+}).strict();
+export const comicSeriesPreTtsRequestSchema = z.object({
+  expectedSeriesRevision: revision,
+  clipIds: z.array(id).max(100).optional(),
+  leadMs: z.number().int().min(0).max(1_000).optional(),
+  tailMs: z.number().int().min(0).max(1_000).optional(),
+  gapMs: z.number().int().min(0).max(1_000).optional(),
+  applyRecommendedDuration: z.boolean().optional(),
+}).strict();
+export type ComicClipPreTtsRequest = z.infer<typeof comicClipPreTtsRequestSchema>;
+export type ComicClipPreTtsReleaseRequest = z.infer<typeof comicClipPreTtsReleaseSchema>;
+export type ComicSeriesPreTtsRequest = z.infer<typeof comicSeriesPreTtsRequestSchema>;
+export type ComicClipPreTtsResult = {
+  seriesRevision: number;
+  clipRevision: number;
+  clip: ComicDramaClip;
+  preTts: ComicClipPreTts;
+  cachedCount: number;
+  synthesizedCount: number;
+  durationApplied: boolean;
+};
+export type ComicSeriesPreTtsItemOutcome = {
+  clipId: string;
+  ordinal: number;
+  status: "ready" | "exceeded_max" | "skipped_no_lines" | "failed";
+  speechDurationMs?: number;
+  recommendedDurationMs?: number;
+  cachedCount?: number;
+  synthesizedCount?: number;
+  errorCode?: string;
+  errorMessage?: string;
+};
+export type ComicSeriesPreTtsResult = {
+  seriesRevision: number;
+  totalClips: number;
+  processedCount: number;
+  skippedNoLinesCount: number;
+  exceededMaxCount: number;
+  failedCount: number;
+  cachedCount: number;
+  synthesizedCount: number;
+  items: ComicSeriesPreTtsItemOutcome[];
+};
 export type ComicVoiceBind = z.infer<typeof comicVoiceBindSchema>;
 export type ComicVoiceAudition = z.infer<typeof comicVoiceAuditionSchema>;
 export type ComicVoiceAuditionRelease = z.infer<typeof comicVoiceAuditionReleaseSchema>;

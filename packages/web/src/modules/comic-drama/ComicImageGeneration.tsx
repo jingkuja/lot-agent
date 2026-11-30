@@ -194,6 +194,16 @@ export function ComicImageGeneration({
             setMode(value); setBatchNotice("");
           }}>{t(label)}</button>)}
       </div>
+      {mode === "from_keyframe" && detail.clips.some(c => c.draft.videoInputs?.audioMode === "audio_driven") && (
+        <div className="comic-issue-banner" role="note">
+          <strong>{t("部分分镜已设为「音频驱动口型」，携带参考音频时需使用「直接参考生成」（Seedance 2.0 / MiniMax H3 会自动附带已确认首帧与角色参考图）。")}</strong>
+          <div className="comic-actions">
+            <button type="button" className="primary" onClick={() => { setMode("references"); setBatchNotice(""); }}>
+              {t("改用直接参考生成")}
+            </button>
+          </div>
+        </div>
+      )}
       {detail.clips.length === 0 && <p>{t("先在分镜中添加镜头")}</p>}
       {detail.clips.length > 0 && !disabled && (
         <div className="comic-batch-banner" role="status">

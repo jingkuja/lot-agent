@@ -1,5 +1,7 @@
 import { z } from "zod";
-import { comicVideoAudioModes, comicVideoResolutions } from "./models.js";
+import {
+  comicClipPreTtsSchema, comicVideoAudioModes, comicVideoResolutions,
+} from "./models.js";
 import { comicClipCastingSchema, type ComicCastChange, type ComicSeriesCast } from "./cast.js";
 
 export const COMIC_DRAMA_ROOT = "/comic-drama";
@@ -159,6 +161,7 @@ export const comicClipModelAdaptationSchema = z.object({
   foldedExtraImageMediaIds: z.array(id).max(50).optional(),
 }).strict();
 export type ComicClipModelAdaptation = z.infer<typeof comicClipModelAdaptationSchema>;
+
 export const comicClipVideoInputsSchema = z.object({
   references: z.array(comicVideoMaterialRefSchema).max(51).refine(refs =>
     new Set(refs.map(ref => `${ref.kind}:${ref.mediaId}`)).size === refs.length && refs.filter(ref => ref.kind === "last_frame").length <= 1),
@@ -166,6 +169,7 @@ export const comicClipVideoInputsSchema = z.object({
   sourceDuration: z.literal(true).optional(),
   audioMode: z.enum(comicVideoAudioModes).optional(),
   modelAdaptation: comicClipModelAdaptationSchema.optional(),
+  preTts: comicClipPreTtsSchema.optional(),
 }).strict();
 
 const shot = z.object({

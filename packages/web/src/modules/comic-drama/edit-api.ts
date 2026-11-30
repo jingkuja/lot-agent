@@ -1,9 +1,10 @@
 import type {
-  ComicAutoDialoguePlan, ComicAutoDialogueResult, ComicDramaEditTaskView, ComicEdit, ComicEditAppendSource,
-  ComicEditAutoDialogue, ComicEditAutoDialoguePreview, ComicEditCreate, ComicEditList, ComicEditReplace,
-  ComicEditUpdate, ComicRender, ComicRenderDownload, ComicRenderHistory, ComicRenderRequest, ComicSpeechLines,
-  ComicSpeechRelease, ComicSpeechRequest, ComicSpeechTake, ComicVoiceAudition, ComicVoiceAuditionRelease,
-  ComicVoiceBind, ComicVoiceSettings,
+  ComicAutoDialoguePlan, ComicAutoDialogueResult, ComicClipPreTtsReleaseRequest, ComicClipPreTtsRequest,
+  ComicClipPreTtsResult, ComicDramaEditTaskView, ComicEdit, ComicEditAppendSource, ComicEditAutoDialogue,
+  ComicEditAutoDialoguePreview, ComicEditCreate, ComicEditList, ComicEditReplace, ComicEditUpdate, ComicRender,
+  ComicRenderDownload, ComicRenderHistory, ComicRenderRequest, ComicSeriesPreTtsRequest, ComicSeriesPreTtsResult,
+  ComicSpeechLines, ComicSpeechRelease, ComicSpeechRequest, ComicSpeechTake, ComicVoiceAudition,
+  ComicVoiceAuditionRelease, ComicVoiceBind, ComicVoiceSettings,
 } from "@lot-agent/core/comic-drama";
 import { ApiClientError, request } from "../../api/client.js";
 import { libraryError } from "./LibraryParts.js";
@@ -44,6 +45,29 @@ export const comicEditApi = {
     send<ComicSpeechTake>(item(id, itemId) + "/lines/" + encodeURIComponent(line) + "/speech", "POST", fields, signal),
   releaseSpeech: (id: string, itemId: string, line: string, fields: ComicSpeechRelease, signal?: AbortSignal) =>
     send<{ ok: true }>(item(id, itemId) + "/lines/" + encodeURIComponent(line) + "/speech/release", "POST", fields, signal),
+  preTtsClip: (seriesId: string, clipId: string, fields: ComicClipPreTtsRequest, signal?: AbortSignal) =>
+    send<ComicClipPreTtsResult>(
+      `${root}/series/${encodeURIComponent(seriesId)}/clips/${encodeURIComponent(clipId)}/pre-tts`,
+      "POST",
+      fields,
+      signal,
+    ),
+  releasePreTtsLine: (
+    seriesId: string, clipId: string, lineId: string, fields: ComicClipPreTtsReleaseRequest, signal?: AbortSignal,
+  ) => send<ComicClipPreTtsResult>(
+    `${root}/series/${encodeURIComponent(seriesId)}/clips/${encodeURIComponent(clipId)}/lines/`
+      + `${encodeURIComponent(lineId)}/pre-tts/release`,
+    "POST",
+    fields,
+    signal,
+  ),
+  preTtsSeries: (seriesId: string, fields: ComicSeriesPreTtsRequest, signal?: AbortSignal) =>
+    send<ComicSeriesPreTtsResult>(
+      `${root}/series/${encodeURIComponent(seriesId)}/pre-tts`,
+      "POST",
+      fields,
+      signal,
+    ),
   voice: (id: string, signal?: AbortSignal) => request<ComicVoiceSettings>(voice(id), { signal }),
   bindVoice: (id: string, fields: ComicVoiceBind, signal?: AbortSignal) => send<{ ok: true }>(voice(id), "PUT", fields, signal),
   auditionVoice: (fields: ComicVoiceAudition, signal?: AbortSignal) => send<ComicSpeechTake>(root + "/voices/audition", "POST", fields, signal),
@@ -85,6 +109,8 @@ const errors: Record<string, string> = {
   EDIT_SPEECH_SUPERSEDED: "旧的配音请求已失效，请以最新提交结果为准",
   EDIT_DRAMA_BOUND: "剧集剪辑任务随剧集关联保留，不支持单独删除",
   EDIT_DRAMA_ARCHIVED: "已归档剧集不可修改剪辑时间线",
+  PRE_TTS_NO_LINES: "当前分镜没有非空台词，无法预合成配音",
+  REVISION_CONFLICT_RETRY: "剧集或分镜版本已更新，请刷新后重试预合成",
   INVALID_MATERIAL_REFERENCE: "所选场景、道具或音效素材不可用，请重新选择",
   CONTENT_COMPLIANCE_REJECTED: "内容未通过安全合规检查，请修改剧本、分镜或台词后重试",
   RENDER_NO_VIDEO: "请先添加视频片段",

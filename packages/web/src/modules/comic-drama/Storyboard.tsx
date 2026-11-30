@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  adaptComicClipDraftForModel, checkComicClipIssues, COMIC_VIDEO_SAFE_COMMON_LIMITS, comicVideoDurationSupported,
-  comicVideoProfile, countComicClipFoldedReferences, isComicClipDraftBlank, rebalanceShotDurationShares,
-  resolveComicVideoAudioMode,
+  adaptComicClipDraftForModel, checkComicClipIssues, comicPreTtsFitsDuration, COMIC_VIDEO_SAFE_COMMON_LIMITS,
+  comicVideoDurationSupported, comicVideoProfile, countComicClipFoldedReferences, isComicClipDraftBlank,
+  isComicPreTtsFresh, rebalanceShotDurationShares, resolveComicVideoAudioMode,
   type ComicClipCheckIssue, type ComicClipCasting, type ComicDirectorProposal, type ComicDramaClip,
   type ComicDramaClipDraft, type ComicDramaSeries, type ComicLibraryPage, type ComicMaterial, type ComicMaterialImageKind,
   type ComicMaterialKind, type ComicMaterialRef, type ComicMedia, type ComicSeriesCast, type ComicShotSfxPosition, type ComicShotSfxRef,
@@ -50,6 +50,13 @@ type Props = {
   onApplyBreakdownPreview?: (decision: "append" | "replace") => void;
   onDismissBreakdownPreview?: () => void;
   onGoScript?: () => void;
+  onPreTtsClip?: (clipId: string) => Promise<void>;
+  onPreTtsSeries?: () => Promise<void>;
+  preTtsBusyClipId?: string | null;
+  preTtsSeriesBusy?: boolean;
+  preTtsNotice?: string | null;
+  preTtsError?: string | null;
+  onDismissPreTtsFeedback?: () => void;
 };
 
 function clipProgressLabel(clip: ComicDramaClip): { stage: string; tone: string } {
@@ -73,6 +80,7 @@ export function Storyboard({
   hasScript = false, scriptCharCount = 0, breakdownBusy = false, breakdownError = null, breakdownNotice = null,
   breakdownProposal = null, onGenerateFromScript, onCancelBreakdown, onDismissBreakdownError,
   onDismissBreakdownNotice, onApplyBreakdownPreview, onDismissBreakdownPreview, onGoScript,
+  onPreTtsClip, onPreTtsSeries, preTtsBusyClipId, preTtsSeriesBusy, preTtsNotice, preTtsError, onDismissPreTtsFeedback,
 }: Props) {
   const { t } = useI18n();
   const dragging = useRef<string | null>(null);
@@ -310,6 +318,15 @@ export function Storyboard({
                 </div>
               </div>
               <div className="comic-actions">
+                {onPreTtsSeries && !locked && (
+                  <button
+                    type="button"
+                    disabled={disabled || preTtsSeriesBusy || !clips.some(c => c.draft.lines.some(l => l.text.trim()))}
+                    onClick={() => void onPreTtsSeries()}
+                  >
+                    {t(preTtsSeriesBusy ? "全集预合成中…" : "全集预合成定轴")}
+                  </button>
+                )}
                 {onEnhanceClip && <button type="button" disabled={disabled} onClick={() => onEnhanceClip(clip.id)}>{t("AI 增强")}</button>}
                 <button type="button" disabled={disabled || clip.ordinal === 1} onClick={() => move(clip.id, clip.ordinal - 2)}>{t("上移")}</button>
                 <button type="button" disabled={disabled || clip.ordinal === clips.length} onClick={() => move(clip.id, clip.ordinal)}>{t("下移")}</button>
@@ -318,6 +335,14 @@ export function Storyboard({
                 <button type="button" disabled={disabled} onClick={() => remove(clip.id)}>{t("删除")}</button>
               </div>
             </header>
+            {(preTtsNotice || preTtsError) && (
+              <div className={preTtsError ? "comic-error" : "comic-compat-box"} role={preTtsError ? "alert" : "status"}>
+                <small>{preTtsError ?? preTtsNotice}</small>
+                {onDismissPreTtsFeedback && (
+                  <button type="button" onClick={onDismissPreTtsFeedback}>{t("关闭")}</button>
+                )}
+              </div>
+            )}
             {clipIssues.length > 0 && <ClipIssueBanner issues={clipIssues} cast={cast} disabled={locked}
               onAdapt={adaptedPreview?.changed ? () => edit(clip.id, adaptedPreview.draft) : undefined}
               addCast={characterId => {
@@ -327,8 +352,10 @@ export function Storyboard({
                   ?? member.snapshot.assets.find(asset => asset.kind === "slot");
                 edit(clip.id, { ...activeDraft, cast: [...(activeDraft.cast ?? []), { characterId, slotKey: slot?.key ?? null, expressionKey: null }] });
               }} />}
-            <ClipFields key={clip.id} draft={activeDraft} disabled={locked} cast={cast} profile={comicVideoProfile(series?.videoModel ?? null)}
-              generateDisabled={disabled} styleKey={series?.styleKey} change={draft => edit(clip.id, draft)} />
+            <ClipFields key={clip.id} clipId={clip.id} draft={activeDraft} disabled={locked} cast={cast}
+              profile={comicVideoProfile(series?.videoModel ?? null)} generateDisabled={disabled}
+              styleKey={series?.styleKey} onPreTts={onPreTtsClip} preTtsBusy={preTtsBusyClipId === clip.id}
+              change={draft => edit(clip.id, draft)} />
           </section>}
         </>
       )}
@@ -448,9 +475,10 @@ function ClipIssueBanner({ issues, cast, disabled, addCast, onAdapt }: {
   </div>;
 }
 
-function ClipFields({ draft, disabled, generateDisabled, cast, profile, styleKey, change }: {
-  draft: ComicDramaClipDraft; disabled: boolean; cast: readonly ComicSeriesCast[]; change: (draft: ComicDramaClipDraft) => void;
-  generateDisabled: boolean; profile?: ComicVideoProfile; styleKey?: string;
+function ClipFields({ clipId, draft, disabled, generateDisabled, cast, profile, styleKey, onPreTts, preTtsBusy, change }: {
+  clipId: string; draft: ComicDramaClipDraft; disabled: boolean; cast: readonly ComicSeriesCast[];
+  change: (draft: ComicDramaClipDraft) => void; generateDisabled: boolean; profile?: ComicVideoProfile;
+  styleKey?: string; onPreTts?: (clipId: string) => Promise<void>; preTtsBusy?: boolean;
 }) {
   const { t } = useI18n();
   const framing = useComicChoices("framing");
@@ -500,6 +528,33 @@ function ClipFields({ draft, disabled, generateDisabled, cast, profile, styleKey
   const pickMaterial = (target: { kind: "scene" | "prop" | "sound"; shotIndex?: number }, material: ComicMaterial) =>
     bindMaterial(target, { materialId: material.id, mediaId: material.media.id, name: material.name });
   const castNames = cast.map(entry => entry.snapshot.name);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const input = draft.videoInputs;
+  const refs = input?.references ?? [];
+  const audioMode = resolveComicVideoAudioMode(input?.audioMode, refs.some(ref => ref.kind === "audio"));
+  const preTts = input?.preTts;
+  const preTtsFresh = isComicPreTtsFresh(draft.lines, preTts);
+  const hasSpokenLines = draft.lines.some(entry => entry.text.trim().length > 0);
+  useEffect(() => {
+    setPreviewUrl(null);
+  }, [preTts?.masterMediaId]);
+  const togglePreview = async () => {
+    if (!preTts?.masterMediaId) return;
+    if (previewUrl) {
+      setPreviewUrl(null);
+      return;
+    }
+    setPreviewBusy(true);
+    try {
+      const { url } = await comicLibraryApi.links(preTts.masterMediaId);
+      setPreviewUrl(url);
+    } catch {
+      setPreviewUrl(null);
+    } finally {
+      setPreviewBusy(false);
+    }
+  };
   return <fieldset disabled={disabled} className="comic-clip-fields">
     <div className="comic-fields">
       <label>{t("场景")}<input maxLength={1000} value={draft.scene} onChange={event => update({ scene: event.target.value })} /></label>
@@ -508,7 +563,70 @@ function ClipFields({ draft, disabled, generateDisabled, cast, profile, styleKey
           const ms = Math.round(event.currentTarget.valueAsNumber * 1000);
           if (Number.isFinite(ms) && ms >= 1 && ms <= 60_000) update({ durationMs: ms });
         }} /></label>
+      <label>{t("音频来源模式")}
+        <select aria-label={t("音频来源模式")} value={audioMode} onChange={event => {
+          const nextMode = event.target.value as ComicVideoAudioMode;
+          update({ videoInputs: { ...input, references: refs, audioMode: nextMode } });
+        }}>
+          <option value="audio_driven">{t("音频驱动口型（先 TTS 定轴，再驱动生视频）")}</option>
+          <option value="silent_tts">{t("无声生成 + 后期配音（可先预合成定轴锁时长）")}</option>
+          <option value="native_audio">{t("模型原生音画对白（含人声，后期仅铺字幕）")}</option>
+          <option value="reference_audio">{t("手动外部参考音频驱动口型")}</option>
+        </select>
+      </label>
     </div>
+
+    {(hasSpokenLines || audioMode === "audio_driven" || preTts) && (
+      <div className="comic-pre-tts-bar" role="region" aria-label={t("先 TTS 定轴状态")}>
+        <div className="comic-pre-tts-meta">
+          <div className="comic-actions">
+            {onPreTts && !disabled && (
+              <button
+                type="button"
+                className={audioMode === "audio_driven" && !preTtsFresh ? "primary" : undefined}
+                disabled={preTtsBusy || !hasSpokenLines}
+                onClick={() => void onPreTts(clipId)}
+              >
+                {t(preTtsBusy ? "预合成中…" : preTts ? "重新预合成定轴" : "预合成配音并定轴")}
+              </button>
+            )}
+            {preTts && (
+              <button type="button" disabled={previewBusy} onClick={() => void togglePreview()}>
+                {t(previewUrl ? "收起试听" : "试听预合成干声")}
+              </button>
+            )}
+            {preTts && preTtsFresh && (
+              <>
+                <small className="comic-pill" data-tone={preTts.exceedsMaxSeconds ? "issue" : "done"}>
+                  {t("实测语音 {0} 秒 · 建议分镜 {1} 秒", [
+                    +(preTts.speechDurationMs / 1000).toFixed(1),
+                    +(preTts.recommendedDurationMs / 1000).toFixed(0),
+                  ])}
+                </small>
+                <small
+                  className="comic-pill"
+                  data-tone={comicPreTtsFitsDuration(draft.durationMs, preTts) ? "done" : "issue"}
+                >
+                  {t("余量 {0} 秒", [+((draft.durationMs - preTts.speechDurationMs) / 1000).toFixed(1)])}
+                </small>
+              </>
+            )}
+            {preTts && !preTtsFresh && (
+              <small className="comic-pill" data-tone="issue">{t("台词已改，定轴已过期")}</small>
+            )}
+          </div>
+          {audioMode === "silent_tts" && !preTtsFresh && hasSpokenLines && (
+            <small>{t("后期配音也建议先预合成定轴，自动锁定分镜时长 ≥ 实测语音 + 0.5 秒，避免画面比配音短。")}</small>
+          )}
+          {audioMode === "audio_driven" && profile && !profile.referenceMedia.audioOnly && (
+            <small>{t("当前模型不支持仅单传音频，生成时需保留角色/场景参考图或已确认首帧。")}</small>
+          )}
+        </div>
+        {previewUrl && (
+          <audio className="comic-pre-tts-audio" controls preload="metadata" src={previewUrl} />
+        )}
+      </div>
+    )}
 
     <ClipVideoInputs draft={draft} cast={cast} profile={profile} change={videoInputs => update({ videoInputs })} />
     <div className="comic-section-heading"><h3>{t("场景 / 道具 / 音效素材引用")}</h3>
@@ -695,23 +813,11 @@ function ClipVideoInputs({ draft, cast, profile, change }: {
   };
   const pickMime = pick === "last_frame" ? "image" : pick;
   const update = (value: Partial<NonNullable<ComicDramaClipDraft["videoInputs"]>>) => change({ ...input, references: refs, ...value });
-  const hasAudioRef = refs.some(ref => ref.kind === "audio");
-  const audioMode = resolveComicVideoAudioMode(input?.audioMode, hasAudioRef);
   const foldedCount = countComicClipFoldedReferences(draft, { cast });
   const hasAdaptation = foldedCount > 0 || Boolean(input?.modelAdaptation?.originalResolution) || Boolean(input?.modelAdaptation?.originalSourceDuration);
   return <details className="comic-video-references" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>{t("分镜视频输入（{0}）", [refs.length])}</summary>
     <div className="comic-clip-fields">
-      <label>{t("音频来源模式")}
-        <select aria-label={t("音频来源模式")} value={audioMode} onChange={event => {
-          const nextMode = event.target.value as ComicVideoAudioMode;
-          update({ audioMode: nextMode });
-        }}>
-          <option value="silent_tts">{t("无声生成 + 后期配音（默认）")}</option>
-          <option value="native_audio">{t("模型原生音画对白（含人声，后期仅铺字幕）")}</option>
-          <option value="reference_audio">{t("外部参考音频驱动口型")}</option>
-        </select>
-      </label>
       <small className="comic-safe-hint">
         {t("跨模型安全范围：{0}–{1} 整秒 · ≤{2} 张图 · ≤{3} 个文件 · 音视频各 ≤{4} 秒 · 音频不单传", [
           COMIC_VIDEO_SAFE_COMMON_LIMITS.minSeconds,

@@ -1,5 +1,34 @@
+import { z } from "zod";
 import { marketingReferenceImageIssue } from "../marketing-video/models.js";
 import type { MarketingVideoProfile } from "../marketing-video/models.js";
+
+const uuidLower = z.string().uuid().transform(value => value.toLowerCase());
+
+export const comicClipPreTtsLineSchema = z.object({
+  lineId: uuidLower,
+  speaker: z.string().trim().min(1).max(120).nullable(),
+  text: z.string().trim().min(1).max(1000),
+  mediaId: uuidLower,
+  durationMs: z.number().int().min(1).max(60_000),
+  startMs: z.number().int().min(0).max(60_000),
+  released: z.boolean().optional(),
+}).strict();
+export type ComicClipPreTtsLine = z.infer<typeof comicClipPreTtsLineSchema>;
+
+export const comicClipPreTtsSchema = z.object({
+  schemaVersion: z.literal(1),
+  dialogueFingerprint: z.string().min(1).max(128),
+  masterMediaId: uuidLower,
+  masterDurationMs: z.number().int().min(1).max(60_000),
+  speechDurationMs: z.number().int().min(1).max(60_000),
+  leadMs: z.number().int().min(0).max(5_000),
+  tailMs: z.number().int().min(0).max(5_000),
+  recommendedDurationMs: z.number().int().min(4_000).max(60_000),
+  exceedsMaxSeconds: z.boolean(),
+  lines: z.array(comicClipPreTtsLineSchema).min(1).max(30),
+  updatedAt: z.string().datetime(),
+}).strict();
+export type ComicClipPreTts = z.infer<typeof comicClipPreTtsSchema>;
 
 const imageTiers = [
   { label: "默认", ids: ["gpt-image-2.5-flare"] },
@@ -27,7 +56,7 @@ export function selectComicImageModel(models: readonly { id: string }[], preferr
 type ReferenceImage = MarketingVideoProfile["referenceImage"] & { maxEdge?: number };
 export const comicVideoResolutions = ["480p", "720p", "768P", "1080p", "2K", "4k"] as const;
 export type ComicVideoResolution = typeof comicVideoResolutions[number];
-export const comicVideoAudioModes = ["silent_tts", "native_audio", "reference_audio"] as const;
+export const comicVideoAudioModes = ["audio_driven", "silent_tts", "native_audio", "reference_audio"] as const;
 export type ComicVideoAudioMode = typeof comicVideoAudioModes[number];
 export type ComicVideoOperation = "reference" | "edit" | "extend";
 export type ComicVideoProfile = {
@@ -169,4 +198,114 @@ export function mapComicVideoResolution(
   return [...targetProfile.resolutions].sort(
     (a, b) => Math.abs(resolutionRank[a] - sourceRank) - Math.abs(resolutionRank[b] - sourceRank),
   )[0] ?? targetProfile.resolution;
+}
+
+export const COMIC_PRE_TTS_MIN_LEAD_MS = 300;
+export const COMIC_PRE_TTS_DEFAULT_LEAD_MS = 350;
+export const COMIC_PRE_TTS_DEFAULT_TAIL_MS = 350;
+export const COMIC_PRE_TTS_MAX_PAD_MS = 500;
+export const COMIC_PRE_TTS_GAP_MS = 250;
+export const COMIC_PRE_TTS_MIN_DURATION_MARGIN_MS = 500;
+export const COMIC_PRE_TTS_MODEL_MIN_AUDIO_MS = 2050;
+export const COMIC_PRE_TTS_MODEL_DURATION_SAFETY_MS = 40;
+export const COMIC_PRE_TTS_MIN_SHOT_SECONDS = 4;
+
+export type ComicPreTtsTiming = {
+  speechDurationMs: number;
+  leadMs: number;
+  tailMs: number;
+  paddedDurationMs: number;
+  recommendedDurationMs: number;
+  audioDurationMs: number;
+  exceedsMaxSeconds: boolean;
+};
+
+export function computeComicPreTtsTiming(params: {
+  speechDurationMs: number;
+  leadMs?: number;
+  tailMs?: number;
+  maxShotSeconds?: number;
+}): ComicPreTtsTiming {
+  const speechDurationMs = Math.max(0, Math.round(params.speechDurationMs));
+  const leadMs = Math.max(0, Math.round(params.leadMs ?? COMIC_PRE_TTS_DEFAULT_LEAD_MS));
+  const tailMs = Math.max(0, Math.round(params.tailMs ?? COMIC_PRE_TTS_DEFAULT_TAIL_MS));
+  const maxShotSeconds = Math.max(
+    COMIC_PRE_TTS_MIN_SHOT_SECONDS,
+    Math.round(params.maxShotSeconds ?? COMIC_VIDEO_SAFE_COMMON_LIMITS.maxSeconds),
+  );
+  const minMarginMs = Math.max(COMIC_PRE_TTS_MIN_DURATION_MARGIN_MS, leadMs + tailMs);
+  const paddedDurationMs = speechDurationMs > 0 ? speechDurationMs + minMarginMs : 0;
+  const rawSeconds = speechDurationMs > 0
+    ? Math.max(COMIC_PRE_TTS_MIN_SHOT_SECONDS, Math.ceil(paddedDurationMs / 1000))
+    : COMIC_PRE_TTS_MIN_SHOT_SECONDS;
+  const maxMs = maxShotSeconds * 1000;
+  const exceedsMaxSeconds = speechDurationMs > 0
+    && (rawSeconds > maxShotSeconds || speechDurationMs + COMIC_PRE_TTS_MIN_DURATION_MARGIN_MS > maxMs);
+  const clampedSeconds = Math.min(rawSeconds, maxShotSeconds);
+  const recommendedDurationMs = clampedSeconds * 1000;
+  const rawAudioMs = Math.max(COMIC_PRE_TTS_MODEL_MIN_AUDIO_MS, speechDurationMs + leadMs + tailMs);
+  const audioCapMs = Math.max(
+    COMIC_PRE_TTS_MODEL_MIN_AUDIO_MS,
+    recommendedDurationMs - COMIC_PRE_TTS_MODEL_DURATION_SAFETY_MS,
+  );
+  const audioDurationMs = speechDurationMs > 0 ? Math.min(rawAudioMs, audioCapMs) : 0;
+  return {
+    speechDurationMs,
+    leadMs,
+    tailMs,
+    paddedDurationMs,
+    recommendedDurationMs,
+    audioDurationMs,
+    exceedsMaxSeconds,
+  };
+}
+
+export type ComicPreTtsDialogueLineInput = {
+  id: string;
+  speaker: string | null;
+  text: string;
+  emotionKey: string | null;
+  speed: number;
+};
+
+function fnv1aHex(input: string, seed: number): string {
+  let hash = seed >>> 0;
+  for (let index = 0; index < input.length; index += 1) {
+    hash ^= input.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
+
+/** Browser-safe fingerprint for clip dialogue lines so stale pre-TTS audio is detected without Node crypto. */
+export function comicClipDialogueFingerprint(lines: readonly ComicPreTtsDialogueLineInput[]): string {
+  const spoken = lines
+    .map(entry => ({
+      id: entry.id,
+      speaker: entry.speaker ?? null,
+      text: entry.text.trim(),
+      emotionKey: entry.emotionKey ?? null,
+      speed: entry.speed,
+    }))
+    .filter(entry => entry.text.length > 0);
+  if (!spoken.length) return "";
+  const serialized = JSON.stringify(spoken);
+  return `${fnv1aHex(serialized, 0x811c9dc5)}${fnv1aHex(serialized, 0x9e3779b1)}`;
+}
+
+export function isComicPreTtsFresh(
+  lines: readonly ComicPreTtsDialogueLineInput[],
+  preTts: { dialogueFingerprint: string; speechDurationMs: number } | null | undefined,
+): boolean {
+  if (!preTts || preTts.speechDurationMs <= 0) return false;
+  const current = comicClipDialogueFingerprint(lines);
+  return Boolean(current && preTts.dialogueFingerprint === current);
+}
+
+export function comicPreTtsFitsDuration(
+  durationMs: number,
+  preTts: { speechDurationMs: number } | null | undefined,
+): boolean {
+  if (!preTts || preTts.speechDurationMs <= 0) return true;
+  return durationMs >= preTts.speechDurationMs + COMIC_PRE_TTS_MIN_DURATION_MARGIN_MS;
 }

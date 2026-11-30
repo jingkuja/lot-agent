@@ -6101,4 +6101,121 @@ export const messages: Record<string, { en: string; id: string }> = {
   "展开视频轨": { "en": "Expand video track", "id": "Bentangkan trek video" },
   "收起逐句配音": { "en": "Collapse line-by-line voice-over", "id": "Ciutkan sulih suara per baris" },
   "展开逐句配音": { "en": "Expand line-by-line voice-over", "id": "Bentangkan sulih suara per baris" },
+  "音频驱动": { "en": "Audio-driven", "id": "Digigerakkan audio" },
+  "音频驱动口型（先 TTS 定轴，再驱动生视频）": {
+    "en": "Audio-driven lip-sync (pre-TTS duration lock + audio ref)",
+    "id": "Sinkron bibir audio (kunci durasi TTS + audio referensi)",
+  },
+  "无声生成 + 后期配音（可先预合成定轴锁时长）": {
+    "en": "Silent video + post-TTS (supports pre-TTS duration lock)",
+    "id": "Video senyap + TTS pasca (bisa kunci durasi pra-TTS)",
+  },
+  "手动外部参考音频驱动口型": {
+    "en": "Manual external reference audio lip-sync",
+    "id": "Sinkron bibir audio referensi eksternal manual",
+  },
+  "全集预合成定轴": { "en": "Pre-TTS Episode Lock", "id": "Kunci Pra-TTS Episode" },
+  "全集预合成中…": { "en": "Pre-synthesizing episode…", "id": "Menyintesis pra-TTS episode…" },
+  "先 TTS 定轴状态": { "en": "Pre-TTS duration lock status", "id": "Status kunci durasi pra-TTS" },
+  "预合成配音并定轴": { "en": "Synthesize Pre-TTS & Lock", "id": "Sintesis Pra-TTS & Kunci" },
+  "重新预合成定轴": { "en": "Re-synthesize Pre-TTS", "id": "Sintesis Ulang Pra-TTS" },
+  "预合成中…": { "en": "Synthesizing…", "id": "Menyintesis…" },
+  "试听预合成干声": { "en": "Preview dry TTS", "id": "Pratinjau suara pra-TTS" },
+  "收起试听": { "en": "Hide preview", "id": "Tutup pratinjau" },
+  "实测语音 {0} 秒 · 建议分镜 {1} 秒": {
+    "en": "Measured speech {0}s · recommended {1}s",
+    "id": "Durasi suara {0} dtk · saran klip {1} dtk",
+  },
+  "实测台词 {0} 秒": { "en": "Speech {0}s", "id": "Suara {0} dtk" },
+  "实测语音 {0} 秒": { "en": "Speech {0}s", "id": "Suara {0} dtk" },
+  "余量 {0} 秒": { "en": "Margin {0}s", "id": "Margin {0} dtk" },
+  "台词已改，定轴已过期": { "en": "Dialogue changed, lock expired", "id": "Dialog berubah, kunci kedaluwarsa" },
+  "后期配音也建议先预合成定轴，自动锁定分镜时长 ≥ 实测语音 + 0.5 秒，避免画面比配音短。": {
+    "en": "Post-TTS also benefits from Pre-TTS lock so clip duration stays ≥ speech + 0.5s.",
+    "id": "TTS pasca juga disarankan kunci pra-TTS agar durasi klip ≥ suara + 0,5 dtk.",
+  },
+  "当前模型不支持仅单传音频，生成时需保留角色/场景参考图或已确认首帧。": {
+    "en": "Audio-only is unsupported on this model; keep character/scene refs or confirmed keyframe.",
+    "id": "Audio saja tidak didukung model ini; pertahankan ref karakter/latar atau keyframe.",
+  },
+  "Seedance 2.0 / MiniMax H3 不支持仅单传音频，请至少保留角色、场景参考图或确认首帧后再生成": {
+    "en": "Seedance 2.0 / MiniMax H3 disallow audio-only input. Keep character/scene refs or a confirmed keyframe.",
+    "id": "Seedance 2.0 / MiniMax H3 melarang audio saja. Sertakan ref karakter/latar atau keyframe.",
+  },
+  "已选择「音频驱动」口型模式，但当前分镜暂无可合成的非空台词": {
+    "en": "Audio-driven mode requires at least one non-empty dialogue line.",
+    "id": "Mode digerakkan audio butuh minimal satu baris dialog tidak kosong.",
+  },
+  "已选择「音频驱动」模式，请先执行「预合成配音并定轴」生成参考干声": {
+    "en": "Audio-driven mode requires running \"Synthesize Pre-TTS & Lock\" first.",
+    "id": "Mode digerakkan audio wajib menjalankan \"Sintesis Pra-TTS & Kunci\" terlebih dulu.",
+  },
+  "台词内容或语速已改动，当前预合成音频已过期，请重新预合成定轴": {
+    "en": "Dialogue text or speed changed; re-synthesize Pre-TTS before generating video.",
+    "id": "Teks atau kecepatan dialog berubah; sintesis ulang Pra-TTS sebelum membuat video.",
+  },
+  "实测语音 {0} 秒加上气口余量已超过模型上限，建议拆分台词或改用更长时长模型（当前分镜 {1} 秒）": {
+    "en": "Measured speech ({0}s) plus cushion exceeds the model shot limit (clip {1}s). Split lines or pick a longer model.",
+    "id": "Suara ({0} dtk) plus jeda melebihi batas model (klip {1} dtk). Pecah dialog atau ganti model.",
+  },
+  "分镜时长 {0} 秒不足以容纳 {1} 秒实测语音（含 ≥0.5s 余量建议 {2} 秒）": {
+    "en": "Clip duration {0}s is too short for {1}s speech (need {2}s with ≥0.5s margin).",
+    "id": "Durasi klip {0} dtk terlalu pendek untuk suara {1} dtk (disarankan {2} dtk dengan margin ≥0,5 dtk).",
+  },
+  "当前模型不支持仅传参考音频，请保留角色/场景参考或确认首帧": {
+    "en": "Model disallows audio-only references; keep character/scene refs or a confirmed keyframe.",
+    "id": "Model menolak audio saja; pertahankan ref karakter/latar atau keyframe.",
+  },
+  "已选择「音频驱动」模式，请先在分镜中「预合成配音并定轴」": {
+    "en": "Audio-driven mode requires running Pre-TTS duration lock in Storyboard first.",
+    "id": "Mode digerakkan audio wajib menjalankan kunci pra-TTS di Storyboard.",
+  },
+  "分镜台词已改动，请重新「预合成配音并定轴」后再生成视频": {
+    "en": "Clip dialogue changed; re-run Pre-TTS lock before generating video.",
+    "id": "Dialog berubah; jalankan ulang kunci pra-TTS sebelum membuat video.",
+  },
+  "「音频驱动」模式需要至少一句非空分镜台词": {
+    "en": "Audio-driven mode needs at least one non-empty dialogue line.",
+    "id": "Mode digerakkan audio butuh minimal satu baris dialog.",
+  },
+  "分镜请求时长必须比实测语音至少长 0.5 秒": {
+    "en": "Clip duration must be at least 0.5s longer than measured TTS speech.",
+    "id": "Durasi klip harus lebih panjang minimal 0,5 dtk dari durasi suara TTS.",
+  },
+  "后期配音建议先在分镜中「预合成配音并定轴」，提前锁定视频时长防止配音长于画面": {
+    "en": "Tip: run Pre-TTS lock in Storyboard first so silent video duration stays longer than voice-over.",
+    "id": "Saran: kunci durasi pra-TTS dulu agar video senyap lebih panjang dari sulih suara.",
+  },
+  "音频驱动口型模式需携带参考音频提交，与「基于确认首帧」冲突；请改用「直接参考生成」。": {
+    "en": "Audio-driven lip-sync sends reference audio and conflicts with \"From confirmed keyframe\". Switch to \"Direct references\".",
+    "id": "Sinkron bibir audio mengirim audio referensi dan bentrok dengan \"Dari keyframe\". Ganti ke \"Referensi langsung\".",
+  },
+  "部分分镜已设为「音频驱动口型」，携带参考音频时需使用「直接参考生成」（Seedance 2.0 / MiniMax H3 会自动附带已确认首帧与角色参考图）。": {
+    "en": "Some clips use audio-driven lip-sync, which requires \"Direct references\" (confirmed keyframe and cast refs attach automatically on Seedance 2.0 / MiniMax H3).",
+    "id": "Sebagian klip memakai sinkron bibir audio yang wajib mode \"Referensi langsung\".",
+  },
+  "预合成完成：实测语音 {0} 秒加上余量超出当前模型单镜上限，建议拆分台词或切换长时长模型。": {
+    "en": "Pre-TTS done: measured speech ({0}s) + cushion exceeds the model shot limit; split lines or pick a longer model.",
+    "id": "Pra-TTS selesai: suara ({0} dtk) + jeda melampaui batas klip model; pecah dialog atau ganti model.",
+  },
+  "分镜 {0} 预合成定轴完成：实测语音 {1} 秒，已锁定分镜 {2} 秒（复用缓存 {3} / 新合成 {4}）。": {
+    "en": "Clip {0} Pre-TTS locked: {1}s speech -> {2}s clip ({3} cached / {4} new).",
+    "id": "Pra-TTS klip {0} terkunci: suara {1} dtk -> klip {2} dtk ({3} tembolok / {4} baru).",
+  },
+  "全集预合成定轴完成：已处理 {0} 镜（新合成 {1} / 缓存 {2}），无台词跳过 {3} 镜{4}。": {
+    "en": "Episode Pre-TTS lock finished: {0} clips ({1} new / {2} cached), {3} silent skipped{4}.",
+    "id": "Kunci Pra-TTS episode selesai: {0} klip ({1} baru / {2} tembolok), {3} tanpa dialog{4}.",
+  },
+  "{0} 镜超时长上限": { "en": "{0} over model limit", "id": "{0} melampaui batas model" },
+  "轨源隔离": { "en": "Audio track isolation", "id": "Isolasi trek audio" },
+  "轨源隔离 · 当前使用对齐清晰干声（已静音原视频人声，避免双人声叠音）": {
+    "en": "Track isolated · using aligned dry TTS track (original video audio muted)",
+    "id": "Trek terisolasi · memakai audio TTS kering selaras (suara video asli dibisukan)",
+  },
+  "轨源隔离 · 当前保留模型同步音轨（已清空叠加配音以避免叠音）": {
+    "en": "Track isolated · keeping model synced audio (overlay voice track cleared)",
+    "id": "Trek terisolasi · mempertahankan audio sinkron model (trek suara dihapus)",
+  },
+  "切回模型同步音轨": { "en": "Use model synced audio", "id": "Pakai audio sinkron model" },
+  "复用对齐清晰干声（静音原声）": { "en": "Reuse aligned dry TTS (mute video)", "id": "Pakai TTS kering selaras (bisukan video)" },
 };

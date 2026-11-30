@@ -13,6 +13,7 @@ import { BrandHeader } from "../../components/BrandHeader.js";
 import { useI18n } from "../../i18n/index.js";
 import { comicDramaApi } from "./api.js";
 import { computeComicBatchPlan } from "./batch-plan.js";
+import { comicEditApi, editError } from "./edit-api.js";
 import { ComicClipOriginBadge, ComicWorkspaceHierarchyBar } from "./ComicHierarchyBar.js";
 import { DramaDialog } from "./DramaDialog.js";
 import { DramaHub, type DramaHubTab } from "./DramaHub.js";
@@ -511,6 +512,80 @@ export function ComicDramaWorkspace({
   };
   const issueClip = latest?.clips.find(clip => clip.id === editor.issue?.target);
   const issueIsScript = editor.issue?.target === "script";
+  const [preTtsBusyClipId, setPreTtsBusyClipId] = useState<string | null>(null);
+  const [preTtsSeriesBusy, setPreTtsSeriesBusy] = useState(false);
+  const [preTtsNotice, setPreTtsNotice] = useState<string | null>(null);
+  const [preTtsError, setPreTtsError] = useState<string | null>(null);
+
+  const dismissPreTtsFeedback = () => {
+    setPreTtsNotice(null);
+    setPreTtsError(null);
+  };
+
+  const handlePreTtsClip = async (clipId: string) => {
+    if (preTtsBusyClipId || preTtsSeriesBusy) return;
+    setPreTtsError(null);
+    setPreTtsNotice(null);
+    setPreTtsBusyClipId(clipId);
+    try {
+      if (!await flushAll()) return;
+      const current = getDetail();
+      if (!current) return;
+      const target = current.clips.find(entry => entry.id === clipId);
+      if (!target) return;
+      const res = await comicEditApi.preTtsClip(current.series.id, target.id, {
+        expectedSeriesRevision: current.series.revision,
+        expectedClipRevision: target.revision,
+      });
+      const fresh = await comicDramaApi.get(current.series.id);
+      load(fresh);
+      const speechSec = +(res.preTts.speechDurationMs / 1000).toFixed(1);
+      const targetSec = +(res.preTts.recommendedDurationMs / 1000).toFixed(0);
+      setPreTtsNotice(
+        res.preTts.exceedsMaxSeconds
+          ? t("预合成完成：实测语音 {0} 秒加上余量超出当前模型单镜上限，建议拆分台词或切换长时长模型。", [speechSec])
+          : t("分镜 {0} 预合成定轴完成：实测语音 {1} 秒，已锁定分镜 {2} 秒（复用缓存 {3} / 新合成 {4}）。", [
+            target.ordinal, speechSec, targetSec, res.cachedCount, res.synthesizedCount,
+          ]),
+      );
+    } catch (reason) {
+      setPreTtsError(editError(reason));
+    } finally {
+      setPreTtsBusyClipId(null);
+    }
+  };
+
+  const handlePreTtsSeries = async () => {
+    if (preTtsBusyClipId || preTtsSeriesBusy) return;
+    setPreTtsError(null);
+    setPreTtsNotice(null);
+    setPreTtsSeriesBusy(true);
+    try {
+      if (!await flushAll()) return;
+      const current = getDetail();
+      if (!current) return;
+      const res = await comicEditApi.preTtsSeries(current.series.id, {
+        expectedSeriesRevision: current.series.revision,
+      });
+      const fresh = await comicDramaApi.get(current.series.id);
+      load(fresh);
+      setPreTtsNotice(t(
+        "全集预合成定轴完成：已处理 {0} 镜（新合成 {1} / 缓存 {2}），无台词跳过 {3} 镜{4}。",
+        [
+          res.processedCount,
+          res.synthesizedCount,
+          res.cachedCount,
+          res.skippedNoLinesCount,
+          res.exceededMaxCount > 0 ? `，${t("{0} 镜超时长上限", [res.exceededMaxCount])}` : "",
+        ],
+      ));
+    } catch (reason) {
+      setPreTtsError(editError(reason));
+    } finally {
+      setPreTtsSeriesBusy(false);
+    }
+  };
+
   const openVideo = (id: string, clipId: string) => void leave(() => {
     setSelected(clipId);
     setOpenVideos(true);
@@ -1120,7 +1195,10 @@ export function ComicDramaWorkspace({
                     setOpenVideos(false); setStage("生成"); setQuickAction({ mode: "keyframe", token: Date.now() });
                   })}>{kfLabel}</button>
                   <button type="button" disabled={locked || !detail.clips.length} onClick={() => void leave(() => {
-                    setOpenVideos(true); setStage("生成"); setQuickAction({ mode: "from_keyframe", token: Date.now() });
+                    const hasAudioDriven = detail.clips.some(c => c.draft.videoInputs?.audioMode === "audio_driven");
+                    setOpenVideos(true);
+                    setStage("生成");
+                    setQuickAction({ mode: hasAudioDriven ? "references" : "from_keyframe", token: Date.now() });
                   })}>{vidLabel}</button>
                 </>;
               })()}
@@ -1304,7 +1382,11 @@ export function ComicDramaWorkspace({
                   disabled={locked || !!editor.issue} change={change => changeContent((id, revision) => comicDramaApi.changeCast(id, revision, change))} />
               ) : stage === "生成" ? (
                 <ComicImageGeneration key={series.id} detail={detail} selected={selected} select={setSelected}
-                  choose={choose} editClip={editStoryboardClip} initialMode={openVideos ? "from_keyframe" : "keyframe"} quickAction={quickAction}
+                  choose={choose} editClip={editStoryboardClip}
+                  initialMode={openVideos
+                    ? (detail.clips.some(c => c.draft.videoInputs?.audioMode === "audio_driven") ? "references" : "from_keyframe")
+                    : "keyframe"}
+                  quickAction={quickAction}
                   onQuickActionHandled={() => setQuickAction(null)} onSeriesChanged={notifySeriesChanged}
                   disabled={locked || !!editor.issue} getSaved={async () => await flush() ? getDetail() : null} />
               ) : (
@@ -1323,6 +1405,13 @@ export function ComicDramaWorkspace({
                   onApplyBreakdownPreview={decision => void applyBreakdownPreview(decision)}
                   onDismissBreakdownPreview={() => void dismissBreakdownPreview()}
                   onGoScript={() => setStage("剧本")}
+                  onPreTtsClip={handlePreTtsClip}
+                  onPreTtsSeries={handlePreTtsSeries}
+                  preTtsBusyClipId={preTtsBusyClipId}
+                  preTtsSeriesBusy={preTtsSeriesBusy}
+                  preTtsNotice={preTtsNotice}
+                  preTtsError={preTtsError}
+                  onDismissPreTtsFeedback={dismissPreTtsFeedback}
                   add={afterClipId => changeContent(
                     (sid, revision) => comicDramaApi.addClip(sid, revision, afterClipId ? { afterClipId } : undefined),
                     result => setSelected(afterClipId

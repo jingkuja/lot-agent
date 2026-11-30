@@ -1,18 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
   adaptComicClipDraftForModel, analyzeComicModelSwitch, applyComicScriptEnhancements, buildComicDramaHierarchy,
-  buildComicGenerationInput, checkComicClipIssues, checkComicSeriesIssues, COMIC_SPEECH_PRESET_CATALOG,
+  buildComicGenerationInput, checkComicClipIssues, checkComicSeriesIssues, comicClipDialogueFingerprint, COMIC_SPEECH_PRESET_CATALOG,
   comicCharacterInput, comicCharacterSearch, comicDirectorApplySchema, comicDirectorChatInputSchema,
   comicDirectorDismissSchema, comicDirectorInputSchema, comicDramaClipDraftSchema, comicDramaOutlinePolishSchema,
   comicDramaSchema, comicDramaScriptGenerateSchema, comicDramaSeriesSchema, comicFrozenGenerationSchema,
-  comicGenerationPreviewSchema, comicImageOptions, comicRenderDurationToleranceMs, comicRenderIssue,
+  comicGenerationPreviewSchema, comicImageOptions, comicPreTtsFitsDuration, comicRenderDurationToleranceMs, comicRenderIssue,
   comicSpeechReleaseSchema, comicTimelineSchema, comicUserPreferencesSchema, comicVideoOptions,
-  comicVideoProfile, comicVoiceAuditionReleaseSchema, comicVoiceAuditionSchema, countComicClipFoldedReferences, countComicClipReferences,
-  createComicDramaSchema, estimateComicDialogueMs, extractComicScriptExcerptSegments,
-  layoutComicTimeline, mapComicVideoResolution, matchComicCharacters, normalizeShotDurationShares, planClipSfxPlacements,
-  rebalanceShotDurationShares, resolveComicRenderFps, resolveComicVideoAudioMode, selectComicImageModel,
-  selectComicVideoModel, splitComicScriptSegments, validateComicVideoInput, type ComicGenerationTimedMedia, type ComicCastSnapshot,
-  type ComicDramaClip, type ComicDramaSeries, type ComicFrozenGenerationInput, type ComicSeriesCast,
+  comicVideoProfile, comicVideoPromptNotices, comicVoiceAuditionReleaseSchema, comicVoiceAuditionSchema, computeComicPreTtsTiming,
+  countComicClipFoldedReferences, countComicClipReferences, createComicDramaSchema, estimateComicDialogueMs,
+  extractComicScriptExcerptSegments, isComicPreTtsFresh, layoutComicTimeline, mapComicVideoResolution, matchComicCharacters,
+  normalizeShotDurationShares, planClipPreTtsPlacements, planClipSfxPlacements, rebalanceShotDurationShares, resolveComicRenderFps,
+  resolveComicVideoAudioMode, selectComicImageModel, selectComicVideoModel, splitComicScriptSegments, validateComicVideoInput,
+  type ComicClipPreTts, type ComicGenerationTimedMedia, type ComicCastSnapshot, type ComicDramaClip, type ComicDramaSeries,
+  type ComicFrozenGenerationInput, type ComicSeriesCast,
 } from "./index.js";
 import { FakeComicGenerationProvider } from "./generation-fixture.js";
 
@@ -715,5 +716,187 @@ describe("P1 audio modes, 24fps export policy, real-time checks, and one-click m
     expect(restored.draft.videoInputs?.sourceDuration).toBe(true);
     expect(restored.draft.videoInputs?.modelAdaptation).toBeUndefined();
     expect(countComicClipReferences({ ...heavyClip, draft: restored.draft }, { hasStyleRef: true })).toBe(12);
+  });
+
+  it("computes pre-TTS timing, validates audio_driven / silent_tts constraints, and plans timeline placements", () => {
+    // 3.8s speech + 0.35s lead + 0.35s tail = 4.5s -> rounds up to 5s (5000ms), strictly > speech + 0.5s
+    const normal = computeComicPreTtsTiming({ speechDurationMs: 3800, maxShotSeconds: 15 });
+    expect(normal).toMatchObject({
+      speechDurationMs: 3800,
+      leadMs: 350,
+      tailMs: 350,
+      paddedDurationMs: 4500,
+      recommendedDurationMs: 5000,
+      audioDurationMs: 4500,
+      exceedsMaxSeconds: false,
+    });
+    expect(comicPreTtsFitsDuration(normal.recommendedDurationMs, normal)).toBe(true);
+    expect(comicPreTtsFitsDuration(4200, normal)).toBe(false);
+
+    // Very short speech (<2s) still pads master WAV to >= 2050ms for video model reference_audio bounds
+    const short = computeComicPreTtsTiming({ speechDurationMs: 650, maxShotSeconds: 15 });
+    expect(short.recommendedDurationMs).toBe(4000);
+    expect(short.audioDurationMs).toBeGreaterThanOrEqual(2050);
+
+    // 14.8s speech exceeds 15s max model limit but fits 30s model limit
+    expect(computeComicPreTtsTiming({ speechDurationMs: 14_800, maxShotSeconds: 15 }).exceedsMaxSeconds).toBe(true);
+    const seedance25Long = computeComicPreTtsTiming({ speechDurationMs: 14_800, maxShotSeconds: 30 });
+    expect(seedance25Long.exceedsMaxSeconds).toBe(false);
+    expect(seedance25Long.recommendedDurationMs).toBe(16_000);
+
+    const lines = [
+      { id: uuid(901), speaker: "Lin", text: "别急，门锁还没修好。", emotionKey: null, speed: 1 },
+    ];
+    const fingerprint = comicClipDialogueFingerprint(lines);
+    const preTts: ComicClipPreTts = {
+      schemaVersion: 1,
+      dialogueFingerprint: fingerprint,
+      masterMediaId: uuid(902),
+      masterDurationMs: 4500,
+      speechDurationMs: 3800,
+      leadMs: 350,
+      tailMs: 350,
+      recommendedDurationMs: 5000,
+      exceedsMaxSeconds: false,
+      lines: [
+        { lineId: uuid(901), speaker: "Lin", text: "别急，门锁还没修好。", mediaId: uuid(903), durationMs: 3800, startMs: 350 },
+      ],
+      updatedAt: "2026-11-30T10:00:00.000Z",
+    };
+    expect(isComicPreTtsFresh(lines, preTts)).toBe(true);
+    expect(isComicPreTtsFresh([{ ...lines[0], text: "改了台词" }], preTts)).toBe(false);
+
+    const noRefClip: ComicDramaClip = {
+      ...clip,
+      progress: {
+        keyframeState: "ready",
+        keyframeMediaId: keyframe.mediaId,
+        keyframeApproved: true,
+        keyframeStale: false,
+        videoState: "none",
+        videoTakeCount: 0,
+        adoptedVideoTakeId: null,
+        adoptedVideoVersion: null,
+        adoptedVideoMediaId: null,
+        adoptedStale: false,
+        castSnapshotStale: false,
+      },
+      draft: comicDramaClipDraftSchema.parse({
+        schemaVersion: 1,
+        durationMs: 5000,
+        scene: "雨夜门口",
+        shots: [{ id: uuid(904), framingKey: "medium", movementKey: "fixed", description: "林夏开口说话", durationShare: 100 }],
+        lines,
+        cast: [],
+        videoInputs: { references: [], audioMode: "audio_driven", preTts },
+      }),
+    };
+
+    const preTtsAudio: ComicGenerationTimedMedia = {
+      kind: "audio", mediaId: preTts.masterMediaId, version: 1, sizeBytes: 120_000,
+      durationMs: preTts.masterDurationMs, label: "pre_tts_master", mime: "audio/wav",
+      audioCodec: "pcm_s16le", sampleRate: 24000, channels: 1,
+    };
+
+    // Seedance 2.0 forbids audio-only, so auto-attaching confirmed keyframe satisfies !audioOnly cleanly
+    const audioDriven20 = buildComicGenerationInput({
+      series: { ...series, videoModel: "doubao-seedance-2-0" },
+      clip: noRefClip,
+      cast: [],
+      modelId: "doubao-seedance-2-0",
+      mode: "references",
+      preTtsAudio,
+      keyframeAsReference: keyframe,
+    });
+    expect(audioDriven20.ok).toBe(true);
+    if (audioDriven20.ok) {
+      expect(audioDriven20.input.references).toHaveLength(1);
+      expect(audioDriven20.input.timedReferences).toEqual([preTtsAudio]);
+      expect(audioDriven20.input.preTts?.speechDurationMs).toBe(3800);
+      expect(audioDriven20.input.durationMs).toBe(5000);
+    }
+
+    // Without keyframe/visual refs on H3 (!audioOnly), checkComicClipIssues reports AUDIO_ONLY_UNSUPPORTED
+    const noVisualClip: ComicDramaClip = {
+      ...noRefClip,
+      progress: undefined,
+    };
+    expect(checkComicClipIssues(
+      { ...series, videoModel: "MiniMax-H3" },
+      noVisualClip,
+      [],
+    ).map(issue => issue.code)).toContain("AUDIO_ONLY_UNSUPPORTED");
+
+    // In from_keyframe mode, audio_driven rejects with REFERENCE_MODE_CONFLICT
+    const conflictFromKeyframe = buildComicGenerationInput({
+      series, clip: noRefClip, cast: [], modelId: "doubao-seedance-2-5", mode: "from_keyframe", firstFrame: keyframe,
+    });
+    expect(conflictFromKeyframe.ok).toBe(false);
+    if (!conflictFromKeyframe.ok) {
+      expect(conflictFromKeyframe.issues.map(issue => issue.code)).toContain("REFERENCE_MODE_CONFLICT");
+    }
+
+    // Duration shorter than speech + 500ms is rejected in BOTH audio_driven and silent_tts (with fresh preTts)
+    const shortSilentClip: ComicDramaClip = {
+      ...noRefClip,
+      draft: {
+        ...noRefClip.draft,
+        durationMs: 4000,
+        videoInputs: { references: [], audioMode: "silent_tts", preTts },
+      },
+    };
+    const silentTooShort = buildComicGenerationInput({
+      series, clip: shortSilentClip, cast: [], modelId: "doubao-seedance-2-5", mode: "from_keyframe", firstFrame: keyframe,
+    });
+    expect(silentTooShort.ok).toBe(false);
+    if (!silentTooShort.ok) {
+      expect(silentTooShort.issues.map(issue => issue.code)).toContain("DURATION_SHORTER_THAN_TTS");
+    }
+
+    // silent_tts at locked 5s duration passes cleanly WITHOUT attaching timedReferences audio
+    const lockedSilentClip: ComicDramaClip = {
+      ...shortSilentClip,
+      draft: { ...shortSilentClip.draft, durationMs: 5000 },
+    };
+    const silentLockedOk = buildComicGenerationInput({
+      series, clip: lockedSilentClip, cast: [], modelId: "doubao-seedance-2-5", mode: "from_keyframe", firstFrame: keyframe,
+    });
+    expect(silentLockedOk.ok).toBe(true);
+    if (silentLockedOk.ok) {
+      expect(silentLockedOk.input.timedReferences).toBeUndefined();
+      expect(silentLockedOk.input.preTts?.masterMediaId).toBe(preTts.masterMediaId);
+      expect(comicVideoPromptNotices(silentLockedOk.input, { hasSpokenLines: true })).not.toContainEqual({
+        code: "PRE_TTS_RECOMMENDED",
+      });
+    }
+
+    // silent_tts WITHOUT preTts surfaces advisory PRE_TTS_RECOMMENDED
+    const silentNoPreTts = freeze(buildComicGenerationInput({
+      series,
+      clip: { ...lockedSilentClip, draft: { ...lockedSilentClip.draft, videoInputs: { references: [], audioMode: "silent_tts" } } },
+      cast: [],
+      modelId: "doubao-seedance-2-5",
+      mode: "from_keyframe",
+      firstFrame: keyframe,
+    }));
+    expect(comicVideoPromptNotices(silentNoPreTts, { hasSpokenLines: true })).toContainEqual({
+      code: "PRE_TTS_RECOMMENDED",
+    });
+
+    // Model compatibility preserves preTts across model switches
+    const adaptedPreTts = adaptComicClipDraftForModel(noRefClip.draft, "MiniMax-H3");
+    expect(adaptedPreTts.draft.videoInputs?.preTts?.masterMediaId).toBe(preTts.masterMediaId);
+
+    // Pre-TTS editor timeline placement matches line startMs & durationMs bounded to video duration
+    let seq = 0;
+    const placed = planClipPreTtsPlacements(preTts, uuid(910), 5000, () => uuid(920 + (++seq)));
+    expect(placed.voice).toHaveLength(1);
+    expect(placed.subtitles).toHaveLength(1);
+    expect(placed.voice[0]).toMatchObject({
+      mediaId: uuid(903),
+      lineId: uuid(901),
+      anchor: { kind: "clip", videoItemId: uuid(910), offsetMs: 350 },
+      durationMs: 3800,
+    });
   });
 });

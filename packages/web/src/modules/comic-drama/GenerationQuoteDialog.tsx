@@ -25,6 +25,11 @@ const reasons: Partial<Record<ComicGenerationQuote["skipped"][number]["reason"],
   ALREADY_COMPLETE: "已有采用版，需显式选择生成新版",
   REFERENCE_UNSUPPORTED: "参考素材规格超出模型限制",
   AUDIO_REFERENCE_REQUIRED: "当前已选外部参考音频驱动口型，请先绑定参考音频",
+  AUDIO_ONLY_UNSUPPORTED: "当前模型不支持仅传参考音频，请保留角色/场景参考或确认首帧",
+  PRE_TTS_REQUIRED: "已选择「音频驱动」模式，请先在分镜中「预合成配音并定轴」",
+  PRE_TTS_STALE: "分镜台词已改动，请重新「预合成配音并定轴」后再生成视频",
+  PRE_TTS_NO_LINES: "「音频驱动」模式需要至少一句非空分镜台词",
+  DURATION_SHORTER_THAN_TTS: "分镜请求时长必须比实测语音至少长 0.5 秒",
   INVALID_MATERIAL_REFERENCE: "分镜绑定的场景或道具素材已失效，请重新选择",
 };
 const errors: Record<string, string> = {
@@ -156,8 +161,10 @@ export function GenerationQuoteDialog({
           ])}</small>}
           {item.advisories?.map(advisory => <small key={advisory.code + (advisory.unit ?? "")}>{advisory.code === "PROMPT_LIMIT_UNVERIFIED"
             ? t("提示词硬上限待核实")
-            : t(advisory.unit === "chars" ? "最终提示词含 {0} 个汉字，建议最多 {1} 个"
-              : "最终提示词含 {0} 个英文词，建议最多 {1} 个", [advisory.actual ?? 0, advisory.max ?? 0])}</small>)}
+            : advisory.code === "PRE_TTS_RECOMMENDED"
+              ? t("后期配音建议先在分镜中「预合成配音并定轴」，提前锁定视频时长防止配音长于画面")
+              : t(advisory.unit === "chars" ? "最终提示词含 {0} 个汉字，建议最多 {1} 个"
+                : "最终提示词含 {0} 个英文词，建议最多 {1} 个", [advisory.actual ?? 0, advisory.max ?? 0])}</small>)}
         </div>
         <strong className="comic-quote-amount">{format(item.amountMicros)}</strong>
       </li>)}
@@ -190,11 +197,15 @@ export function GenerationQuoteDialog({
     <div className="comic-quote-total"><strong>{t("预估合计")}</strong><strong>{format(quote.totalMicros)}</strong></div>
     {quote.items.length === 0 && quote.skipped.length > 0 && (() => {
       const allMissingKeyframe = quote.skipped.every(item => item.reason === "KEYFRAME_NOT_CONFIRMED");
+      const hasAudioDrivenConflict = quote.skipped.some(item =>
+        item.reason === "REFERENCE_MODE_CONFLICT" || item.reason === "AUDIO_ONLY_UNSUPPORTED");
       return <div className="comic-quote-empty-guide" role="note">
         <small>{t(allMissingKeyframe
           ? "所选分镜均尚未确认首帧，暂无法预估费用或提交生成。请先确认首帧，或改用「直接参考生成」。"
-          : "当前没有可提交的分镜，请按上方提示处理后重新预览费用。")}</small>
-        {allMissingKeyframe && onSwitchToReferences && (
+          : hasAudioDrivenConflict && onSwitchToReferences
+            ? "音频驱动口型模式需携带参考音频提交，与「基于确认首帧」冲突；请改用「直接参考生成」。"
+            : "当前没有可提交的分镜，请按上方提示处理后重新预览费用。")}</small>
+        {(allMissingKeyframe || hasAudioDrivenConflict) && onSwitchToReferences && (
           <button type="button" disabled={busy} onClick={() => { close(); onSwitchToReferences(); }}>
             {t("改用直接参考生成")}
           </button>

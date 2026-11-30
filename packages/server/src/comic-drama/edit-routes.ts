@@ -1,9 +1,10 @@
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import {
-  comicDramaEditOpenSchema, comicDramaEditSyncSchema, comicDramaIdSchema, comicEditAppendSourceSchema,
-  comicEditAutoDialoguePreviewSchema, comicEditAutoDialogueSchema, comicEditCreateSchema, comicEditDeleteSchema,
-  comicEditListSchema, comicEditReplaceSchema, comicEditUpdateSchema, comicSpeechReleaseSchema, comicSpeechRequestSchema,
+  comicClipPreTtsReleaseSchema, comicClipPreTtsRequestSchema, comicDramaEditOpenSchema, comicDramaEditSyncSchema,
+  comicDramaIdSchema, comicEditAppendSourceSchema, comicEditAutoDialoguePreviewSchema, comicEditAutoDialogueSchema,
+  comicEditCreateSchema, comicEditDeleteSchema, comicEditListSchema, comicEditReplaceSchema, comicEditUpdateSchema,
+  comicSeriesPreTtsRequestSchema, comicSpeechReleaseSchema, comicSpeechRequestSchema,
   comicVoiceAuditionReleaseSchema, comicVoiceAuditionSchema, comicVoiceBindSchema,
 } from "@lot-agent/core/comic-drama";
 import { ComicEditConflict, type PgComicEdits } from "./edit-repository.js";
@@ -148,6 +149,27 @@ export function createComicEditRoutes(repo: PgComicEdits, speech: ComicEditSpeec
     if (!input.success) return c.json({ code: "INVALID_INPUT" }, 400);
     await speech.release(c.get("userId"), id(c.req.param("id")), id(c.req.param("itemId")), id(c.req.param("lineId")), input.data);
     return c.json({ ok: true });
+  });
+  app.post("/series/:id/clips/:clipId/pre-tts", limit, async c => {
+    const input = comicClipPreTtsRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return c.json({ code: "INVALID_INPUT" }, 400);
+    return c.json(await speech.synthesizeClipPreTts(
+      c.get("userId"), id(c.req.param("id")), id(c.req.param("clipId")), input.data, c.req.raw.signal, accepting,
+    ));
+  });
+  app.post("/series/:id/clips/:clipId/lines/:lineId/pre-tts/release", limit, async c => {
+    const input = comicClipPreTtsReleaseSchema.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return c.json({ code: "INVALID_INPUT" }, 400);
+    return c.json(await speech.releaseClipPreTtsLine(
+      c.get("userId"), id(c.req.param("id")), id(c.req.param("clipId")), id(c.req.param("lineId")), input.data, c.req.raw.signal, accepting,
+    ));
+  });
+  app.post("/series/:id/pre-tts", limit, async c => {
+    const input = comicSeriesPreTtsRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return c.json({ code: "INVALID_INPUT" }, 400);
+    return c.json(await speech.synthesizeSeriesPreTts(
+      c.get("userId"), id(c.req.param("id")), input.data, c.req.raw.signal, accepting,
+    ));
   });
   return app;
 }

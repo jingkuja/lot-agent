@@ -2,12 +2,16 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { ProviderError, type SpeechProvider, type SpeechRequest, type SpeechResult } from "@lot-agent/core";
 import {
-  COMIC_SPEECH_PRESET_CATALOG, comicDramaClipDraftSchema, comicSpeechPresets, comicVoiceBindSchema,
-  estimateComicDialogueMs, matchComicCharacters,
+  COMIC_PRE_TTS_DEFAULT_LEAD_MS, COMIC_PRE_TTS_DEFAULT_TAIL_MS, COMIC_PRE_TTS_GAP_MS, COMIC_SPEECH_PRESET_CATALOG,
+  comicClipDialogueFingerprint, comicDramaClipDraftSchema, comicDramaClipSchema, comicSpeechPresets, comicVideoProfile,
+  comicVoiceBindSchema, computeComicPreTtsTiming, estimateComicDialogueMs, matchComicCharacters,
   type ComicAutoDialogueItemOutcome, type ComicAutoDialogueNativeClip, type ComicAutoDialoguePlan, type ComicAutoDialoguePlanLine,
-  type ComicAutoDialogueResult, type ComicEditAutoDialogue, type ComicEditAutoDialogueOverride, type ComicEditAutoDialoguePreview,
-  type ComicSpeechLines, type ComicSpeechRequest, type ComicSpeechTake, type ComicTimeline, type ComicVoiceAudition,
-  type ComicVoiceBind, type ComicVoiceSettings, type ComicSpeechPresetId, type ComicSpeechPresetMeta,
+  type ComicAutoDialogueResult, type ComicClipPreTts, type ComicClipPreTtsReleaseRequest, type ComicClipPreTtsRequest,
+  type ComicClipPreTtsResult, type ComicEditAutoDialogue, type ComicEditAutoDialogueOverride,
+  type ComicEditAutoDialoguePreview, type ComicSeriesPreTtsItemOutcome, type ComicSeriesPreTtsRequest,
+  type ComicSeriesPreTtsResult, type ComicSpeechLines, type ComicSpeechRequest, type ComicSpeechTake,
+  type ComicSpeechVoiceChoice, type ComicTimeline, type ComicVoiceAudition, type ComicVoiceBind,
+  type ComicVoiceSettings, type ComicSpeechPresetId, type ComicSpeechPresetMeta,
 } from "@lot-agent/core/comic-drama";
 import { readComicDictionary } from "./dictionary.js";
 import { writeComicCharacterVoice } from "./character-voice-store.js";
@@ -16,6 +20,7 @@ import { ComicEditConflict, type PgComicEdits } from "./edit-repository.js";
 import { ComicLibraryError, libraryMissing, libraryTransaction } from "./library-db.js";
 import { insertComicMedia } from "./library-repository.js";
 import type { ComicMediaLibrary } from "./media-library.js";
+import { stitchComicPreTtsWav } from "./pre-tts-audio.js";
 import { DEFAULT_TTS_MODEL } from "../models/media-defaults.js";
 import type { ComicVoices } from "./voices.js";
 
@@ -426,8 +431,9 @@ export class ComicEditSpeech {
     for (const item of edit.timeline.video) {
       const source = edit.sources.find(entry => entry.takeId === item.takeId);
       const audioMode = source?.audioMode ?? "silent_tts";
-      const hasNativeAudio = audioMode === "native_audio" || audioMode === "reference_audio";
-      const replaceWithTts = !hasNativeAudio || replaceNativeSet.has(item.id);
+      const hasNativeAudio = audioMode === "native_audio" || audioMode === "reference_audio" || audioMode === "audio_driven";
+      const replaceWithTts = !hasNativeAudio || replaceNativeSet.has(item.id)
+        || (audioMode === "audio_driven" && item.volume === 0);
       const clipLines = await this.linesForClip(owner, source?.clipId ?? null);
       if (!clipLines.lines.length) continue;
       if (hasNativeAudio) {
@@ -576,8 +582,9 @@ export class ComicEditSpeech {
       signal.throwIfAborted();
       const source = edit.sources.find(entry => entry.takeId === item.takeId);
       const audioMode = source?.audioMode ?? "silent_tts";
-      const hasNativeAudio = audioMode === "native_audio" || audioMode === "reference_audio";
-      const replaceWithTts = !hasNativeAudio || replaceNativeSet.has(item.id);
+      const hasNativeAudio = audioMode === "native_audio" || audioMode === "reference_audio" || audioMode === "audio_driven";
+      const replaceWithTts = !hasNativeAudio || replaceNativeSet.has(item.id)
+        || (audioMode === "audio_driven" && item.volume === 0);
       const clipLines = await this.linesForClip(owner, source?.clipId ?? null);
       if (!clipLines.lines.length) continue;
       const clipDuration = item.outMs - item.inMs;
@@ -745,6 +752,344 @@ export class ComicEditSpeech {
     const { line, voice, clone, input, fingerprint } = await this.prepare(owner, editId, itemId, lineId, fields, true);
     assertComicDramaCompliance([{ field: "dialogue", text: line.text }]);
     return this.synthesizeCached(owner, fingerprint, voice, clone, input, signal, accepting, { kind: "dialogue", editId, lineId });
+  }
+
+  private async loadSeriesClipSpeechContext(owner: string, seriesId: string, clipId: string) {
+    const { presets } = this.presets();
+    const { rows: [row] } = await this.pool.query<{
+      seriesRevision: number;
+      videoModel: string | null;
+      archivedAt: Date | null;
+      clipRevision: number;
+      draft: unknown;
+      characters: ComicSpeechLines["characters"];
+    }>(
+      `SELECT s.revision AS "seriesRevision", s.video_model AS "videoModel", s.archived_at AS "archivedAt",
+         c.revision AS "clipRevision", c.draft,
+         coalesce((SELECT jsonb_agg(jsonb_build_object('id',x.character_id,'name',x.snapshot->>'name',
+           'aliases',x.snapshot->'aliases') ORDER BY x.snapshot->>'name',x.character_id)
+           FROM ${cd}.cd_series_cast x JOIN ${cd}.cd_character_voice v ON (v.owner_id,v.character_id)=(x.owner_id,x.character_id)
+           WHERE (x.owner_id,x.series_id)=(s.owner_id,s.id)
+             AND (($4::boolean AND v.binding->>'kind'='preset') OR ($5::boolean AND v.binding->>'kind'='clone')
+               OR ($6::boolean AND v.binding->>'kind'='library'))),'[]'::jsonb) AS characters
+       FROM ${cd}.cd_series s
+       JOIN ${cd}.cd_clips c ON c.series_id=s.id AND c.id=$2
+       WHERE s.id=$1 AND s.owner_id=$3 AND s.deleted_at IS NULL`,
+      [seriesId, clipId, owner, !!this.deps.presetModel, !!this.deps.clones, !!this.deps.libraryVoices],
+    );
+    if (!row) libraryMissing();
+    if (row.archivedAt) throw new ComicLibraryError("EDIT_DRAMA_ARCHIVED", 409);
+    return {
+      seriesRevision: row.seriesRevision,
+      videoModel: row.videoModel,
+      clipRevision: row.clipRevision,
+      draft: comicDramaClipDraftSchema.parse(row.draft),
+      characters: row.characters ?? [],
+      presets,
+    };
+  }
+
+  async synthesizeClipPreTts(
+    owner: string,
+    seriesId: string,
+    clipId: string,
+    fields: ComicClipPreTtsRequest,
+    signal: AbortSignal,
+    accepting?: () => void,
+    options?: {
+      overrideLineId?: string;
+      overrideVoice?: ComicSpeechVoiceChoice;
+      releaseBeforeSynthesize?: boolean;
+    },
+  ): Promise<ComicClipPreTtsResult> {
+    const context = await this.loadSeriesClipSpeechContext(owner, seriesId, clipId);
+    if (context.seriesRevision !== fields.expectedSeriesRevision || context.clipRevision !== fields.expectedClipRevision) {
+      throw new ComicLibraryError("REVISION_CONFLICT", 409);
+    }
+    const spokenLines = context.draft.lines.filter(entry => entry.text.trim().length > 0);
+    if (!spokenLines.length) throw new ComicLibraryError("PRE_TTS_NO_LINES", 400);
+    assertComicDramaCompliance(spokenLines.map(entry => ({ field: "dialogue", text: entry.text })));
+
+    const emotions = spokenLines.some(entry => entry.emotionKey)
+      ? await readComicDictionary(this.pool, owner, "emotion")
+      : [];
+    const fallbackPreset = fields.fallbackVoice?.kind === "preset" ? fields.fallbackVoice.preset : undefined;
+    const clipLinesStub: ComicSpeechLines = {
+      clipRevision: context.clipRevision,
+      presets: context.presets,
+      characters: context.characters,
+      lines: spokenLines,
+    };
+
+    const leadMs = fields.leadMs ?? COMIC_PRE_TTS_DEFAULT_LEAD_MS;
+    const tailMs = fields.tailMs ?? COMIC_PRE_TTS_DEFAULT_TAIL_MS;
+    const gapMs = fields.gapMs ?? COMIC_PRE_TTS_GAP_MS;
+    let cursorMs = leadMs;
+    let cachedCount = 0;
+    let synthesizedCount = 0;
+    const synthesizedLines: ComicClipPreTts["lines"] = [];
+    const segments: { path: string; startMs: number; durationMs: number }[] = [];
+
+    for (let index = 0; index < spokenLines.length; index += 1) {
+      signal.throwIfAborted();
+      const entry = spokenLines[index];
+      const text = entry.text.trim();
+      const useOverride = options?.overrideLineId === entry.id && options.overrideVoice;
+      const scope = useOverride
+        ? options.overrideVoice!
+        : this.resolveLineVoiceScope(entry.speaker, clipLinesStub, fallbackPreset) ?? fields.fallbackVoice ?? null;
+      if (!scope) throw new ComicLibraryError("EDIT_VOICE_UNAVAILABLE", 404);
+      const { voice, version, clone } = await this.resolve(owner, scope);
+      const instructions = entry.emotionKey
+        ? emotions.find(item => item.key === entry.emotionKey)?.labels.en
+        : undefined;
+      const synthInput = { text, instructions, speed: entry.speed };
+      const fingerprint = digest([1, scope, version, voice, synthInput, "wav"]);
+      if (useOverride && options?.releaseBeforeSynthesize) {
+        await this.releaseByFingerprint(owner, fingerprint);
+      }
+      const take = await this.synthesizeCached(
+        owner,
+        fingerprint,
+        voice,
+        clone,
+        synthInput,
+        signal,
+        accepting,
+        { kind: "dialogue", lineId: entry.id },
+      );
+      if (take.cached) cachedCount += 1;
+      else synthesizedCount += 1;
+
+      const sourceFile = await this.media.renderSource(owner, take.mediaId, "audio");
+      const startMs = cursorMs;
+      synthesizedLines.push({
+        lineId: entry.id,
+        speaker: entry.speaker,
+        text,
+        mediaId: take.mediaId,
+        durationMs: take.durationMs,
+        startMs,
+        ...(useOverride && options?.releaseBeforeSynthesize ? { released: true } : {}),
+      });
+      segments.push({ path: sourceFile.path, startMs, durationMs: take.durationMs });
+      cursorMs = startMs + take.durationMs + (index < spokenLines.length - 1 ? gapMs : 0);
+    }
+
+    const speechDurationMs = Math.max(1, cursorMs - leadMs);
+    const maxShotSeconds = comicVideoProfile(context.videoModel)?.shotMaxSeconds;
+    const timing = computeComicPreTtsTiming({
+      speechDurationMs,
+      leadMs,
+      tailMs,
+      maxShotSeconds,
+    });
+    const masterWav = await stitchComicPreTtsWav({
+      segments,
+      targetDurationMs: timing.audioDurationMs,
+      signal,
+    });
+    const uploadReq = new Request("http://comic.local/pre-tts-master", {
+      method: "POST",
+      signal,
+      headers: { "Content-Type": "audio/wav" },
+      body: new Uint8Array(masterWav),
+    });
+    const masterMedia = await this.media.upload(uploadReq, owner, "other", file => libraryTransaction(this.pool, async db => {
+      if (file.mime !== "audio/wav" || !file.durationMs) throw new ComicLibraryError("EDIT_SPEECH_UNAVAILABLE", 503);
+      await insertComicMedia(db, file);
+      return file;
+    }));
+
+    const preTts: ComicClipPreTts = {
+      schemaVersion: 1,
+      dialogueFingerprint: comicClipDialogueFingerprint(context.draft.lines),
+      masterMediaId: masterMedia.id,
+      masterDurationMs: masterMedia.durationMs ?? timing.audioDurationMs,
+      speechDurationMs: timing.speechDurationMs,
+      leadMs: timing.leadMs,
+      tailMs: timing.tailMs,
+      recommendedDurationMs: timing.recommendedDurationMs,
+      exceedsMaxSeconds: timing.exceedsMaxSeconds,
+      lines: synthesizedLines,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const applyDuration = fields.applyRecommendedDuration !== false;
+    const saved = await libraryTransaction(this.pool, async db => {
+      const { rows: [lockedSeries] } = await db.query<{ revision: number; archivedAt: Date | null }>(
+        `SELECT revision, archived_at AS "archivedAt"
+         FROM ${cd}.cd_series WHERE owner_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE`,
+        [owner, seriesId],
+      );
+      if (!lockedSeries) libraryMissing();
+      if (lockedSeries.archivedAt) throw new ComicLibraryError("EDIT_DRAMA_ARCHIVED", 409);
+      if (lockedSeries.revision !== fields.expectedSeriesRevision) throw new ComicLibraryError("REVISION_CONFLICT", 409);
+      const { rows: [lockedClip] } = await db.query<{ revision: number; draft: unknown }>(
+        `SELECT revision, draft FROM ${cd}.cd_clips WHERE series_id=$1 AND id=$2 FOR UPDATE`,
+        [seriesId, clipId],
+      );
+      if (!lockedClip) libraryMissing();
+      if (lockedClip.revision !== fields.expectedClipRevision) throw new ComicLibraryError("REVISION_CONFLICT", 409);
+      const latestDraft = comicDramaClipDraftSchema.parse(lockedClip.draft);
+      if (comicClipDialogueFingerprint(latestDraft.lines) !== preTts.dialogueFingerprint) {
+        throw new ComicLibraryError("EDIT_DIALOGUE_CHANGED", 409);
+      }
+      const nextDurationMs = applyDuration ? preTts.recommendedDurationMs : latestDraft.durationMs;
+      const nextDraft = comicDramaClipDraftSchema.parse({
+        ...latestDraft,
+        durationMs: nextDurationMs,
+        videoInputs: {
+          references: latestDraft.videoInputs?.references ?? [],
+          ...(latestDraft.videoInputs?.resolution ? { resolution: latestDraft.videoInputs.resolution } : {}),
+          ...(latestDraft.videoInputs?.sourceDuration ? { sourceDuration: latestDraft.videoInputs.sourceDuration } : {}),
+          ...(latestDraft.videoInputs?.audioMode ? { audioMode: latestDraft.videoInputs.audioMode } : {}),
+          ...(latestDraft.videoInputs?.modelAdaptation ? { modelAdaptation: latestDraft.videoInputs.modelAdaptation } : {}),
+          preTts,
+        },
+      });
+      const { rows: [updatedClip] } = await db.query<Record<string, unknown>>(
+        `UPDATE ${cd}.cd_clips
+         SET draft=$2, revision=revision+1, updated_at=clock_timestamp()
+         WHERE id=$1
+         RETURNING id, series_id AS "episodeId", revision, selection_revision AS "selectionRevision", ordinal, draft`,
+        [clipId, nextDraft],
+      );
+      const { rows: [updatedSeries] } = await db.query<{ revision: number }>(
+        `UPDATE ${cd}.cd_series SET revision=revision+1, updated_at=clock_timestamp() WHERE id=$1 RETURNING revision`,
+        [seriesId],
+      );
+      return {
+        clip: comicDramaClipSchema.parse(updatedClip),
+        seriesRevision: updatedSeries.revision,
+      };
+    });
+
+    return {
+      seriesRevision: saved.seriesRevision,
+      clipRevision: saved.clip.revision,
+      clip: saved.clip,
+      preTts,
+      cachedCount,
+      synthesizedCount,
+      durationApplied: applyDuration,
+    };
+  }
+
+  async releaseClipPreTtsLine(
+    owner: string,
+    seriesId: string,
+    clipId: string,
+    lineId: string,
+    fields: ComicClipPreTtsReleaseRequest,
+    signal: AbortSignal,
+    accepting?: () => void,
+  ): Promise<ComicClipPreTtsResult> {
+    return this.synthesizeClipPreTts(owner, seriesId, clipId, fields, signal, accepting, {
+      overrideLineId: lineId,
+      overrideVoice: fields.voice,
+      releaseBeforeSynthesize: true,
+    });
+  }
+
+  async synthesizeSeriesPreTts(
+    owner: string,
+    seriesId: string,
+    fields: ComicSeriesPreTtsRequest,
+    signal: AbortSignal,
+    accepting?: () => void,
+  ): Promise<ComicSeriesPreTtsResult> {
+    const { rows: [seriesRow] } = await this.pool.query<{ revision: number; archivedAt: Date | null }>(
+      `SELECT revision, archived_at AS "archivedAt" FROM ${cd}.cd_series WHERE owner_id=$1 AND id=$2 AND deleted_at IS NULL`,
+      [owner, seriesId],
+    );
+    if (!seriesRow) libraryMissing();
+    if (seriesRow.archivedAt) throw new ComicLibraryError("EDIT_DRAMA_ARCHIVED", 409);
+    if (seriesRow.revision !== fields.expectedSeriesRevision) throw new ComicLibraryError("REVISION_CONFLICT", 409);
+    const { rows: clipRows } = await this.pool.query<{ id: string; ordinal: number; revision: number; draft: unknown }>(
+      `SELECT id, ordinal, revision, draft FROM ${cd}.cd_clips WHERE series_id=$1 ORDER BY ordinal`,
+      [seriesId],
+    );
+    const filterSet = fields.clipIds?.length ? new Set(fields.clipIds) : null;
+    const targets = filterSet ? clipRows.filter(row => filterSet.has(row.id)) : clipRows;
+    if (filterSet && targets.length !== filterSet.size) libraryMissing();
+
+    let currentSeriesRevision = seriesRow.revision;
+    let processedCount = 0;
+    let skippedNoLinesCount = 0;
+    let exceededMaxCount = 0;
+    let failedCount = 0;
+    let cachedCount = 0;
+    let synthesizedCount = 0;
+    const items: ComicSeriesPreTtsItemOutcome[] = [];
+
+    for (const target of targets) {
+      signal.throwIfAborted();
+      const parsedDraft = comicDramaClipDraftSchema.parse(target.draft);
+      if (!parsedDraft.lines.some(line => line.text.trim().length > 0)) {
+        skippedNoLinesCount += 1;
+        items.push({ clipId: target.id, ordinal: target.ordinal, status: "skipped_no_lines" });
+        continue;
+      }
+      try {
+        const result = await this.synthesizeClipPreTts(
+          owner,
+          seriesId,
+          target.id,
+          {
+            expectedSeriesRevision: currentSeriesRevision,
+            expectedClipRevision: target.revision,
+            ...(fields.leadMs !== undefined ? { leadMs: fields.leadMs } : {}),
+            ...(fields.tailMs !== undefined ? { tailMs: fields.tailMs } : {}),
+            ...(fields.gapMs !== undefined ? { gapMs: fields.gapMs } : {}),
+            ...(fields.applyRecommendedDuration !== undefined
+              ? { applyRecommendedDuration: fields.applyRecommendedDuration }
+              : {}),
+          },
+          signal,
+          accepting,
+        );
+        currentSeriesRevision = result.seriesRevision;
+        cachedCount += result.cachedCount;
+        synthesizedCount += result.synthesizedCount;
+        processedCount += 1;
+        if (result.preTts.exceedsMaxSeconds) exceededMaxCount += 1;
+        items.push({
+          clipId: target.id,
+          ordinal: target.ordinal,
+          status: result.preTts.exceedsMaxSeconds ? "exceeded_max" : "ready",
+          speechDurationMs: result.preTts.speechDurationMs,
+          recommendedDurationMs: result.preTts.recommendedDurationMs,
+          cachedCount: result.cachedCount,
+          synthesizedCount: result.synthesizedCount,
+        });
+      } catch (error) {
+        if (signal.aborted) throw error;
+        failedCount += 1;
+        const errorCode = error instanceof ComicLibraryError
+          ? error.code
+          : error instanceof Error ? error.message : "EDIT_SPEECH_UNAVAILABLE";
+        items.push({
+          clipId: target.id,
+          ordinal: target.ordinal,
+          status: "failed",
+          errorCode,
+          errorMessage: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    return {
+      seriesRevision: currentSeriesRevision,
+      totalClips: targets.length,
+      processedCount,
+      skippedNoLinesCount,
+      exceededMaxCount,
+      failedCount,
+      cachedCount,
+      synthesizedCount,
+      items,
+    };
   }
 }
 
