@@ -63,11 +63,8 @@ const MAX_ATTACHMENTS = 5;
 const MAX_KNOWLEDGE_BASES = 5;
 
 /**
- * Run-lease staleness window (report #20 concurrency half / architecture
- * #10). Matches the Agent's `maxRunTimeMs` default (`core/agent/agent.ts`) —
- * a lease only needs reclaiming when its holder process crashed/hung and
- * never reached its `finally` release, so this should never fire in the
- * ordinary "still running" case; it's purely a dead-holder fallback.
+ * Lease recovery window for chat and media submissions whose holder failed
+ * to release the lease. Active chat streams renew their leases.
  */
 const RUN_LEASE_STALE_MS = 1_800_000;
 

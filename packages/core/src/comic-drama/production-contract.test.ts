@@ -2,15 +2,17 @@ import { describe, expect, it } from "vitest";
 import {
   adaptComicClipDraftForModel, analyzeComicModelSwitch, applyComicScriptEnhancements, buildComicDramaHierarchy,
   buildComicGenerationInput, checkComicClipIssues, checkComicSeriesIssues, comicClipDialogueFingerprint, COMIC_SPEECH_PRESET_CATALOG,
-  comicCharacterInput, comicCharacterSearch, comicDirectorApplySchema, comicDirectorChatInputSchema,
+  comicCharacterGenerateSchema, comicCharacterInput, comicCharacterSearch, comicDictionaryOrder, comicDirectorApplySchema, comicDirectorChatInputSchema,
   comicDirectorDismissSchema, comicDirectorInputSchema, comicDramaClipDraftSchema, comicDramaOutlinePolishSchema,
   comicDramaSchema, comicDramaScriptGenerateSchema, comicDramaSeriesSchema, comicFrozenGenerationSchema,
-  comicGenerationPreviewSchema, comicImageOptions, comicPreTtsFitsDuration, comicRenderDurationToleranceMs, comicRenderIssue,
+  comicGenerationPreviewSchema, comicImageOptions, comicNewMaterialGenerateSchema, comicPreTtsFitsDuration, comicRenderDurationToleranceMs,
+  comicRenderIssue, comicStyleDefinitions, comicSystemDictionary,
   comicSpeechReleaseSchema, comicTimelineSchema, comicUserPreferencesSchema, comicVideoOptions,
   comicVideoProfile, comicVideoPromptNotices, comicVideoSearchSchema, comicVoiceAuditionReleaseSchema, comicVoiceAuditionSchema, computeComicPreTtsTiming,
   countComicClipFoldedReferences, countComicClipReferences, createComicDramaSchema, estimateComicDialogueMs,
   extractComicScriptExcerptSegments, isComicPreTtsFresh, layoutComicTimeline, mapComicVideoResolution, matchComicCharacters,
-  normalizeShotDurationShares, planClipPreTtsPlacements, planClipSfxPlacements, rebalanceShotDurationShares, resolveComicRenderFps,
+  normalizeShotDurationShares, planClipPreTtsPlacements, planClipSfxPlacements, rebalanceShotDurationShares, resolveComicClipAudioMode,
+  resolveComicRenderFps,
   resolveComicVideoAudioMode, selectComicImageModel, selectComicVideoModel, splitComicScriptSegments, validateComicVideoInput,
   type ComicClipPreTts, type ComicGenerationTimedMedia, type ComicCastSnapshot, type ComicDramaClip, type ComicDramaSeries,
   type ComicFrozenGenerationInput, type ComicSeriesCast,
@@ -40,6 +42,7 @@ const clip: ComicDramaClip = {
     schemaVersion: 1, durationMs: 8000, scene: "柜台", lines: [],
     shots: [{ id: uuid(7), description: "Lin enters the shop.", framingKey: "wide", movementKey: "fixed", durationShare: 100 }],
     cast: [{ characterId: snapshot.characterId, slotKey: "front", expressionKey: "smile" }],
+    videoInputs: { references: [], audioMode: "silent_tts" },
   },
 };
 const base = { series, clip, cast, modelId: series.videoModel! };
@@ -50,6 +53,46 @@ const freeze = (result: ReturnType<typeof buildComicGenerationInput>): ComicFroz
 };
 
 describe("comic generation contracts", () => {
+  it("exposes all 12 current styles in priority order and accepts both 3D keys through the creation schemas", () => {
+    const keys = [
+      "live_action", "semi_realistic", "thick_painting", "cel_shading", "webtoon", "3d_realistic",
+      "anime", "3d_cartoon", "ink_wash", "chibi", "western_comic", "pixel_art",
+    ];
+    expect(comicSystemDictionary.style.map(style => style.key)).toEqual(keys);
+    expect(comicStyleDefinitions.map(style => style.priority)).toEqual([
+      "P0", "P0", "P0", "P0", "P0", "P0", "P1", "P1", "P1", "P1", "P2", "P2",
+    ]);
+    expect(comicDictionaryOrder.safeParse({ keys }).success).toBe(true);
+    for (const styleKey of ["3d_realistic", "3d_cartoon"]) {
+      const drama = { title: "Example", styleKey, aspectRatio: "9:16" };
+      expect(createComicDramaSchema.safeParse(drama).success).toBe(true);
+      expect(comicDramaSeriesSchema.safeParse({ ...series, styleKey }).success).toBe(true);
+      expect(comicCharacterGenerateSchema.safeParse({ kind: "slot", key: "front", outfitId: uuid(3), styleKey }).success).toBe(true);
+      expect(comicNewMaterialGenerateSchema.safeParse({ kind: "scene", name: "Cafe", prompt: "Rain at dusk", styleKey }).success).toBe(true);
+    }
+    expect(comicCharacterGenerateSchema.safeParse({ kind: "slot", key: "3d_cartoon", outfitId: uuid(3) }).success).toBe(false);
+  });
+
+  it("freezes distinct image and motion cues for each style", () => {
+    const promptsFor = (styleKey: string, customStyleLabel?: string) => {
+      const input = { ...base, series: { ...series, styleKey }, customStyleLabel };
+      return {
+        image: freeze(buildComicGenerationInput({ ...input, mode: "keyframe", modelId: "fixture-image" })).prompt,
+        video: freeze(buildComicGenerationInput({ ...input, mode: "from_keyframe", firstFrame: keyframe })).prompt,
+      };
+    };
+    for (const style of comicStyleDefinitions) {
+      const prompts = promptsFor(style.key);
+      expect(prompts.image).toContain(style.image);
+      expect(prompts.image).not.toContain(style.motion);
+      expect(prompts.video).toContain(style.image);
+      expect(prompts.video).toContain(style.motion);
+    }
+    expect(promptsFor("live_action").video).not.toMatch(/animat/i);
+    expect(promptsFor("pixel_art", "Paper collage").video).toContain("Paper collage (visual rendering style only)");
+    expect(promptsFor("pixel_art", "Paper collage").video).not.toContain("grid-aligned movement");
+  });
+
   it("uses the account catalog for image tiers and the three standard video choices", () => {
     const catalog = (...ids: string[]) => ids.map(id => ({ id }));
     const images = catalog("gpt-image-2", "lingqu-image", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare", "linqu-image");
@@ -108,7 +151,7 @@ describe("comic generation contracts", () => {
 
   it("checks the H3 shared limit and the BaiLian final prompt limit independently", () => {
     const input = freeze(buildComicGenerationInput({
-      ...base, mode: "references", modelId: "MiniMax/MiniMax-H3",
+      ...base, clip: { ...clip, draft: { ...clip.draft, videoInputs: undefined } }, mode: "references", modelId: "MiniMax/MiniMax-H3",
       visualReferences: Array.from({ length: 7 }, (_, i) =>
         ({ ...image(20 + i), mediaId: uuid(20 + i), kind: "image", label: "setting", version: 1 })),
       timedReferences: [audio(40), audio(41), video(42)],
@@ -137,7 +180,7 @@ describe("comic generation contracts", () => {
   it("checks media durations separately, uses matching prompt indices, and validates the edit source", () => {
     const input = freeze(buildComicGenerationInput({
       ...base, mode: "references", timedReferences: [audio(40, 15_000), video(42, 15_000), audio(41, 15_000), video(43, 15_000)],
-      clip: { ...clip, draft: { ...clip.draft, durationMs: 30_000, scene: "@音频2和@Video2" } },
+      clip: { ...clip, draft: { ...clip.draft, durationMs: 30_000, scene: "@音频2和@Video2", videoInputs: undefined } },
     }));
     expect(comicFrozenGenerationSchema.parse(input).timedReferences).toHaveLength(4);
     expect(input.prompt).toContain("@Audio2 is the audio reference");
@@ -197,7 +240,7 @@ describe("comic generation contracts", () => {
   it("uses a later photo of the selected outfit when its snapshot had none and respects description-only, folding and first-frame mode", () => {
     const actor = { characterId: snapshot.characterId, slotKey: null, expressionKey: null };
     const member = { ...cast[0], snapshot: { ...snapshot, assets: [] }, availableAppearance: snapshot.assets[0] };
-    const inputFor = (actors: NonNullable<ComicDramaClip["draft"]["cast"]>, videoInputs?: ComicDramaClip["draft"]["videoInputs"]) => ({
+    const inputFor = (actors: NonNullable<ComicDramaClip["draft"]["cast"]>, videoInputs = clip.draft.videoInputs) => ({
       ...base, cast: [member], mode: "references" as const, clip: { ...clip, draft: { ...clip.draft, cast: actors, videoInputs } },
     });
     const result = freeze(buildComicGenerationInput(inputFor([actor])));
@@ -205,7 +248,7 @@ describe("comic generation contracts", () => {
     expect(freeze(buildComicGenerationInput(inputFor([{ ...actor, descriptionOnly: true }]))).references).toEqual([]);
     expect(freeze(buildComicGenerationInput({ ...inputFor([actor]), cast })).references).toEqual([]);
     expect(freeze(buildComicGenerationInput({ ...inputFor([actor]), mode: "from_keyframe", firstFrame: keyframe })).references).toEqual([]);
-    const videoInputs = { references: [], modelAdaptation: {
+    const videoInputs = { references: [], audioMode: "silent_tts" as const, modelAdaptation: {
       targetModelId: base.modelId, foldedCastRefs: [{ characterId: actor.characterId, kind: "slot" as const }],
     } };
     expect(freeze(buildComicGenerationInput(inputFor([actor], videoInputs))).references).toEqual([]);
@@ -355,6 +398,7 @@ describe("comic v1 quality checks, refs, presets and schemas", () => {
       "REFERENCE_LIMIT_EXCEEDED",
       "DIALOGUE_TOO_LONG",
       "CAST_UPDATED_IN_LIBRARY",
+      "PRE_TTS_REQUIRED",
     ]);
     expect(estimateComicDialogueMs(denseClip.draft.lines)).toBeGreaterThan(4000);
     expect(checkComicClipIssues(series, clip, [{ ...cast[0], hasUpdates: false }])).toEqual([]);
@@ -606,6 +650,9 @@ describe("P1 audio modes, 24fps export policy, real-time checks, and one-click m
     expect(resolveComicVideoAudioMode(undefined, false)).toBe("silent_tts");
     expect(resolveComicVideoAudioMode(undefined, true)).toBe("reference_audio");
     expect(resolveComicVideoAudioMode("native_audio", false)).toBe("native_audio");
+    expect(resolveComicClipAudioMode()).toBe("audio_driven");
+    expect(resolveComicClipAudioMode({ references: [{ kind: "audio" }] })).toBe("reference_audio");
+    expect(resolveComicClipAudioMode({ references: [], audioMode: "silent_tts" })).toBe("silent_tts");
 
     const nativeClip: ComicDramaClip = {
       ...clip,
@@ -788,7 +835,7 @@ describe("P1 audio modes, 24fps export policy, real-time checks, and one-click m
         shots: [{ id: uuid(904), framingKey: "medium", movementKey: "fixed", description: "林夏开口说话", durationShare: 100 }],
         lines,
         cast: [],
-        videoInputs: { references: [], audioMode: "audio_driven", preTts },
+        videoInputs: { references: [], preTts },
       }),
     };
 
@@ -810,6 +857,7 @@ describe("P1 audio modes, 24fps export policy, real-time checks, and one-click m
     });
     expect(audioDriven20.ok).toBe(true);
     if (audioDriven20.ok) {
+      expect(audioDriven20.input.audioMode).toBe("audio_driven");
       expect(audioDriven20.input.references).toHaveLength(1);
       expect(audioDriven20.input.timedReferences).toEqual([preTtsAudio]);
       expect(audioDriven20.input.preTts?.speechDurationMs).toBe(3800);

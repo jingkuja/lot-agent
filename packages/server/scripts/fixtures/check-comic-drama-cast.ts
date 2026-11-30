@@ -25,7 +25,7 @@ export async function verifyComicCast(app: Hono<{ Variables: { userId: string } 
     characterPath + "/files?kind=slot&key=front&outfitId=" + outfitId, "POST", data, 201, "fixture-one", "image/png",
   );
   const oldImage = await upload(outfit.id, first);
-  const input = { title: "W4 雨夜", styleKey: "ink", aspectRatio: "9:16", videoModel: null };
+  const input = { title: "W4 雨夜", styleKey: "ink_wash", aspectRatio: "9:16", videoModel: null };
   const { series } = await api<ComicDramaDetail>("/series", "POST", input, 201);
   const episodePath = "/series/" + series.id;
   const castPath = episodePath + "/cast";
@@ -52,7 +52,7 @@ export async function verifyComicCast(app: Hono<{ Variables: { userId: string } 
   assert.equal(stale.cast[0].availableAppearance, undefined);
   const sequel = await api<ComicDramaDetail>(episodePath + "/sequel", "POST", { inheritCastAndStyle: true }, 201);
   assert.deepEqual(sequel.cast[0].snapshot, initialSnapshot);
-  assert.equal(sequel.series.styleKey, "ink");
+  assert.equal(sequel.series.styleKey, input.styleKey);
   const cleanSequel = await api<ComicDramaDetail>(episodePath + "/sequel", "POST", { inheritCastAndStyle: false }, 201);
   assert.deepEqual(cleanSequel.cast, []);
   assert.equal(cleanSequel.series.styleKey, "thick_painting");

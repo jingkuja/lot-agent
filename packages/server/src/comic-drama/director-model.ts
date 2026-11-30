@@ -13,6 +13,8 @@ export interface ComicDirectorLlmPorts {
 }
 
 export const COMIC_DIRECTOR_LLM_UNAVAILABLE = "COMIC_DIRECTOR_LLM_UNAVAILABLE";
+export const COMIC_DRAMA_TEXT_TIMEOUT_MS = 360_000;
+export const COMIC_DIRECTOR_PROPOSAL_TIMEOUT_MS = 600_000;
 
 export type ComicDirectorLlm = ResolvedLlm & { failed?: () => void };
 

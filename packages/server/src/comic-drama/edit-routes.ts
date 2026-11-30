@@ -9,12 +9,15 @@ import {
 } from "@lot-agent/core/comic-drama";
 import { ComicEditConflict, type PgComicEdits } from "./edit-repository.js";
 import { ComicLibraryError, libraryMissing } from "./library-db.js";
-import type { ComicEditSpeech } from "./edit-speech.js";
+import { ComicSpeechUnknown, type ComicEditSpeech } from "./edit-speech.js";
 
 export function createComicEditRoutes(repo: PgComicEdits, speech: ComicEditSpeech, accepting?: () => void) {
   const app = new Hono<{ Variables: { userId: string } }>();
   app.onError((error, c) => {
     if (error instanceof ComicEditConflict) return c.json({ code: error.code, currentRevision: error.currentRevision }, 409);
+    if (error instanceof ComicSpeechUnknown && error.lineId) {
+      return c.json({ code: error.code, lineId: error.lineId, attemptId: error.attemptId }, 409);
+    }
     if (error instanceof ComicLibraryError) return c.json({ code: error.code }, error.status);
     console.error("[comic-drama] edit request failed", { path: c.req.routePath, errorType: error.name });
     return c.json({ code: "TEMPORARILY_UNAVAILABLE" }, 503);

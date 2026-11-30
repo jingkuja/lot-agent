@@ -250,9 +250,10 @@ export const comicClipPreTtsRequestSchema = z.object({
   fallbackVoice: comicSpeechVoiceChoiceSchema.optional(),
 }).strict();
 export const comicClipPreTtsReleaseSchema = comicClipPreTtsRequestSchema.extend({
-  voice: comicSpeechVoiceChoiceSchema,
+  voice: comicSpeechVoiceChoiceSchema.optional(),
+  expectedAttemptId: id.nullable().optional(),
   acknowledgePossibleCharge: z.literal(true),
-}).strict();
+}).strict().refine(value => value.voice !== undefined || value.expectedAttemptId !== undefined);
 export const comicSeriesPreTtsRequestSchema = z.object({
   expectedSeriesRevision: revision,
   clipIds: z.array(id).max(100).optional(),

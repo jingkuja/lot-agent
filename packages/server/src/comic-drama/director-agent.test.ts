@@ -246,7 +246,7 @@ describe("comic director §8.5 tools and default text model resolver", () => {
 
     const checkRes = await tools.execute("check_series", {});
     expect(checkRes.ok).toBe(true);
-    expect((checkRes.data as { issueCount: number }).issueCount).toBe(1);
+    expect((checkRes.data as { issueCount: number }).issueCount).toBe(3);
 
     const charRes = await tools.execute("search_characters", { query: "林夏" });
     expect(charRes.ok).toBe(true);
@@ -568,6 +568,12 @@ describe("comic director AI enhancement (script & storyboard clips)", () => {
   });
 
   function makeEnhanceHarness() {
+    const expired = (proposal: ComicDirectorProposal, sql: string) => {
+      const cutoff = sql.match(/created_at\s*<\s*now\(\)\s*-\s*interval '(\d+) (milliseconds|seconds)'/);
+      if (!cutoff || proposal.status !== "writing") return false;
+      const expiryMs = Number(cutoff[1]) * (cutoff[2] === "seconds" ? 1000 : 1);
+      return Date.now() - Date.parse(proposal.createdAt) > expiryMs;
+    };
     const state = {
       series: {
         id: seriesId, dramaId: "99999999-1111-4111-8111-111111111111", ownerId, parentId: null as string | null,
@@ -631,10 +637,16 @@ describe("comic director AI enhancement (script & storyboard clips)", () => {
         }
         if (sql.includes("FROM lot_comic_drama.cd_director_proposals") && sql.includes("WHERE owner_id=$1 AND series_id=$2 AND id=$3")) {
           const hit = state.proposals.get(String(params[2]));
-          return { rows: hit ? [{ ...hit, createdAt: new Date(hit.createdAt) }] : [], rowCount: hit ? 1 : 0 };
+          const rows = hit ? [{ ...hit, status: expired(hit, sql) ? "unknown" : hit.status, createdAt: new Date(hit.createdAt) }] : [];
+          return { rows, rowCount: rows.length };
+        }
+        if (sql.startsWith("UPDATE lot_comic_drama.cd_director_proposals SET status='unknown'")) {
+          for (const proposal of state.proposals.values()) {
+            if (expired(proposal, sql)) proposal.status = "unknown";
+          }
+          return { rows: [], rowCount: 0 };
         }
         if (sql.includes("FROM lot_comic_drama.cd_director_proposals") && sql.includes("status='writing'")) {
-          if (sql.startsWith("UPDATE")) return { rows: [], rowCount: 0 };
           const active = [...state.proposals.values()].some(p => p.status === "writing");
           return { rows: active ? [{ 1: 1 }] : [], rowCount: active ? 1 : 0 };
         }
@@ -998,12 +1010,28 @@ describe("comic director AI enhancement (script & storyboard clips)", () => {
     expect(previewGeneration).not.toHaveBeenCalled();
   });
 
-  it("breakdown passes episode cast, dictionaries, and shotMaxSeconds and normalizes clips with bound cast", async () => {
-    const { repo } = makeEnhanceHarness();
+  it("keeps a 190-second breakdown active and saves its clips with the bound cast", async () => {
+    const { repo, state } = makeEnhanceHarness();
+    const input = {
+      requestId: "ffffffff-1111-4111-8111-111111111111",
+      expectedRevision: 1,
+      mode: "paste",
+      language: "zh",
+      text: "【00:00-00:06 | 写字楼·深夜】小夏独自加班。",
+      action: "breakdown",
+    } as const;
     let capturedPayload: { series?: { shotMaxSeconds: number }; cast?: Array<{ name: string }> } = {};
+    let maxTokens: number | undefined;
+    let concurrentClaim: unknown;
     const llm: LLMProvider = {
-      async *chat(messages) {
+      async *chat(messages, _tools, options) {
         capturedPayload = JSON.parse(String(messages.at(-1)!.content)) as typeof capturedPayload;
+        maxTokens = options?.params?.maxTokens;
+        const [active] = state.proposals.values();
+        active!.createdAt = new Date(Date.now() - 190_000).toISOString();
+        concurrentClaim = await repo.claim(ownerId, seriesId, {
+          ...input, requestId: "eeeeeeee-1111-4111-8111-111111111111",
+        }).catch(error => error);
         yield {
           type: "tool_call",
           toolCall: {
@@ -1035,16 +1063,11 @@ describe("comic director AI enhancement (script & storyboard clips)", () => {
       beginTurn: async () => ({ allowedToolNames: [], blockedToolNames: [], dynamicParts: [] }),
       resolveModel: async () => ({ llm, usedModelId: "test-llm", modelIds: ["test-llm"] }),
     });
-    const proposal = await director.write(ownerId, seriesId, {
-      requestId: "ffffffff-1111-4111-8111-111111111111",
-      expectedRevision: 1,
-      mode: "paste",
-      language: "zh",
-      text: "【00:00-00:06 | 写字楼·深夜】小夏独自加班。",
-      action: "breakdown",
-    }, new AbortController().signal);
+    const proposal = await director.write(ownerId, seriesId, input, new AbortController().signal);
 
     expect(proposal.status).toBe("ready");
+    expect(concurrentClaim).toMatchObject({ code: "DIRECTOR_BUSY" });
+    expect(maxTokens).toBe(16_384);
     expect(capturedPayload.series?.shotMaxSeconds).toBe(30);
     expect(capturedPayload.cast?.map(c => c.name)).toEqual(["林夏"]);
     const clip = proposal.proposal?.clips?.[0];

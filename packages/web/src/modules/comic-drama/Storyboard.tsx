@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import {
   adaptComicClipDraftForModel, checkComicClipIssues, comicPreTtsFitsDuration, COMIC_VIDEO_SAFE_COMMON_LIMITS,
   comicVideoDurationSupported, comicVideoProfile, countComicClipFoldedReferences, isComicClipDraftBlank,
-  isComicPreTtsFresh, rebalanceShotDurationShares, resolveComicVideoAudioMode,
+  isComicPreTtsFresh, rebalanceShotDurationShares, resolveComicClipAudioMode,
   type ComicClipCheckIssue, type ComicClipCasting, type ComicDirectorProposal, type ComicDramaClip,
   type ComicDramaClipDraft, type ComicDramaSeries, type ComicLibraryPage, type ComicMaterial, type ComicMaterialImageKind,
   type ComicMaterialKind, type ComicMaterialRef, type ComicMedia, type ComicSeriesCast, type ComicShotSfxPosition, type ComicShotSfxRef,
@@ -56,6 +56,8 @@ type Props = {
   preTtsSeriesBusy?: boolean;
   preTtsNotice?: string | null;
   preTtsError?: string | null;
+  preTtsRetryClipId?: string;
+  onRetryPreTts?: () => void;
   onDismissPreTtsFeedback?: () => void;
 };
 
@@ -80,7 +82,8 @@ export function Storyboard({
   hasScript = false, scriptCharCount = 0, breakdownBusy = false, breakdownError = null, breakdownNotice = null,
   breakdownProposal = null, onGenerateFromScript, onCancelBreakdown, onDismissBreakdownError,
   onDismissBreakdownNotice, onApplyBreakdownPreview, onDismissBreakdownPreview, onGoScript,
-  onPreTtsClip, onPreTtsSeries, preTtsBusyClipId, preTtsSeriesBusy, preTtsNotice, preTtsError, onDismissPreTtsFeedback,
+  onPreTtsClip, onPreTtsSeries, preTtsBusyClipId, preTtsSeriesBusy, preTtsNotice, preTtsError,
+  preTtsRetryClipId, onRetryPreTts, onDismissPreTtsFeedback,
 }: Props) {
   const { t } = useI18n();
   const dragging = useRef<string | null>(null);
@@ -337,7 +340,12 @@ export function Storyboard({
             </header>
             {(preTtsNotice || preTtsError) && (
               <div className={preTtsError ? "comic-error" : "comic-compat-box"} role={preTtsError ? "alert" : "status"}>
-                <small>{preTtsError ?? preTtsNotice}</small>
+                <small>{preTtsError ? t(preTtsError) : preTtsNotice}</small>
+                {preTtsRetryClipId === clip.id && onRetryPreTts && (
+                  <button type="button" disabled={disabled || !!preTtsBusyClipId || preTtsSeriesBusy} onClick={onRetryPreTts}>
+                    {t("重试这句配音")}
+                  </button>
+                )}
                 {onDismissPreTtsFeedback && (
                   <button type="button" onClick={onDismissPreTtsFeedback}>{t("关闭")}</button>
                 )}
@@ -532,7 +540,7 @@ function ClipFields({ clipId, draft, disabled, generateDisabled, cast, profile, 
   const [previewBusy, setPreviewBusy] = useState(false);
   const input = draft.videoInputs;
   const refs = input?.references ?? [];
-  const audioMode = resolveComicVideoAudioMode(input?.audioMode, refs.some(ref => ref.kind === "audio"));
+  const audioMode = resolveComicClipAudioMode(input);
   const preTts = input?.preTts;
   const preTtsFresh = isComicPreTtsFresh(draft.lines, preTts);
   const hasSpokenLines = draft.lines.some(entry => entry.text.trim().length > 0);

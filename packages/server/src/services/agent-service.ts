@@ -23,6 +23,7 @@ import { KnowledgeError } from "../knowledge/errors.js";
 import type { KnowledgeService } from "@lot-agent/core";
 import {
   Agent,
+  DEFAULT_AGENT_RUN_TIMEOUT_MS,
   createDeadline,
   isTimeoutReason,
   withAbort,
@@ -906,7 +907,8 @@ export class AgentService {
       beforeIteration?: (usage: { tokens: number; cost: number }) => ReturnType<NonNullable<AgentContext["beforeIteration"]>>;
     }
   ): AsyncIterable<AgentEvent> {
-    const deadline = createDeadline(this.agentConfig.maxRunTimeMs ?? 1_800_000, signal);
+    const maxRunTimeMs = this.agentConfig.maxRunTimeMs ?? DEFAULT_AGENT_RUN_TIMEOUT_MS;
+    const deadline = createDeadline(maxRunTimeMs, signal);
     signal = deadline.signal;
     const usageWrites: Promise<unknown>[] = [];
     let recordedTokens = 0;
@@ -924,7 +926,7 @@ export class AgentService {
         this.agentRegistry.get("general")!;
 
       if (this.runRepository && !opts?.runId) {
-        ownsLease = await this.db.claimConversationRun(conversationId, runId, this.agentConfig.maxRunTimeMs ?? 1_800_000);
+        ownsLease = await this.db.claimConversationRun(conversationId, runId, maxRunTimeMs);
         if (!ownsLease) throw new Error("Conversation already has an active run");
       }
 

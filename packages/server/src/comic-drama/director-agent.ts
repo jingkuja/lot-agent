@@ -10,7 +10,7 @@ import {
   type ComicLibraryRepository,
 } from "@lot-agent/core/comic-drama";
 import { AgentConversationError, type AgentExtension } from "../services/agent-extensions.js";
-import { comicDirectorChatOptions, comicDirectorModelFault, type ComicDirectorLlm } from "./director-model.js";
+import { COMIC_DIRECTOR_PROPOSAL_TIMEOUT_MS, comicDirectorChatOptions, comicDirectorModelFault, type ComicDirectorLlm } from "./director-model.js";
 import type { DirectorBreakdownContext, DirectorEnhanceContext, DirectorEnhanceResult, PgComicDirector } from "./director-repository.js";
 import { ComicDramaError } from "./repository.js";
 import type { PgComicSettings } from "./settings-repository.js";
@@ -97,8 +97,17 @@ const sceneSchema = {
     },
   },
 };
+function parseStoryboard(input: unknown) {
+  const parsed = comicDirectorBreakdownSchema.safeParse(input);
+  if (!parsed.success) {
+    console.warn("[comic-director] invalid storyboard structure", {
+      issues: parsed.error.issues.slice(0, 5).map(({ code, path }) => ({ code, field: path.join(".") })),
+    });
+  }
+  return parsed;
+}
+
 export function proposalTool(breakdown: boolean): Tool {
-  const schema = breakdown ? comicDirectorBreakdownSchema : comicDirectorModelSchema;
   const key = breakdown ? "clips" : "script";
   return {
     name: breakdown ? "breakdown_script" : "continue_series",
@@ -107,7 +116,7 @@ export function proposalTool(breakdown: boolean): Tool {
       properties: { [key]: breakdown ? sceneSchema : { type: "string" }, characters: characterSchema } },
     effect: "interaction", endsTurn: true,
     async execute(input) {
-      const parsed = schema.safeParse(input);
+      const parsed = breakdown ? parseStoryboard(input) : comicDirectorModelSchema.safeParse(input);
       return parsed.success ? { content: JSON.stringify(parsed.data) } : { content: "INVALID_DIRECTOR_PROPOSAL", isError: true, errorKind: "validation" };
     },
   };
@@ -214,6 +223,7 @@ export function enhanceProposalTool(kind: "script" | "clips"): Tool {
 
 export async function collectProposal(llm: LLMProvider, messages: Message[], opts: ChatOptions, tool: Tool) {
   let text = "", done = false, input: unknown;
+  let finishReason: string | undefined;
   for await (const chunk of llm.chat(messages, [{ name: tool.name, parameters: tool.parameters, description: tool.description }], opts)) {
     if (chunk.type === "tool_call") {
       if (!chunk.toolCall || chunk.toolCall.name !== tool.name || input !== undefined) throw new LLMIncompleteError("invalid_tool_call", "");
@@ -222,10 +232,11 @@ export async function collectProposal(llm: LLMProvider, messages: Message[], opt
     if (chunk.type === "text") text += chunk.content ?? "";
     if (text.length > 150_000) throw new LLMIncompleteError("output_limit", "");
     if (chunk.type === "done") {
-      done = !chunk.finishReason || ["stop", "tool_calls", "tool_use", "stop_sequence", "end_turn"].includes(chunk.finishReason);
+      finishReason = chunk.finishReason;
+      done = !finishReason || ["stop", "tool_calls", "tool_use", "stop_sequence", "end_turn"].includes(finishReason);
     }
   }
-  if (!done) throw new LLMIncompleteError("unfinished", "");
+  if (!done) throw new LLMIncompleteError(finishReason === "length" || finishReason === "content_filter" ? finishReason : "unfinished", "");
   if (input === undefined) return text;
   const result = await tool.execute(input, { workingDirectory: "." });
   if (result.isError) throw new LLMIncompleteError("invalid_proposal", "");
@@ -791,7 +802,7 @@ export class ComicDirector {
       let stepText = "";
       let done = false;
       const calls: Array<{ id: string; name: string; arguments: Record<string, unknown> }> = [];
-      const deadline = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(150_000)]);
       try {
         for await (const chunk of llm.chat(messages, toolbox.definitions, comicDirectorChatOptions(usedModelId, deadline, { maxTokens: 3200 }))) {
           if (chunk.type === "text" && chunk.content) stepText += chunk.content;
@@ -1032,19 +1043,22 @@ export class ComicDirector {
       episode, proposal, created, previousScenes, enhanceContext, breakdownContext,
     } = await this.repo.claim(owner, series, input, this.accepting);
     if (!created) return proposal;
+    const breakdown = input.action === "breakdown";
+    const timeout = AbortSignal.timeout(COMIC_DIRECTOR_PROPOSAL_TIMEOUT_MS);
+    const deadline = AbortSignal.any([signal, timeout]);
     let invoked = false;
     let model: string | undefined;
     let result: Parameters<PgComicDirector["finish"]>[3];
+    let failureReason: string | undefined;
     try {
       await this.extension.beginTurn({
         agentId: COMIC_DIRECTOR_AGENT_ID, userId: owner, conversationId: proposal.conversationId, metadata: { comicSeriesId: series }, toolNames: [],
       });
       const { llm, usedModelId, failed } = await this.extension.resolveModel(owner);
       model = usedModelId;
-      signal.throwIfAborted();
+      deadline.throwIfAborted();
       invoked = true;
       const isEnhance = input.action === "enhance" && !!enhanceContext;
-      const breakdown = input.action === "breakdown";
       const built = isEnhance
         ? this.buildEnhanceMessages(input, enhanceContext)
         : breakdown
@@ -1058,8 +1072,11 @@ export class ComicDirector {
           mode: input.mode, language: input.language, source: input.text, title: episode.title, logline: episode.logline, existingScript: proposal.original,
         }) },
       ];
-      const deadline = AbortSignal.any([signal, AbortSignal.timeout(110_000)]);
-      const options = comicDirectorChatOptions(usedModelId, deadline, { maxTokens: 6500, ...(tool ? {} : { responseFormat: "json_object" }) });
+      // A structured breakdown shares the completion budget with the model's reasoning.
+      const options = comicDirectorChatOptions(usedModelId, deadline, {
+        maxTokens: breakdown ? 16_384 : 6_500,
+        ...(tool ? {} : { responseFormat: "json_object" }),
+      });
       let text: string;
       try { text = tool ? await collectProposal(llm, messages, options, tool) : await complete(llm, messages, options); }
       catch (error) {
@@ -1070,12 +1087,21 @@ export class ComicDirector {
         if (isEnhance) {
           result = this.parseEnhanceResult(text, enhanceContext);
         } else {
-          const parsed = (breakdown ? comicDirectorBreakdownSchema : comicDirectorModelSchema).safeParse(JSON.parse(text));
+          const raw: unknown = JSON.parse(text);
+          const parsed = breakdown ? parseStoryboard(raw) : comicDirectorModelSchema.safeParse(raw);
           result = parsed.success ? parsed.data : "failed";
+          if (!parsed.success) failureReason = "invalid_structure";
         }
-      } catch { result = "failed"; }
+      } catch { result = "failed"; failureReason = "invalid_json"; }
       if (result === "failed" && !signal.aborted) failed?.();
-    } catch (error) { result = invoked && !(error instanceof LLMIncompleteError) ? "unknown" : "failed"; }
+    } catch (error) {
+      const incomplete = error instanceof LLMIncompleteError;
+      result = invoked && !incomplete ? "unknown" : "failed";
+      failureReason = incomplete ? error.finishReason : timeout.aborted ? "timeout" : invoked ? "model_error" : "setup_error";
+    }
+    if (breakdown && failureReason && !signal.aborted) {
+      console.warn("[comic-director] storyboard generation failed", { proposalId: proposal.id, model, reason: failureReason });
+    }
     return this.repo.finish(owner, series, proposal.id, result, model, previousScenes);
   }
 }

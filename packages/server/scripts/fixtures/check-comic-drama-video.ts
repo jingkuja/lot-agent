@@ -144,6 +144,7 @@ export async function verifyComicVideo(app: FixtureApp, pool: Pool, fixture: Fix
       const added = await json<ComicDramaContent>(path + "/clips", "POST", { expectedRevision: detail.series.revision }, 201);
       const clip = added.clips.at(-1)!;
       await json(path + "/clips/" + clip.id, "PATCH", { expectedRevision: clip.revision, draft: { ...clip.draft, scene, durationMs,
+        videoInputs: { references: [], audioMode: "silent_tts" },
         shots: [{ id: randomUUID(), framingKey: "medium", movementKey: "fixed", description: "Studio scene", durationShare: 100 }] } });
       detail = await json<ComicDramaDetail>(path);
     }

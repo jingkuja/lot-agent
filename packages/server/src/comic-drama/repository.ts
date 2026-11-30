@@ -1388,7 +1388,7 @@ export class PgComicDramaRepository implements ComicDramaRepository {
     const title = matchedMaster?.matched === "episode" && matchedMaster.title ? matchedMaster.title : fallbackTitle;
     const inherit = !sequel || inheritCastAndStyle;
     const styleKey = inherit ? source.styleKey :
-      (await readComicDictionary(client, owner, "style")).find(style => !style.inactive)?.key ?? "thick_painting";
+      (await readComicDictionary(client, owner, "style", "thick_painting")).find(style => !style.inactive)?.key ?? "thick_painting";
     const series = await this.insert(client, owner, {
       ...source,
       dramaId: drama.id,

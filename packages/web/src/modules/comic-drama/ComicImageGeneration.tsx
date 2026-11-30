@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { comicVideoModel } from "@lot-agent/core/comic-drama";
+import { comicVideoModel, resolveComicClipAudioMode } from "@lot-agent/core/comic-drama";
 import type {
   ComicDramaClip, ComicDramaDetail, ComicGenerationMode, ComicGenerationQuote, ComicImageRequest, ComicLibraryPage, ComicMaterial,
 } from "@lot-agent/core/comic-drama";
@@ -27,6 +27,7 @@ type Props = {
   quickAction?: { mode: ComicGenerationMode; token: number; autoPreview?: boolean } | null;
   onQuickActionHandled?: () => void;
   onSeriesChanged?: () => void;
+  onSwitchVideoModel?: () => void;
   choose: (id: string) => void;
   editClip: (id: string) => void;
 };
@@ -52,6 +53,7 @@ function clipTargetBadge(clip: ComicDramaClip, mode: ComicGenerationMode): { lab
 
 export function ComicImageGeneration({
   detail, selected, select, getSaved, disabled, choose, editClip, initialMode = "keyframe", quickAction, onQuickActionHandled, onSeriesChanged,
+  onSwitchVideoModel,
 }: Props) {
   const { t } = useI18n();
   const [checked, setChecked] = useState<string[]>([]);
@@ -75,6 +77,11 @@ export function ComicImageGeneration({
   }, []);
   const isVideo = mode !== "keyframe";
   const videoModel = comicVideoModel(detail.series.videoModel);
+  useEffect(() => {
+    if ((mode === "edit" || mode === "extend") && !videoModel?.profile.operations.some(operation => operation === mode)) {
+      setMode("references");
+    }
+  }, [mode, videoModel]);
   const supportedModes: ReadonlyArray<readonly [ComicGenerationMode, string]> = [
     ["keyframe", "首帧图片"], ["from_keyframe", "用已确认首帧"], ["references", "直接参考生成"],
     ...(videoModel?.profile.operations.some(value => value === "edit") ? [["edit", "编辑源视频"]] as const : []),
@@ -127,11 +134,13 @@ export function ComicImageGeneration({
     if (!quickAction || quickAction.token === lastQuickToken.current || disabled) return;
     lastQuickToken.current = quickAction.token;
     onQuickActionHandled?.();
-    setMode(quickAction.mode);
     if (quickAction.autoPreview === false) {
+      const audioDriven = clip && resolveComicClipAudioMode(clip.draft.videoInputs) === "audio_driven";
+      setMode(quickAction.mode === "from_keyframe" && audioDriven ? "references" : quickAction.mode);
       setBatchNotice("");
       return;
     }
+    setMode(quickAction.mode);
     const plan = computeComicBatchPlan(detail.clips, quickAction.mode);
     if (plan.batchIds.length > 0) {
       setChecked(plan.batchIds);
@@ -151,7 +160,7 @@ export function ComicImageGeneration({
     } else if (plan.busyCount > 0) {
       setBatchNotice(t("当前有 {0} 个分镜正在生成中，请稍候查看进度。", [plan.busyCount]));
     }
-  }, [detail.clips, disabled, onQuickActionHandled, preview, quickAction, t]);
+  }, [clip, detail.clips, disabled, onQuickActionHandled, preview, quickAction, t]);
   const focusGenerationTasks = useCallback(() => {
     if (batchPlan.busyIds.length > 0 && (!clip || !batchPlan.busyIds.includes(clip.id))) {
       select(batchPlan.busyIds[0]!);
@@ -205,7 +214,7 @@ export function ComicImageGeneration({
             setMode(value); setBatchNotice("");
           }}>{t(label)}</button>)}
       </div>
-      {mode === "from_keyframe" && detail.clips.some(c => c.draft.videoInputs?.audioMode === "audio_driven") && (
+      {mode === "from_keyframe" && detail.clips.some(c => resolveComicClipAudioMode(c.draft.videoInputs) === "audio_driven") && (
         <div className="comic-issue-banner" role="note">
           <strong>{t("部分分镜已设为「音频驱动口型」，携带参考音频时需使用「直接参考生成」（Seedance 2.0 / MiniMax H3 会自动附带已确认首帧与角色参考图）。")}</strong>
           <div className="comic-actions">
@@ -348,6 +357,7 @@ export function ComicImageGeneration({
       {error && <p className="comic-error" role="alert">{t(error)}</p>}
       {clip && (isVideo ? <ClipVideoVersions key={clip.id} seriesId={scope.id} clip={clip} origin={clipOrigin} refresh={refresh} disabled={disabled}
         choose={choose} quoting={quoting} mode={mode} onReviewKeyframe={() => { setMode("keyframe"); setBatchNotice(""); }}
+        videoModel={detail.series.videoModel} onSwitchVideoModel={onSwitchVideoModel}
         onSwitchToReferences={() => { setMode("references"); setBatchNotice(""); }}
         preview={() => void preview([clip.id])} onSeriesChanged={onSeriesChanged} /> :
         <KeyframeHistory key={clip.id} seriesId={scope.id} clip={clip} origin={clipOrigin} refresh={refresh} disabled={disabled}

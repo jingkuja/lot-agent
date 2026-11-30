@@ -154,6 +154,15 @@ export function resolveComicVideoAudioMode(
   return audioMode ?? (hasReferenceAudio ? "reference_audio" : "silent_tts");
 }
 
+/** Defaults for editable clip drafts. Frozen generation requests keep their original fallback. */
+export function resolveComicClipAudioMode(
+  inputs?: { audioMode?: ComicVideoAudioMode; references: readonly { kind: string }[] },
+  resolvedReferences: readonly { kind: string }[] = [],
+): ComicVideoAudioMode {
+  const hasReferenceAudio = inputs?.references.some(ref => ref.kind === "audio") || resolvedReferences.some(ref => ref.kind === "audio");
+  return inputs?.audioMode ?? (hasReferenceAudio ? "reference_audio" : "audio_driven");
+}
+
 /** Cross-model safe common denominator across Seedance 2.5, Seedance 2.0, and MiniMax H3. */
 export const COMIC_VIDEO_SAFE_COMMON_LIMITS = {
   minSeconds: 4,

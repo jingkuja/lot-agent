@@ -63,6 +63,7 @@ export async function checkComicWorkerRestart(db: DB, redis: string, publisher: 
     const { clips: [blank] } = await seriesRepo.addClip(owner, series.id, series.revision);
     const { clip, seriesRevision } = await seriesRepo.saveClip(owner, series.id, blank.id, {
       expectedRevision: blank.revision, draft: { ...blank.draft, durationMs: 4000,
+        videoInputs: { references: [], audioMode: "silent_tts" },
         shots: [{ id: randomUUID(), description: "A lamp sways.", framingKey: "medium", movementKey: "fixed", durationShare: 100 }] },
     });
     const frozen = buildComicGenerationInput({ series: { ...series, revision: seriesRevision }, clip, cast: [], mode: "references", modelId: model });

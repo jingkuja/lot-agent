@@ -1,7 +1,7 @@
 import { comicCastDefaultAppearance, type ComicClipCasting, type ComicSeriesCast } from "./cast.js";
 import {
   COMIC_PRE_TTS_MIN_DURATION_MARGIN_MS, comicPreTtsFitsDuration, comicVideoDurationSupported, comicVideoModel,
-  comicVideoProfile, isComicPreTtsFresh, mapComicVideoResolution, resolveComicVideoAudioMode,
+  comicVideoProfile, isComicPreTtsFresh, mapComicVideoResolution, resolveComicClipAudioMode,
   type ComicVideoAudioMode, type ComicVideoOperation, type ComicVideoResolution,
 } from "./models.js";
 import type { ComicGenerationMode } from "./generation.js";
@@ -400,7 +400,7 @@ export function checkComicClipIssues(
     const manualAudioCount = manualRefs.filter(ref => ref.kind === "audio").length;
     const videoCount = manualRefs.filter(ref => ref.kind === "video").length;
     const hasSpokenLines = clip.draft.lines.some(entry => entry.text.trim().length > 0);
-    const effectiveAudioMode = resolveComicVideoAudioMode(videoInputs?.audioMode, manualAudioCount > 0);
+    const effectiveAudioMode = resolveComicClipAudioMode(videoInputs);
     const hasAutoPreTtsAudio = effectiveAudioMode === "audio_driven" && preTtsFresh;
     const audioCount = manualAudioCount + (hasAutoPreTtsAudio ? 1 : 0);
     const hasApprovedKeyframe = Boolean(clip.progress?.keyframeApproved && clip.progress?.keyframeMediaId);

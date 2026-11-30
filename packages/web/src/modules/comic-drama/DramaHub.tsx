@@ -42,7 +42,7 @@ export function DramaHub({
   initialTab?: DramaHubTab;
   onUpdated: (next: ComicDramaView) => void;
   onReload: () => Promise<void>;
-  onEditDrama: (drama: ComicDrama) => void;
+  onEditDrama: (drama: ComicDrama, focusVideoModel?: boolean) => void;
   onAddEpisode: (options?: { episodeNo?: number; scriptContent?: string }) => void;
   onOpenEpisode: (episodeId: string) => void;
   onOpenEditor?: () => void;
@@ -270,8 +270,13 @@ export function DramaHub({
           <div className="comic-cut-badges">
             <span className="comic-hierarchy-level">{t("整部剧集")}</span>
             <span className="comic-ratio">
-              {drama.aspectRatio} · {styleLabel}{videoLabel ? ` · ${videoLabel}` : ""}
+              {drama.aspectRatio} · {styleLabel}
             </span>
+            {locked ? videoLabel && <span className="comic-ratio">{videoLabel}</span> : (
+              <button type="button" className="comic-ratio comic-model-trigger" onClick={() => onEditDrama(drama, true)}>
+                {videoLabel ? t("更换默认视频模型 · {0}", [videoLabel]) : t("更换默认视频模型")}
+              </button>
+            )}
             <small
               className="comic-save-pill"
               data-state={drama.archivedAt ? "archived" : issue ? "issue" : saving || dirty ? "saving" : "saved"}

@@ -20,11 +20,12 @@ export type ComicClipOrigin = {
 
 export function ClipVideoVersions({
   seriesId, clip, origin, refresh, disabled, quoting, preview, choose, onSeriesChanged,
-  mode, onReviewKeyframe, onSwitchToReferences,
+  mode, onReviewKeyframe, onSwitchToReferences, videoModel, onSwitchVideoModel,
 }: {
   seriesId: string; clip: ComicDramaClip; origin?: ComicClipOrigin; refresh: number; disabled: boolean; quoting: boolean; preview: () => void;
   choose: (id: string) => void; onSeriesChanged?: () => void;
   mode?: ComicGenerationMode; onReviewKeyframe?: () => void; onSwitchToReferences?: () => void;
+  videoModel?: string | null; onSwitchVideoModel?: () => void;
 }) {
   const { t } = useI18n();
   const load = useCallback((signal: AbortSignal) => comicGenerationApi.videos(seriesId, clip.id, signal), [seriesId, clip.id]);
@@ -96,6 +97,7 @@ export function ClipVideoVersions({
       <div className="comic-library-grid">{history.current.map(take => <VideoTakeCard key={take.id} take={take}
         previewOpen={previewId === take.id} togglePreview={() => setPreviewId(current => current === take.id ? null : take.id)}
         choose={() => choose(take.id)}
+        onSwitchVideoModel={!disabled && (!videoModel || take.modelId === videoModel) ? onSwitchVideoModel : undefined}
         adopt={disabled || take.adopted ? undefined : async () => {
           await comicGenerationApi.adopt(seriesId, clip.id, take.id, clip.revision, selectionRevision);
           onSeriesChanged?.();
@@ -200,10 +202,13 @@ function VideoTakePlayer({ mediaId, posterMediaId, version, player }: {
     aria-label={t("视频预览 · 版本 {0}", [version])} onError={() => setLinks("error")} />;
 }
 
-export function VideoTakeCard({ take, adopt, refresh, open, choose, addToEdit, selected = false, previewOpen, togglePreview, archivedView = false }: {
+export function VideoTakeCard({
+  take, adopt, refresh, open, choose, addToEdit, selected = false, previewOpen, togglePreview, archivedView = false, onSwitchVideoModel,
+}: {
   take: ComicVideoTake; adopt?: () => Promise<unknown>; refresh: () => void; open?: () => void;
   choose?: () => void; addToEdit?: () => void; selected?: boolean; previewOpen?: boolean; togglePreview?: () => void;
   archivedView?: boolean;
+  onSwitchVideoModel?: () => void;
 }) {
   const { t, locale } = useI18n();
   const [downloading, setDownloading] = useState(false);
@@ -281,6 +286,8 @@ export function VideoTakeCard({ take, adopt, refresh, open, choose, addToEdit, s
   };
   const canArchive = !archivedView && !selected && ["ready", "failed", "cancelled", "released"].includes(take.state);
   const canReceipt = !selected && !["pending", "cancelled"].includes(take.state);
+  const rejected = take.state === "failed" && (take.error === "VIDEO_GENERATION_REJECTED" || take.error === "REAL_PERSON_REJECTED");
+  const canOpenClip = open && take.ordinal !== null && (take.state === "ready" || rejected);
   return <article className="comic-library-card comic-video-card" data-adopted={take.adopted ? "true" : undefined}>
     {take.mediaId && (selected || previewOpen) && <VideoTakePlayer key={take.mediaId}
       mediaId={take.mediaId} posterMediaId={take.posterMediaId} version={take.version} player={player} />}
@@ -356,7 +363,7 @@ export function VideoTakeCard({ take, adopt, refresh, open, choose, addToEdit, s
             )}
           </div>
         )}
-        {(canReceipt || (open && take.ordinal !== null && take.state === "ready") || canArchive) && (
+        {(canReceipt || canOpenClip || canArchive) && (
           <div className="comic-video-meta-actions">
             <div className="comic-video-meta-links">
               {canReceipt && (
@@ -364,7 +371,12 @@ export function VideoTakeCard({ take, adopt, refresh, open, choose, addToEdit, s
                   {t("查看回执")}
                 </button>
               )}
-              {open && take.ordinal !== null && take.state === "ready" && (
+              {!archivedView && rejected && onSwitchVideoModel && (
+                <button type="button" className="comic-video-link-btn" onClick={onSwitchVideoModel}>
+                  {t("更换视频模型")}
+                </button>
+              )}
+              {canOpenClip && (
                 <button type="button" className="comic-video-link-btn" onClick={open}>
                   {t("打开对应分镜")}
                 </button>

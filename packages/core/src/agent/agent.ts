@@ -59,7 +59,7 @@ export interface AgentConfig {
   tokenPrices?: { input: number; output: number };
   maxToolCalls: number;
   maxParallelTools: number;
-  /** Wall-clock timeout for the entire agent run in ms. Default: 1800000 (30 min) */
+  /** Wall-clock timeout for the entire agent run in ms. Defaults to DEFAULT_AGENT_RUN_TIMEOUT_MS. */
   maxRunTimeMs: number;
   systemPrompt: string;
   dynamicPromptParts?: string[];
@@ -105,6 +105,8 @@ export interface AgentRunOptions {
   signal?: AbortSignal;
 }
 
+export const DEFAULT_AGENT_RUN_TIMEOUT_MS = 360_000;
+
 const DEFAULT_CONFIG: AgentConfig = {
   maxIterations: 20,
   maxLlmAttempts: 60,
@@ -112,7 +114,7 @@ const DEFAULT_CONFIG: AgentConfig = {
   maxNoProgressRounds: 3,
   maxToolCalls: 100,
   maxParallelTools: 4,
-  maxRunTimeMs: 1_800_000, // 30 minutes
+  maxRunTimeMs: DEFAULT_AGENT_RUN_TIMEOUT_MS,
   systemPrompt: "You are a helpful AI assistant.",
 };
 

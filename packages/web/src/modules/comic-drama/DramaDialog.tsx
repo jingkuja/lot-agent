@@ -9,13 +9,14 @@ import { comicLibraryApi } from "./library-api.js";
 import { ChoiceSelect } from "./LibraryParts.js";
 
 export function DramaDialog({
-  drama, models, close, save, error,
+  drama, models, close, save, error, focusVideoModel = false,
 }: {
   drama?: ComicDrama;
   models: readonly ComicDramaModel[];
   close: () => void;
   save: (fields: ComicDramaCreateInput | ComicDramaUpdateInput) => Promise<boolean>;
   error: string | null;
+  focusVideoModel?: boolean;
 }) {
   const { t } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -26,8 +27,13 @@ export function DramaDialog({
   const [preferredVideo, setPreferredVideo] = useState<string | null>(null);
   const videoTouched = useRef(false);
   const available = comicVideoOptions(models, videoModel);
+  const modelChanged = !!drama && (videoModel || null) !== drama.videoModel;
 
-  useEffect(() => { dialog.current?.showModal(); }, []);
+  useEffect(() => {
+    const element = dialog.current;
+    if (!element?.open) element?.showModal();
+    if (focusVideoModel) element?.querySelector<HTMLSelectElement>('select[name="videoModel"]')?.focus();
+  }, [focusVideoModel]);
   useEffect(() => {
     if (drama) return;
     const controller = new AbortController();
@@ -77,7 +83,7 @@ export function DramaDialog({
     <dialog ref={dialog} className="comic-dialog" aria-labelledby="comic-drama-dialog-title"
       onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
       <form onSubmit={submit}>
-        <h2 id="comic-drama-dialog-title">{t(drama ? "编辑整部剧集" : "新建新剧")}</h2>
+        <h2 id="comic-drama-dialog-title">{t(focusVideoModel ? "更换默认视频模型" : drama ? "编辑整部剧集" : "新建新剧")}</h2>
         {!drama && (
           <p className="comic-dialog-lead">
             {t("先创建整部剧，定好大纲、角色和剧本后，再从第 1 集开始创建分集与分镜。")}
@@ -86,7 +92,7 @@ export function DramaDialog({
         <fieldset disabled={busy}>
           <label>{t("剧名")}
             <input name="title" required maxLength={120} defaultValue={drama?.title}
-              placeholder={t("例如：雨夜便利店")} autoFocus />
+              placeholder={t("例如：雨夜便利店")} autoFocus={!focusVideoModel} />
           </label>
           <label>{t("一句话简介（可选）")}
             <textarea name="synopsis" maxLength={2000} defaultValue={drama?.synopsis} rows={2}
@@ -115,10 +121,15 @@ export function DramaDialog({
               {available.map(model => <option key={model.id} value={model.id}>{t(model.label)}</option>)}
             </select>
           </label>
+          {(focusVideoModel || modelChanged) && <p className="comic-safe-hint">{t("默认视频模型用于新建分集。已创建的分集可在本集单独更换模型。")}</p>}
+          {(focusVideoModel || modelChanged) && <p className="comic-compat-box" role="status">{t("更换视频模型后，画面风格可能不连贯。")}</p>}
+          {focusVideoModel && !available.some(model => model.id !== drama?.videoModel) && (
+            <p className="comic-safe-hint">{t("当前账号没有其他可用的视频模型。")}</p>
+          )}
           {error && <p className="comic-error" role="alert">{error}</p>}
           <div className="comic-actions">
             <button type="button" onClick={close}>{t("取消")}</button>
-            <button className="primary" type="submit">{t(drama ? "保存" : "创建新剧")}</button>
+            <button className="primary" type="submit" disabled={focusVideoModel && !modelChanged}>{t(drama ? "保存" : "创建新剧")}</button>
           </div>
         </fieldset>
       </form>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type {
-  ComicCharacter, ComicCharacterAsset, ComicCharacterDetail, ComicCharacterGenerateRequest, ComicCharacterUpload,
+  ComicCharacterAsset, ComicCharacterDetail, ComicCharacterGenerateRequest, ComicCharacterUpload,
   ComicGenerationQuote,
 } from "@lot-agent/core/comic-drama";
 import { useI18n } from "../../i18n/index.js";
@@ -27,7 +27,6 @@ export function CharacterLibrary({ characterId, open }: { characterId?: string; 
   const [list, setList] = useState<Awaited<ReturnType<typeof comicLibraryApi.characters>> | "error" | null>(null);
   const [detail, setDetail] = useState<ComicCharacterDetail | "error" | null>(null);
   const [creating, setCreating] = useState(false);
-  const [editing, setEditing] = useState<ComicCharacter | null>(null);
   const roles = useComicChoices("role");
   const dramas = useComicDramaOptions(refresh);
   const roleName = (role: string | null) => roles.find(row => row.key === role)?.labels[locale] ?? role;
@@ -99,7 +98,7 @@ export function CharacterLibrary({ characterId, open }: { characterId?: string; 
                 {character.name}
               </button>
               {!character.archived && <button type="button" aria-describedby={`comic-character-name-${character.id}`}
-                onClick={() => setEditing(character)}>{t("编辑")}</button>}
+                onClick={() => open(character.id)}>{t("编辑")}</button>}
             </div>
             <small className="comic-drama-origin-tag" data-unassigned={character.dramaTitle ? undefined : "true"}>
               {character.dramaTitle ? `《${character.dramaTitle}》` : t("通用角色")}
@@ -109,10 +108,6 @@ export function CharacterLibrary({ characterId, open }: { characterId?: string; 
         </div>
         <LibraryPagination page={page} more={list.more} change={setPage} />
       </> : <p role="status">{t("加载中…")}</p>}
-      {editing && <CharacterFormDialog character={editing} close={() => setEditing(null)} save={async input => {
-        await comicLibraryApi.editCharacter(editing.id, input);
-        reload();
-      }} />}
     </>}
     {creating && <CharacterFormDialog
       defaultDramaId={dramaFilter && dramaFilter !== "unassigned" ? dramaFilter : null}

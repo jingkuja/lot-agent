@@ -6,17 +6,28 @@ import {
 import { ComicLibraryError, libraryMissing, libraryTransaction, type ComicQuery } from "./library-db.js";
 
 type ChoiceRow = { key: string; labels: ComicLabels | null; inactive: boolean; sort: number | null };
-export async function readComicDictionary(db: ComicQuery, owner: string, domain: ComicDictionaryDomain): Promise<ComicDictionaryEntry[]> {
+export async function readComicDictionary(
+  db: ComicQuery, owner: string, domain: ComicDictionaryDomain, preferredDefaultKey?: string,
+): Promise<ComicDictionaryEntry[]> {
   const { rows } = await db.query<ChoiceRow>(`SELECT key,labels,inactive,sort FROM lot_comic_drama.cd_dictionary
     WHERE owner_id=$1 AND domain=$2 ORDER BY key`, [owner, domain]);
   const byKey = new Map(rows.map(row => [row.key, row]));
   const system = comicSystemDictionary[domain];
   const keys = new Set(system.map(row => row.key));
   const merged = [
-    ...system.map(entry => ({ ...entry, inactive: byKey.get(entry.key)?.inactive ?? false })),
+    ...system.map(entry => {
+      const row = byKey.get(entry.key);
+      const customStyleLabels = domain === "style" ? row?.labels : null;
+      return {
+        ...entry,
+        ...(customStyleLabels ? { labels: customStyleLabels, system: false } : {}),
+        inactive: row?.inactive ?? false,
+      };
+    }),
     ...rows.flatMap(row => row.labels && !keys.has(row.key) ? [{ key: row.key, labels: row.labels, inactive: row.inactive, system: false }] : []),
   ];
-  return merged.sort((a, b) => (byKey.get(a.key)?.sort ?? Infinity) - (byKey.get(b.key)?.sort ?? Infinity));
+  const rank = (key: string) => byKey.get(key)?.sort ?? (key === preferredDefaultKey ? Number.MAX_SAFE_INTEGER : Infinity);
+  return merged.sort((a, b) => rank(a.key) - rank(b.key));
 }
 
 export async function requireComicChoice(db: ComicQuery, owner: string, domain: ComicDictionaryDomain, key: string | null) {

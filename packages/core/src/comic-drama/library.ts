@@ -1,9 +1,11 @@
 import { z } from "zod";
+import { comicStyleDefinitions } from "./styles.js";
 import type { ComicCharacterDesignVoice } from "./voices.js";
 
 const id = z.string().uuid().transform(value => value.toLowerCase());
 const label = z.string().trim().min(1).max(120);
 const key = z.string().regex(/^[a-z][a-z0-9_]{0,63}$/);
+export const comicStyleKeySchema = z.union([key, z.enum(["3d_realistic", "3d_cartoon"])]);
 
 export const COMIC_MEDIA_PATH = "/api/public/comic-drama-media/";
 export const comicMaterialKinds = ["scene", "prop", "sound", "music", "other"] as const;
@@ -22,7 +24,9 @@ const labels = z.object({ zh: label, en: label, id: label }).strict();
 export const comicDictionaryCreate = z.object({ key, labels }).strict();
 export const comicDictionaryUpdate = z.object({ inactive: z.boolean().optional(), labels: labels.optional() }).strict()
   .refine(value => typeof value.inactive === "boolean" || !!value.labels);
-export const comicDictionaryOrder = z.object({ keys: z.array(key).max(512).refine(values => new Set(values).size === values.length) }).strict();
+export const comicDictionaryOrder = z.object({
+  keys: z.array(comicStyleKeySchema).max(512).refine(values => new Set(values).size === values.length),
+}).strict();
 
 function entries(rows: ReadonlyArray<readonly [string, string, string, string]>): readonly ComicDictionaryEntry[] {
   return rows.map(([key, zh, en, id]) => ({ key, labels: { zh, en, id }, inactive: false, system: true }));
@@ -54,9 +58,7 @@ export const comicSystemDictionary: Record<ComicDictionaryDomain, readonly Comic
   movement: entries([["fixed", "固定镜头", "Static camera", "Kamera statis"], ["push", "推进", "Push in", "Dorong maju"],
     ["pull", "拉远", "Pull back", "Tarik mundur"], ["pan", "摇镜", "Pan", "Geser kamera"], ["truck", "横移", "Truck", "Gerak menyamping"],
     ["follow", "跟拍", "Follow", "Mengikuti"], ["orbit", "环绕", "Orbit", "Mengorbit"], ["crane", "升降", "Crane", "Naik turun"]]),
-  style: entries([["thick_painting", "国漫厚涂", "Painterly comic", "Komik bergaya lukisan"], ["cel_shading", "赛璐璐", "Cel shading", "Gaya cel shading"],
-    ["webtoon", "条漫", "Webtoon", "Webtoon"], ["stylized_3d", "3D 卡通", "3D cartoon", "Kartun 3D"],
-    ["ink", "水墨", "Ink wash", "Lukisan tinta"], ["pixel", "像素", "Pixel art", "Seni piksel"]]),
+  style: comicStyleDefinitions.map(({ key, labels }) => ({ key, labels, system: true, inactive: false })),
   emotion: entries([["calm", "平静", "Calm", "Tenang"], ["happy", "高兴", "Happy", "Senang"],
     ["sad", "悲伤", "Sad", "Sedih"], ["angry", "生气", "Angry", "Marah"], ["excited", "激动", "Excited", "Bersemangat"],
     ["whisper", "低语", "Whisper", "Berbisik"], ["crying", "哭腔", "Crying", "Menangis"],

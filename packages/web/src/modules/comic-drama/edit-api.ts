@@ -110,6 +110,7 @@ const errors: Record<string, string> = {
   EDIT_DRAMA_BOUND: "剧集剪辑任务随剧集关联保留，不支持单独删除",
   EDIT_DRAMA_ARCHIVED: "已归档剧集不可修改剪辑时间线",
   PRE_TTS_NO_LINES: "当前分镜没有非空台词，无法预合成配音",
+  PRE_TTS_AUDIO_TOOLS_UNAVAILABLE: "服务端缺少 FFmpeg 或 FFprobe，预合成尚未提交",
   REVISION_CONFLICT_RETRY: "剧集或分镜版本已更新，请刷新后重试预合成",
   INVALID_MATERIAL_REFERENCE: "所选场景、道具或音效素材不可用，请重新选择",
   CONTENT_COMPLIANCE_REJECTED: "内容未通过安全合规检查，请修改剧本、分镜或台词后重试",

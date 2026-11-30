@@ -244,11 +244,19 @@ describe("character appearance references", () => {
     expect(updates.map(([, params]) => params)).toEqual([[clipA, { ...auto, cast: [{ ...actor, slotKey: "front" }] }]]);
   });
 
-  it("freezes and submits a late appearance photo for a named speaker in direct reference mode", async () => {
+  it("submits a named speaker's late appearance photo with the default TTS audio reference", async () => {
     const initial = makeClip(clipA, 1);
-    const clip = { ...initial, draft: { ...initial.draft, lines: [
+    const lines = [
       { id: uuid(101), speaker: "小丽", text: "店里怎么突然停电了？", emotionKey: null, speed: 1 },
-    ] } };
+    ];
+    const audioId = uuid(102);
+    const preTts: ComicClipPreTts = {
+      schemaVersion: 1, dialogueFingerprint: comicClipDialogueFingerprint(lines), masterMediaId: audioId,
+      masterDurationMs: 4500, speechDurationMs: 3800, leadMs: 350, tailMs: 350, recommendedDurationMs: 5000,
+      exceedsMaxSeconds: false, updatedAt: "2026-11-30T10:00:00.000Z",
+      lines: [{ lineId: lines[0].id, speaker: lines[0].speaker, text: lines[0].text, mediaId: uuid(103), durationMs: 3800, startMs: 350 }],
+    };
+    const clip = { ...initial, draft: { ...initial.draft, videoInputs: { references: [], preTts }, lines } };
     const mediaId = uuid(110), characterId = uuid(111);
     const photo = { id: mediaId, mime: "image/png" as const, sizeBytes: 4096, width: 720, height: 1280, durationMs: null, hasThumbnail: true };
     const modelId = "doubao-seedance-2-0";
@@ -270,8 +278,12 @@ describe("character appearance references", () => {
       ? [{ id: uuid(113), expiresAt: new Date() }] : [] }));
     const media = {
       assertAvailable: vi.fn(), assertVideoReferenceOrigin: vi.fn(),
-      inspectVideoReference: vi.fn(async () => ({ ...photo, kind: "image" as const })),
-      videoReference: vi.fn(async () => "https://cdn.example.invalid/appearance.png?signature=fixture"),
+      inspectVideoReference: vi.fn(async (_owner: string, id: string) => id === audioId
+        ? { kind: "audio" as const, mime: "audio/wav" as const, sizeBytes: 12000, durationMs: 4500,
+          audioCodec: "pcm_s16le", sampleRate: 24000, channels: 1 }
+        : { ...photo, kind: "image" as const }),
+      videoReference: vi.fn(async (_owner: string, id: string) =>
+        `https://cdn.example.invalid/${id === audioId ? "dialogue.wav" : "appearance.png"}?signature=fixture`),
     };
     const previewSeries = createComicSeriesPreviewer({
       pool: { query } as unknown as Pool, series: { get: async () => detail }, media,
@@ -284,13 +296,17 @@ describe("character appearance references", () => {
       mode: "references", expectedSeriesRevision: detail.series.revision, targets: [{ clipId: clipA, expectedRevision: clip.revision }],
     });
     expect(quote.skipped).toEqual([]);
-    expect(quote.items[0].referenceVersions).toEqual([{ mediaId, version: 2, kind: "appearance", characterId, characterName: "丽丽" }]);
+    expect(quote.items[0].referenceVersions).toEqual([
+      { mediaId, version: 2, kind: "appearance", characterId, characterName: "丽丽" },
+      { mediaId: audioId, version: 1, kind: "audio" },
+    ]);
     expect(media.inspectVideoReference).toHaveBeenCalledWith(ownerId, mediaId, expect.any(AbortSignal));
     const frozen = query.mock.calls.find(([sql]) => sql.includes("INSERT INTO"))?.[1][4] as { inputs: unknown[] };
     const request = await prepareComicVideoRequest(media, ownerId, { id: take1, input: comicVideoTakeInput.parse(frozen.inputs[0]) });
     expect(media.videoReference).toHaveBeenCalledWith(ownerId, mediaId);
     expect(new OpenaiVideoAdapter().buildCreateBody(request, modelId)).toMatchObject({
       input_reference: ["https://cdn.example.invalid/appearance.png?signature=fixture"],
+      reference_audio: ["https://cdn.example.invalid/dialogue.wav?signature=fixture"],
       prompt: expect.stringContaining("@Image1 is 丽丽's appearance"),
     });
   });
@@ -1223,6 +1239,7 @@ describe("Pre-TTS duration lock, audio_driven stitching, track isolation, and ow
       const lineWavId = uuid(973);
       const videoItemId = uuid(974);
       const editId = uuid(975);
+      const priorAttemptId = uuid(977);
       const segPath = join(workDir, `${lineWavId}.wav`);
       await writeFile(segPath, buildPcmWav(3800));
 
@@ -1258,8 +1275,19 @@ describe("Pre-TTS duration lock, audio_driven stitching, track isolation, and ow
           return { rows: [{ revision: clipRev, draft: savedDraft, characters: [] }], rowCount: 1 };
         }
         if (sql.includes("FROM lot_comic_drama.cd_speech_cache c LEFT JOIN")) {
-          const entry = cache.get(`${params[0]}:${params[1]}`);
+          const key = `${params[0]}:${params[1]}`;
+          if (!cache.size) cache.set(key, { status: "unknown", mediaId: null, durationMs: null, attemptId: priorAttemptId });
+          const entry = cache.get(key);
           return entry ? { rows: [{ ...entry, activeAttemptId: entry.attemptId }], rowCount: 1 } : { rows: [], rowCount: 0 };
+        }
+        if (sql.includes('SELECT status, active_attempt_id AS "activeAttemptId"')) {
+          const entry = cache.get(`${params[0]}:${params[1]}`);
+          const matches = entry?.status === "unknown" && (params[2] === true || params[3] === entry.attemptId);
+          return matches ? { rows: [{ status: entry.status, activeAttemptId: entry.attemptId }], rowCount: 1 } : { rows: [], rowCount: 0 };
+        }
+        if (sql.includes("UPDATE lot_comic_drama.cd_speech_cache SET status='released'")) {
+          cache.set(`${params[0]}:${params[1]}`, { status: "released", mediaId: null, durationMs: null, attemptId: null });
+          return { rows: [], rowCount: 1 };
         }
         if (sql.includes("INSERT INTO lot_comic_drama.cd_speech_cache")) {
           cache.set(`${params[0]}:${params[1]}`, {
@@ -1341,9 +1369,25 @@ describe("Pre-TTS duration lock, audio_driven stitching, track isolation, and ow
         ownerSpeech: async () => ({ synthesize } as unknown as SpeechProvider),
       });
 
-      const first = await speech.synthesizeClipPreTts(
-        ownerId, seriesId, clipA, { expectedSeriesRevision: 3, expectedClipRevision: 2 }, new AbortController().signal,
-      );
+      const revisions = { expectedSeriesRevision: 3, expectedClipRevision: 2 };
+      const signal = new AbortController().signal;
+      vi.stubEnv("MARKETING_FFPROBE_PATH", join(workDir, "missing-ffprobe"));
+      try {
+        await expect(speech.synthesizeClipPreTts(ownerId, seriesId, clipA, revisions, signal))
+          .rejects.toMatchObject({ code: "PRE_TTS_AUDIO_TOOLS_UNAVAILABLE" });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      await expect(speech.synthesizeClipPreTts(ownerId, seriesId, clipA, revisions, signal))
+        .rejects.toMatchObject({ code: "EDIT_SPEECH_UNKNOWN", lineId, attemptId: priorAttemptId });
+      await expect(speech.releaseClipPreTtsLine(ownerId, seriesId, clipA, lineId, {
+        ...revisions, expectedAttemptId: uuid(978), acknowledgePossibleCharge: true,
+      }, signal)).rejects.toMatchObject({ code: "EDIT_SPEECH_NOT_RELEASABLE" });
+      expect(synthesize).not.toHaveBeenCalled();
+
+      const first = await speech.releaseClipPreTtsLine(ownerId, seriesId, clipA, lineId, {
+        ...revisions, expectedAttemptId: priorAttemptId, acknowledgePossibleCharge: true,
+      }, signal);
       expect(synthesize).toHaveBeenCalledTimes(1);
       expect(first.synthesizedCount).toBe(1);
       expect(first.cachedCount).toBe(0);
@@ -1351,6 +1395,7 @@ describe("Pre-TTS duration lock, audio_driven stitching, track isolation, and ow
       expect(first.preTts.speechDurationMs).toBe(3800);
       expect(first.preTts.recommendedDurationMs).toBe(5000);
       expect(first.preTts.masterMediaId).toBe(masterId);
+      expect(first.preTts.lines[0]?.released).toBe(true);
 
       // Re-running pre-TTS or editor auto-dialogue hits cd_speech_cache at ZERO extra TTS calls!
       const second = await speech.synthesizeClipPreTts(

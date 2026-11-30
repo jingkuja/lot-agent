@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  adaptComicClipDraftForModel, checkComicClipIssues, COMIC_DRAMA_ROOT, isComicClipDraftBlank,
-  resolveComicEpisodeMasterScript,
+  adaptComicClipDraftForModel, checkComicClipIssues, COMIC_DRAMA_ROOT, comicVideoModel, isComicClipDraftBlank,
+  resolveComicClipAudioMode, resolveComicEpisodeMasterScript,
   type ComicCurrencyAmount, type ComicDirectorApplyInput, type ComicDirectorDecision, type ComicDirectorProposal,
   type ComicDirectorRoleOutcome, type ComicDrama, type ComicDramaContent, type ComicDramaCreateInput,
   type ComicDramaCurrentState, type ComicDramaDetail, type ComicDramaEpisodeBrief, type ComicDramaEpisodeSummary,
@@ -123,6 +123,8 @@ export function ComicDramaWorkspace({
   const { editor, load, refreshDetail, flush, editClip, editScript, reapply, dirty, getDetail } = useComicDramaDraft();
   const detail = editor.detail;
   const series = detail?.series;
+  const batchVideoMode = detail?.clips.some(clip =>
+    resolveComicClipAudioMode((editor.clips[clip.id]?.draft ?? clip.draft).videoInputs) === "audio_driven") ? "references" : "from_keyframe";
   const [sidebarSummary, setSidebarSummary] = useState<ComicDramaEpisodeSummary | null>(null);
   const [sidebarDrama, setSidebarDrama] = useState<ComicDramaCurrentState | null>(null);
   const [dramaView, setDramaView] = useState<ComicDramaView | null>(null);
@@ -138,9 +140,9 @@ export function ComicDramaWorkspace({
   const [retry, setRetry] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [bgNotice, setBgNotice] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<"edit" | "addEpisode" | null>(null);
+  const [dialog, setDialog] = useState<"edit" | "addEpisode" | "videoModel" | null>(null);
   const [presetDrama, setPresetDrama] = useState<PresetDramaTarget | undefined>(undefined);
-  const [dramaDialog, setDramaDialog] = useState<{ mode: "create" | "edit"; drama?: ComicDrama } | null>(null);
+  const [dramaDialog, setDramaDialog] = useState<{ mode: "create" | "edit"; drama?: ComicDrama; focusVideoModel?: boolean } | null>(null);
   const [historyRefresh, setHistoryRefresh] = useState(0);
   const [budgetSeriesId, setBudgetSeriesId] = useState<string | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
@@ -395,7 +397,7 @@ export function ComicDramaWorkspace({
       else load({ ...current, series: { ...current.series, revision: result.seriesRevision }, script: result.script, clips: result.clips, cast: result.cast });
       then?.(result);
     });
-  const showDialog = (next: "edit" | "addEpisode", preset?: PresetDramaTarget) => void leave(() => {
+  const showDialog = (next: NonNullable<typeof dialog>, preset?: PresetDramaTarget) => void leave(() => {
     setModalError(null);
     const latestDrama = dramaViewRef.current?.drama;
     const resolvedPreset = preset && latestDrama && preset.id === latestDrama.id && preset.scriptContent === undefined
@@ -406,13 +408,14 @@ export function ComicDramaWorkspace({
     setPresetDrama(resolvedPreset);
     setDialog(next);
   });
-  const showDramaDialog = (mode: "create" | "edit", drama?: ComicDrama) => void leave(() => {
+  const showDramaDialog = (mode: "create" | "edit", drama?: ComicDrama, focusVideoModel = false) => void leave(() => {
     setModalError(null);
-    setDramaDialog({ mode, drama });
+    const current = dramaViewRef.current?.drama;
+    setDramaDialog({ mode, drama: current && current.id === drama?.id ? current : drama, focusVideoModel });
   });
   const saveDialog = (fields: EpisodeDialogPayload, modelAdapt?: SeriesModelAdaptOptions) => run(async () => {
     const current = getDetail();
-    if (dialog === "edit" && current) {
+    if ((dialog === "edit" || dialog === "videoModel") && current) {
       const { initialScript: _ignored, ...updateFields } = fields;
       const updated = await comicDramaApi.update(current.series.id, updateFields, current.series.revision);
       if (modelAdapt?.apply && fields.videoModel) {
@@ -516,16 +519,17 @@ export function ComicDramaWorkspace({
   const [preTtsSeriesBusy, setPreTtsSeriesBusy] = useState(false);
   const [preTtsNotice, setPreTtsNotice] = useState<string | null>(null);
   const [preTtsError, setPreTtsError] = useState<string | null>(null);
+  const [preTtsRetry, setPreTtsRetry] = useState<{ clipId: string; lineId: string; attemptId: string | null } | null>(null);
 
   const dismissPreTtsFeedback = () => {
     setPreTtsNotice(null);
     setPreTtsError(null);
+    setPreTtsRetry(null);
   };
 
-  const handlePreTtsClip = async (clipId: string) => {
+  const handlePreTtsClip = async (clipId: string, retry?: NonNullable<typeof preTtsRetry>) => {
     if (preTtsBusyClipId || preTtsSeriesBusy) return;
-    setPreTtsError(null);
-    setPreTtsNotice(null);
+    dismissPreTtsFeedback();
     setPreTtsBusyClipId(clipId);
     try {
       if (!await flushAll()) return;
@@ -533,10 +537,15 @@ export function ComicDramaWorkspace({
       if (!current) return;
       const target = current.clips.find(entry => entry.id === clipId);
       if (!target) return;
-      const res = await comicEditApi.preTtsClip(current.series.id, target.id, {
+      const revisions = {
         expectedSeriesRevision: current.series.revision,
         expectedClipRevision: target.revision,
-      });
+      };
+      const res = retry
+        ? await comicEditApi.releasePreTtsLine(current.series.id, target.id, retry.lineId, {
+          ...revisions, expectedAttemptId: retry.attemptId, acknowledgePossibleCharge: true,
+        })
+        : await comicEditApi.preTtsClip(current.series.id, target.id, revisions);
       const fresh = await comicDramaApi.get(current.series.id);
       load(fresh);
       const speechSec = +(res.preTts.speechDurationMs / 1000).toFixed(1);
@@ -550,15 +559,26 @@ export function ComicDramaWorkspace({
       );
     } catch (reason) {
       setPreTtsError(editError(reason));
+      if (reason instanceof ApiClientError && reason.code === "EDIT_SPEECH_UNKNOWN") {
+        const { lineId, attemptId } = reason.details;
+        if (typeof lineId === "string" && (typeof attemptId === "string" || attemptId === null)) {
+          setPreTtsRetry({ clipId, lineId, attemptId });
+        }
+      }
     } finally {
       setPreTtsBusyClipId(null);
     }
   };
 
+  const retryPreTtsClip = () => {
+    if (!preTtsRetry || preTtsBusyClipId || preTtsSeriesBusy) return;
+    if (!window.confirm(t("原配音可能已计费。重新合成可能再次计费，确定继续？"))) return;
+    void handlePreTtsClip(preTtsRetry.clipId, preTtsRetry);
+  };
+
   const handlePreTtsSeries = async () => {
     if (preTtsBusyClipId || preTtsSeriesBusy) return;
-    setPreTtsError(null);
-    setPreTtsNotice(null);
+    dismissPreTtsFeedback();
     setPreTtsSeriesBusy(true);
     try {
       if (!await flushAll()) return;
@@ -766,6 +786,7 @@ export function ComicDramaWorkspace({
   const episodeSummary = detail?.summary;
   const dramaTitle = dramaView?.drama.title ?? detail?.drama?.title ?? series?.seriesGroup ?? series?.title ?? "";
   const episodeNo = series?.episodeNo ?? 1;
+  const episodeVideoLabel = comicVideoModel(series?.videoModel)?.label ?? series?.videoModel;
   const siblingEpisodes = dramaView?.episodes ?? detail?.episodes ?? [];
   const activeClipScene = activeClip ? (editor.clips[activeClip.id]?.draft.scene ?? activeClip.draft.scene) : "";
   const activeDramaId = dramaView?.drama.id ?? series?.dramaId ?? sidebarDrama?.dramaId ?? sidebarSummary?.dramaId ?? null;
@@ -1064,7 +1085,7 @@ export function ComicDramaWorkspace({
               }
             }}
             onReload={reloadDramaView}
-            onEditDrama={drama => showDramaDialog("edit", drama)}
+            onEditDrama={(drama, focusVideoModel) => showDramaDialog("edit", drama, focusVideoModel)}
             onAddEpisode={options => {
               if (!activeDramaPreset) return;
               showDialog("addEpisode", {
@@ -1166,6 +1187,11 @@ export function ComicDramaWorkspace({
               <span className="comic-ratio">
                 {series.aspectRatio} · {styles.find(style => style.key === series.styleKey)?.labels[locale] ?? series.styleKey}
               </span>
+              {locked ? episodeVideoLabel && <span className="comic-ratio">{episodeVideoLabel}</span> : (
+                <button type="button" className="comic-ratio comic-model-trigger" onClick={() => showDialog("videoModel")}>
+                  {episodeVideoLabel ? t("更换视频模型 · {0}", [episodeVideoLabel]) : t("更换视频模型")}
+                </button>
+              )}
               <small
                 className="comic-save-pill"
                 data-state={series.archivedAt ? "archived" : editor.issue ? "issue" : editor.saving || dirty ? "saving" : "saved"}
@@ -1175,7 +1201,7 @@ export function ComicDramaWorkspace({
               </small>
               {(() => {
                 const kfPlan = computeComicBatchPlan(detail.clips, "keyframe");
-                const vidPlan = computeComicBatchPlan(detail.clips, "from_keyframe");
+                const vidPlan = computeComicBatchPlan(detail.clips, batchVideoMode);
                 const kfLabel = kfPlan.allCompleted
                   ? t("首帧已完成")
                   : kfPlan.remainingCount > 0
@@ -1195,10 +1221,9 @@ export function ComicDramaWorkspace({
                     setOpenVideos(false); setStage("生成"); setQuickAction({ mode: "keyframe", token: Date.now() });
                   })}>{kfLabel}</button>
                   <button type="button" disabled={locked || !detail.clips.length} onClick={() => void leave(() => {
-                    const hasAudioDriven = detail.clips.some(c => c.draft.videoInputs?.audioMode === "audio_driven");
                     setOpenVideos(true);
                     setStage("生成");
-                    setQuickAction({ mode: hasAudioDriven ? "references" : "from_keyframe", token: Date.now() });
+                    setQuickAction({ mode: batchVideoMode, token: Date.now() });
                   })}>{vidLabel}</button>
                 </>;
               })()}
@@ -1383,11 +1408,10 @@ export function ComicDramaWorkspace({
               ) : stage === "生成" ? (
                 <ComicImageGeneration key={series.id} detail={detail} selected={selected} select={setSelected}
                   choose={choose} editClip={editStoryboardClip}
-                  initialMode={openVideos
-                    ? (detail.clips.some(c => c.draft.videoInputs?.audioMode === "audio_driven") ? "references" : "from_keyframe")
-                    : "keyframe"}
+                  initialMode={openVideos ? batchVideoMode : "keyframe"}
                   quickAction={quickAction}
                   onQuickActionHandled={() => setQuickAction(null)} onSeriesChanged={notifySeriesChanged}
+                  onSwitchVideoModel={() => showDialog("videoModel")}
                   disabled={locked || !!editor.issue} getSaved={async () => await flush() ? getDetail() : null} />
               ) : (
                 <Storyboard dramaTitle={dramaTitle} series={series} clips={detail.clips} cast={detail.cast} drafts={editor.clips}
@@ -1411,6 +1435,8 @@ export function ComicDramaWorkspace({
                   preTtsSeriesBusy={preTtsSeriesBusy}
                   preTtsNotice={preTtsNotice}
                   preTtsError={preTtsError}
+                  preTtsRetryClipId={preTtsRetry?.clipId}
+                  onRetryPreTts={retryPreTtsClip}
                   onDismissPreTtsFeedback={dismissPreTtsFeedback}
                   add={afterClipId => changeContent(
                     (sid, revision) => comicDramaApi.addClip(sid, revision, afterClipId ? { afterClipId } : undefined),
@@ -1474,9 +1500,10 @@ export function ComicDramaWorkspace({
         </>}
     </main>
     {dialog && <SeriesDialog
-      series={dialog === "edit" ? series : undefined}
-      clips={dialog === "edit" ? detail?.clips : undefined}
-      cast={dialog === "edit" ? detail?.cast : undefined}
+      series={dialog !== "addEpisode" ? series : undefined}
+      clips={dialog !== "addEpisode" ? detail?.clips : undefined}
+      cast={dialog !== "addEpisode" ? detail?.cast : undefined}
+      focusVideoModel={dialog === "videoModel"}
       presetDrama={dialog === "addEpisode" ? presetDrama : undefined}
       models={models}
       error={modalError}
@@ -1485,6 +1512,7 @@ export function ComicDramaWorkspace({
     />}
     {dramaDialog && <DramaDialog
       drama={dramaDialog.mode === "edit" ? dramaDialog.drama : undefined}
+      focusVideoModel={dramaDialog.focusVideoModel}
       models={models}
       error={modalError}
       close={() => setDramaDialog(null)}

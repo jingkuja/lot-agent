@@ -4,7 +4,7 @@ import type { Pool } from "pg";
 import type { ComicDramaDetail, ComicDramaRepository } from "@lot-agent/core/comic-drama";
 import { createComicEditRoutes } from "./edit-routes.js";
 import type { PgComicEdits } from "./edit-repository.js";
-import type { ComicEditSpeech } from "./edit-speech.js";
+import { ComicSpeechUnknown, type ComicEditSpeech } from "./edit-speech.js";
 import { createComicGenerationRoutes } from "./generation-routes.js";
 import type { PgComicLibrary } from "./library-repository.js";
 import type { ComicMediaLibrary } from "./media-library.js";
@@ -483,6 +483,15 @@ describe("comic-drama route security checks", () => {
       expect.any(AbortSignal), undefined,
     );
 
+    synthesizeClipPreTts.mockRejectedValueOnce(new ComicSpeechUnknown(takeId, lineId));
+    const unknown = await app.request(`/series/${seriesId}/clips/${clipId}/pre-tts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ expectedSeriesRevision: 2, expectedClipRevision: 3 }),
+    });
+    expect(unknown.status).toBe(409);
+    expect(await unknown.json()).toEqual({ code: "EDIT_SPEECH_UNKNOWN", lineId, attemptId: takeId });
+
     expect((await app.request(`/series/${seriesId}/clips/${clipId}/lines/${lineId}/pre-tts/release`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -505,6 +514,14 @@ describe("comic-drama route security checks", () => {
       { expectedSeriesRevision: 2, expectedClipRevision: 3, voice: { kind: "preset", preset: "nova" }, acknowledgePossibleCharge: true },
       expect.any(AbortSignal), undefined,
     );
+    const recovery = { expectedSeriesRevision: 2, expectedClipRevision: 3, expectedAttemptId: takeId, acknowledgePossibleCharge: true };
+    const retry = await app.request(`/series/${seriesId}/clips/${clipId}/lines/${lineId}/pre-tts/release`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(recovery),
+    });
+    expect(retry.status).toBe(200);
+    expect(releaseClipPreTtsLine).toHaveBeenLastCalledWith(ownerId, seriesId, clipId, lineId, recovery, expect.any(AbortSignal), undefined);
 
     const seriesOk = await app.request(`/series/${seriesId}/pre-tts`, {
       method: "POST",

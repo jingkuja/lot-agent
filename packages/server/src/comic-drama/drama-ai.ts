@@ -5,7 +5,7 @@ import {
 } from "@lot-agent/core/comic-drama";
 import { complete, LLMIncompleteError, type Message } from "@lot-agent/core";
 import { assertComicDramaCompliance } from "./compliance.js";
-import { comicDirectorChatOptions, comicDirectorModelFault, type ComicDirectorLlm } from "./director-model.js";
+import { COMIC_DRAMA_TEXT_TIMEOUT_MS, comicDirectorChatOptions, comicDirectorModelFault, type ComicDirectorLlm } from "./director-model.js";
 import { ComicLibraryError } from "./library-db.js";
 
 function stripCodeFence(raw: string): string {
@@ -88,7 +88,7 @@ export class ComicDramaAi {
       { role: "system", content: system },
       { role: "user", content: JSON.stringify(payload) },
     ];
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(110_000)]);
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(COMIC_DRAMA_TEXT_TIMEOUT_MS)]);
     const options = comicDirectorChatOptions(usedModelId, deadline, { maxTokens: 4500 });
 
     let raw: string;
@@ -168,7 +168,7 @@ export class ComicDramaAi {
       { role: "system", content: system },
       { role: "user", content: JSON.stringify(payload) },
     ];
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(150_000)]);
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(COMIC_DRAMA_TEXT_TIMEOUT_MS)]);
     const options = comicDirectorChatOptions(usedModelId, deadline, { maxTokens: 8192 });
 
     let raw: string;

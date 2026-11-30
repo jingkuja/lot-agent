@@ -1,5 +1,5 @@
 import {
-  comicVideoDurationSupported, comicVideoModel, comicVideoProfile, mapComicVideoResolution,
+  comicVideoDurationSupported, comicVideoModel, comicVideoProfile, isComicPreTtsFresh, mapComicVideoResolution, resolveComicClipAudioMode,
   type ComicVideoProfile, type ComicVideoResolution,
 } from "./models.js";
 import type { ComicSeriesCast } from "./cast.js";
@@ -242,7 +242,7 @@ export function analyzeComicModelSwitch(
     const { draft } = clip;
     const videoInputs = draft.videoInputs;
     const refs = videoInputs?.references ?? [];
-    const preTtsAudioCount = videoInputs?.audioMode === "audio_driven" && videoInputs.preTts ? 1 : 0;
+    const preTtsAudioCount = resolveComicClipAudioMode(videoInputs) === "audio_driven" && isComicPreTtsFresh(draft.lines, videoInputs?.preTts) ? 1 : 0;
     const audioCount = refs.filter(ref => ref.kind === "audio").length + preTtsAudioCount;
     const videoCount = refs.filter(ref => ref.kind === "video").length;
     const allImages = prioritizedImageSlots(draft, hasStyleRef, opts?.cast);

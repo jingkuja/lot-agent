@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
-  comicImageOptions, comicVideoOptions, selectComicImageModel, selectComicVideoModel, type ComicUserPreferences, type ComicUserSettings,
+  comicImageOptions, comicStyleDefinition, comicVideoOptions, selectComicImageModel, selectComicVideoModel,
+  type ComicUserPreferences, type ComicUserSettings,
 } from "@lot-agent/core/comic-drama";
 import { useI18n } from "../../i18n/index.js";
 import { DictionarySettings } from "./DictionarySettings.js";
@@ -110,16 +111,18 @@ export function ComicSettingsPage({
             <h2>{t("画风预设与参考图")}</h2>
             <button type="button" onClick={() => setTab("dictionary")}>{t("管理画风字典")}</button>
           </header>
-          <p className="comic-generation-note">{t("画风参考图会用于生成首帧和直接参考生成视频。")}</p>
+          <p className="comic-generation-note">{t("所选画风的参考图可用于角色图、素材图、分镜首帧和直接参考生成视频。")}</p>
           <div className="comic-library-grid">
             {styles.filter(entry => !entry.inactive).map(entry => {
               const bound = settings?.stylePresets.find(item => item.styleKey === entry.key);
+              const genres = entry.system && comicStyleDefinition(entry.key)?.genres[locale];
               return (
                 <article className="comic-library-card" key={entry.key}>
                   {bound ? <MediaPreview media={bound.media} title={entry.labels[locale]} openOriginal /> : (
                     <div className="comic-media-well comic-character-initial" aria-hidden="true">{entry.labels[locale].slice(0, 2)}</div>
                   )}
                   <strong>{entry.labels[locale]}</strong>
+                  {genres && <small>{t("适用题材")} · {genres}</small>}
                   <small><code>{entry.key}</code> · {bound ? t("已绑定参考图") : t("未绑定参考图")}</small>
                   <div className="comic-actions">
                     <label className="comic-file-button">

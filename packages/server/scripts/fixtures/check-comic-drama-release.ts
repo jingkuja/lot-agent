@@ -88,9 +88,16 @@ export async function verifyComicRelease(app: Hono<{ Variables: { userId: string
   console.log("PASS W11 director: isolated tool/JSON adapters, invalid scenes, injected tools denied, append/replace CAS, explicit characters and sequel replay");
 
   if (!generation) return;
+  const source = live.clips[0], clipPath = series + "/clips/" + source.id;
+  await request(clipPath, "PATCH", {
+    expectedRevision: source.revision,
+    draft: { ...source.draft, videoInputs: { references: [], audioMode: "silent_tts" } },
+  });
+  const production = await current();
+  const clip = production.clips[0];
   const sends = generation.counts.submits;
   const quote = await request<ComicGenerationQuote>(path + "/generation-preview", "POST", { mode: "keyframe",
-    expectedSeriesRevision: live.series.revision, targets: [{ clipId: live.clips[0].id, expectedRevision: live.clips[0].revision }] });
+    expectedSeriesRevision: production.series.revision, targets: [{ clipId: clip.id, expectedRevision: clip.revision }] });
   assert.ok(quote.confirmationId);
   assert.equal(generation.counts.submits, sends);
   assert.equal((await request<ComicDirectorState>(path)).quotes?.[0].confirmed, false);
@@ -143,7 +150,6 @@ export async function verifyComicRelease(app: Hono<{ Variables: { userId: string
   assert.equal(frame.state, "ready");
   const { id: _id, parentId: _parent, archivedAt: _archive, revision, ...fields } = (await current()).series;
   await request(series, "PATCH", { ...fields, expectedRevision: revision, videoModel: w6Seedance20 });
-  const clip = live.clips[0], clipPath = series + "/clips/" + clip.id;
   const approved = await request<{ ok: true; selectionRevision: number }>(clipPath + "/keyframe/confirm", "POST", {
     expectedClipRevision: clip.revision, expectedSelectionRevision: clip.selectionRevision ?? 1, keyframeTakeId: frame.id,
   });

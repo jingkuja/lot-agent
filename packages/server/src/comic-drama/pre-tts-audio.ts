@@ -1,7 +1,17 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ffmpeg, mediaProcess } from "../marketing-video/media.js";
+import { ffmpeg, ffprobe, mediaProcess } from "../marketing-video/media.js";
+import { ComicLibraryError } from "./library-db.js";
+
+export async function assertPreTtsAudioTools(signal: AbortSignal) {
+  try {
+    await Promise.all([ffmpeg(), ffprobe()].map(binary => mediaProcess(binary, ["-version"], { signal, timeoutMs: 5000 })));
+  } catch {
+    signal.throwIfAborted();
+    throw new ComicLibraryError("PRE_TTS_AUDIO_TOOLS_UNAVAILABLE", 503);
+  }
+}
 
 export type PreTtsSegmentInput = {
   path: string;

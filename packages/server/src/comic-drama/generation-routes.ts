@@ -7,8 +7,8 @@ import { MAX_IMAGE_EDIT_REFERENCES } from "@lot-agent/core";
 import {
   COMIC_IMAGE_SIZES, buildComicGenerationInput, comicCharacterGenerateSchema, comicDramaIdSchema, comicDramaRevisionSchema,
   comicGenerationConfirmSchema, comicMaterialGenerateSchema, comicNewMaterialGenerateSchema,
-  comicEpisodeBudgetSchema, comicGenerationPreviewSchema, comicKeyframeReviewSchema, comicKeyframeSelectSchema, comicTakeReleaseSchema,
-  comicVideoProfile, isComicPreTtsFresh, validateComicVideoInput,
+  comicEpisodeBudgetSchema, comicGenerationPreviewSchema, comicKeyframeReviewSchema, comicKeyframeSelectSchema, comicStylePrompt, comicTakeReleaseSchema,
+  comicVideoProfile, isComicPreTtsFresh, resolveComicClipAudioMode, validateComicVideoInput,
   type ComicCharacterGenerateRequest, type ComicCharacterUpload, type ComicDramaDetail, type ComicGenerationPreviewRequest, type ComicGenerationImage,
   type ComicFrozenGenerationInput, type ComicGenerationIssue, type ComicGenerationTimedMedia, type ComicMaterialGenerateRequest,
   type ComicGenerationQuote, type ComicGenerationReference, type ComicImageTakeInput, type ComicSkippedInvalidReference,
@@ -165,13 +165,13 @@ function createSeriesInputResolver(deps: ComicSeriesPreviewDeps) {
       specs.length ? video.generationReferences(owner, specs) : [],
     ]);
     const generationsById = new Map(generationRefs.map(ref => [ref.materialId, ref]));
-    const styleDescription = styles.find(entry => entry.key === detail.series.styleKey)?.labels.en;
+    const style = styles.find(entry => entry.key === detail.series.styleKey);
     const styleRef: (ComicGenerationReference & { kind: "style" }) | null = stylePreset
       && (stylePreset.media.mime === "image/jpeg" || stylePreset.media.mime === "image/png" || stylePreset.media.mime === "image/webp")
       && stylePreset.media.width && stylePreset.media.height
       ? {
         mediaId: stylePreset.media.id, version: 1, mime: stylePreset.media.mime, sizeBytes: stylePreset.media.sizeBytes,
-        width: stylePreset.media.width, height: stylePreset.media.height, kind: "style", label: styleDescription ?? detail.series.styleKey,
+        width: stylePreset.media.width, height: stylePreset.media.height, kind: "style", label: style?.labels.en ?? detail.series.styleKey,
       } : null;
     const inputs: ComicFrozenGenerationInput[] = [];
     const skipped: ComicGenerationQuote["skipped"] = [];
@@ -248,8 +248,9 @@ function createSeriesInputResolver(deps: ComicSeriesPreviewDeps) {
         clipFrozen.push({ materialId: ref.materialId, ...base });
       }
       let preTtsAudio: ComicGenerationTimedMedia | undefined;
-      if (isVideo && !strictFirstFrame && clip.draft.videoInputs?.audioMode === "audio_driven") {
-        const preTts = clip.draft.videoInputs.preTts;
+      const useAudioDrivenReferences = isVideo && !strictFirstFrame && resolveComicClipAudioMode(clip.draft.videoInputs) === "audio_driven";
+      if (useAudioDrivenReferences) {
+        const preTts = clip.draft.videoInputs?.preTts;
         if (preTts && isComicPreTtsFresh(clip.draft.lines, preTts)) {
           const actual = await measure(preTts.masterMediaId);
           if (!actual || actual.kind !== "audio" || actual.mime !== "audio/wav") {
@@ -267,8 +268,7 @@ function createSeriesInputResolver(deps: ComicSeriesPreviewDeps) {
         clipRefs.push(styleRef);
         clipFrozen.push({ materialId: null, mediaId: styleRef.mediaId, version: 1, styleKey: stylePreset.styleKey });
       }
-      const keyframeAsReference = isVideo && !strictFirstFrame && clip.draft.videoInputs?.audioMode === "audio_driven"
-        && versions?.frame ? versions.frame : undefined;
+      const keyframeAsReference = useAudioDrivenReferences ? versions?.frame ?? undefined : undefined;
       const targetSpec = body.targets.find(target => target.clipId === clip.id);
       const keyframeCount = isVideo ? 1 : (body.keyframeCount ?? 1);
       const baseShotIndex = targetSpec?.shotIndex;
@@ -283,7 +283,8 @@ function createSeriesInputResolver(deps: ComicSeriesPreviewDeps) {
           : (keyframeCount > 1 ? frameIdx : undefined);
         const built = buildComicGenerationInput({
           series: detail.series, clip, cast: detail.cast, modelId: model,
-          styleDescription, mode: body.mode, firstFrame: versions?.frame ?? undefined, visualReferences: clipRefs, lastFrame,
+          customStyleLabel: style?.system === false ? style.labels.en : undefined,
+          mode: body.mode, firstFrame: versions?.frame ?? undefined, visualReferences: clipRefs, lastFrame,
           timedReferences, preTtsAudio, keyframeAsReference, forecastFirstFrame,
           ...(frameIndex ? { frameIndex } : {}),
           ...(shotIndex !== undefined ? { shotIndex } : {}),
@@ -419,7 +420,7 @@ export function createComicGenerationRoutes(deps: Dependencies) {
         req.styleKey ? readComicDictionary(db, owner, "style") : Promise.resolve([]),
       ]);
       const label = choices.find(item => item.key === target.key)?.labels.en ?? target.key;
-      const styleLabel = req.styleKey ? styles.find(item => item.key === req.styleKey)?.labels.en ?? req.styleKey : null;
+      const style = styles.find(item => item.key === req.styleKey);
       const outfit = target.kind === "slot" ? role.outfits.find(item => item.id === target.outfitId) : undefined;
       assertComicDramaCompliance([
         { field: "character.name", text: role.name },
@@ -451,15 +452,20 @@ export function createComicGenerationRoutes(deps: Dependencies) {
         }
       }
       if (asset) pushMedia(asset.media, asset.version);
+      const hasStyleReference = !!stylePreset && references[0]?.mediaId === stylePreset.media.id;
       const layoutRule = target.kind === "slot" && target.key === "turnaround"
         ? "Use a plain background. Do not include text or watermarks."
-        : "Use a plain background. Single full-bleed illustration only; no multi-panel comic grid, no borders, no speech bubbles, no text or watermarks.";
+        : "Use a plain background and a single full-bleed image. No multi-panel comic grid, borders, speech bubbles, text, or watermarks.";
       const prompt = [
-        target.kind === "slot" ? `Draw an original character design, ${label}.` : `Draw a character facial expression close-up showing ${label}.`,
-        ...(styleLabel ? [`Visual style: ${styleLabel}.`] : []),
+        target.kind === "slot" ? `Create an original character image, ${label}.` : `Create a character close-up showing ${label}.`,
+        ...(req.styleKey ? [comicStylePrompt(req.styleKey, "image", style?.system === false ? style.labels.en : undefined)] : []),
         `Character: ${role.name}. Age: ${role.age}. Appearance: ${role.appearance}. Personality: ${role.personality}.`,
         ...(outfit ? [`Outfit: ${outfit.name}.`] : []),
-        ...(references.length ? ["Use the supplied references for identity and visual style."] : []),
+        ...(hasStyleReference ? ["Use the first reference image for rendering, palette, and lighting only."] : []),
+        ...(references.length > Number(hasStyleReference) ? [
+          req.styleKey ? "Use the character reference images for identity and outfit details."
+            : "Use the supplied references for identity and visual style.",
+        ] : []),
         layoutRule,
       ].join("\n");
       const input: ComicImageTakeInput = { schemaVersion: 1, promptVersion: 1, characterId: scope.id, target,
@@ -495,13 +501,13 @@ export function createComicGenerationRoutes(deps: Dependencies) {
     }
     const references = [...unique.values()];
     const prompt = [
-      `Create an original ${req.kind} visual illustration named ${material.name}.`,
+      `Create an original ${req.kind} image named ${material.name}.`,
       material.tags.length ? `Tags: ${material.tags.join(", ")}.` : "",
-      style ? `Visual style: ${style.labels.en}.` : "",
+      style ? comicStylePrompt(style.key, "image", style.system ? undefined : style.labels.en) : "",
       `Description: ${req.prompt}`,
-      ...(stylePreset ? ["Follow the supplied style reference."] : []),
-      ...(references.length ? ["Use the supplied references for composition and visual consistency."] : []),
-      "Single full-bleed illustration only; no multi-panel comic grid, no borders, no speech bubbles, no text or watermarks.",
+      ...(stylePreset ? ["Use the first reference image for rendering, palette, and lighting only."] : []),
+      ...(references.length > Number(!!stylePreset) ? ["Use the supplied content references for composition and subject details."] : []),
+      "Use a single full-bleed image. No multi-panel comic grid, borders, speech bubbles, text, or watermarks.",
     ].filter(Boolean).join("\n");
     assertComicDramaCompliance([{ field: "material.prompt", text: prompt }]);
     return repo.quote(owner, scope, stamp, price, [{ schemaVersion: 1, promptVersion: 1, materialId: scope.id,

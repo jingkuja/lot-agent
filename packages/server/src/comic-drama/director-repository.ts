@@ -12,14 +12,17 @@ import {
 } from "@lot-agent/core/comic-drama";
 import { editSeriesCast, readSeriesCast } from "./cast-store.js";
 import { readComicDictionary } from "./dictionary.js";
+import { COMIC_DIRECTOR_PROPOSAL_TIMEOUT_MS } from "./director-model.js";
 import { ComicLibraryError, libraryMissing, libraryTransaction, type ComicQuery } from "./library-db.js";
 import { ComicDramaError, PgComicDramaRepository } from "./repository.js";
 
 const cd = "lot_comic_drama";
-const columns = `id,conversation_id AS "conversationId",base_revision AS "baseRevision",created_at AS "createdAt",input,original,proposal,
-  CASE WHEN status='writing' AND created_at<now()-interval '150 seconds' THEN 'unknown' ELSE status END AS status,
+const expiredProposal = `created_at<now()-interval '${COMIC_DIRECTOR_PROPOSAL_TIMEOUT_MS} milliseconds'`;
+const proposalFields = `id,conversation_id AS "conversationId",base_revision AS "baseRevision",created_at AS "createdAt",input,original,proposal,
   applied_revision AS "appliedRevision",decision,sequel_id AS "sequelId",
   coalesce((SELECT jsonb_object_agg(role_index,outcome) FROM ${cd}.cd_director_roles WHERE proposal_id=cd_director_proposals.id),'{}') AS "roleDecisions"`;
+const columns = `${proposalFields}, CASE WHEN status='writing' AND ${expiredProposal} THEN 'unknown' ELSE status END AS status`;
+const storedColumns = `${proposalFields}, status`;
 type ProposalRow = Omit<ComicDirectorProposal, "createdAt"> & { createdAt: Date };
 const view = (row: ProposalRow): ComicDirectorProposal => ({ ...row, createdAt: row.createdAt.toISOString() });
 
@@ -261,9 +264,9 @@ export class PgComicDirector {
     });
   }
 
-  private async get(db: ComicQuery, owner: string, series: string, id: string, lock = false) {
-    const { rows: [row] } = await db.query<ProposalRow>(`SELECT ${columns} FROM ${cd}.cd_director_proposals
-      WHERE owner_id=$1 AND series_id=$2 AND id=$3 ${lock ? "FOR UPDATE" : ""}`, [owner, series, id]);
+  private async lockProposal(db: ComicQuery, owner: string, series: string, id: string, selectedColumns = columns) {
+    const { rows: [row] } = await db.query<ProposalRow>(`SELECT ${selectedColumns} FROM ${cd}.cd_director_proposals
+      WHERE owner_id=$1 AND series_id=$2 AND id=$3 FOR UPDATE`, [owner, series, id]);
     if (!row) libraryMissing();
     return view(row);
   }
@@ -520,7 +523,7 @@ export class PgComicDirector {
       if (episode.revision !== input.expectedRevision) throw new ComicDramaError("REVISION_CONFLICT", episode.revision);
       accepting?.();
       await db.query(`UPDATE ${cd}.cd_director_proposals SET status='unknown' WHERE owner_id=$1 AND series_id=$2 AND status='writing'
-        AND created_at<now()-interval '150 seconds'`, [owner, series]);
+        AND ${expiredProposal}`, [owner, series]);
       const active = await db.query(`SELECT 1 FROM ${cd}.cd_director_proposals WHERE owner_id=$1 AND series_id=$2 AND status='writing'`, [owner, series]);
       if (active.rowCount) throw new ComicLibraryError("DIRECTOR_BUSY", 409);
       const conversation = await this.ensureSession(db, owner, series, episode.title);
@@ -562,7 +565,8 @@ export class PgComicDirector {
     previousScenes: string[] = [],
   ) {
     return libraryTransaction(this.pool, async db => {
-      const row = await this.get(db, owner, series, id, true);
+      // A new claim can retire an expired write. A read-time status projection cannot.
+      const row = await this.lockProposal(db, owner, series, id, storedColumns);
       if (row.status !== "writing") return row;
       const status = typeof result === "string" ? result : "ready";
       let proposal: ComicDirectorProposal["proposal"] = null;
@@ -773,7 +777,7 @@ export class PgComicDirector {
   async decide(owner: string, series: string, id: string, input?: ComicDirectorApplyInput, dismissItemIndex?: number) {
     return libraryTransaction(this.pool, async db => {
       const episode = await this.episode(owner, series, db, true);
-      const row = await this.get(db, owner, series, id, true);
+      const row = await this.lockProposal(db, owner, series, id);
       if (row.input.action === "enhance") {
         return this.decideEnhance(db, owner, series, episode, row, input, dismissItemIndex);
       }
@@ -810,7 +814,7 @@ export class PgComicDirector {
   role(owner: string, series: string, id: string, index: number, input: ComicDirectorRoleDecision) {
     return libraryTransaction(this.pool, async db => {
       const sourceEpisode = await this.episode(owner, series, db, true);
-      const row = await this.get(db, owner, series, id, true);
+      const row = await this.lockProposal(db, owner, series, id);
       const suggestion = row.proposal?.roles[index];
       if (row.status !== "applied" || !suggestion) throw new ComicLibraryError("DIRECTOR_PROPOSAL_UNAVAILABLE", 409);
       const targetSeriesId = row.sequelId ?? series;

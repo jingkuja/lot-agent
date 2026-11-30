@@ -66,6 +66,15 @@ export const messages: Record<string, { en: string; id: string }> = {
   "这句配音正在合成": { en: "This line is being synthesized.", id: "Baris ini sedang disintesis." },
   "语音服务暂不可用，请检查模型账号": { en: "Speech is unavailable. Check your model account.", id: "Layanan suara tidak tersedia. Periksa akun model Anda." },
   "配音结果待核实，原请求可能已计费": { en: "Speech result is unverified. The gateway may have charged the request.", id: "Hasil suara belum terverifikasi. Gateway mungkin sudah menagih permintaan." },
+  "重试这句配音": { en: "Retry this line", id: "Coba ulang dialog ini" },
+  "原配音可能已计费。重新合成可能再次计费，确定继续？": {
+    en: "The original request may have been charged. Synthesize again and accept a possible second charge?",
+    id: "Permintaan awal mungkin sudah ditagih. Sintesis ulang dengan kemungkinan biaya tambahan?",
+  },
+  "服务端缺少 FFmpeg 或 FFprobe，预合成尚未提交": {
+    en: "FFmpeg or FFprobe is unavailable on the server. Speech synthesis has not been submitted.",
+    id: "FFmpeg atau FFprobe tidak tersedia di server. Sintesis suara belum dikirim.",
+  },
   "此句配音暂不可释放，请重新读取台词": { en: "This line cannot be released right now. Reload the dialogue.", id: "Baris ini belum dapat dilepas sekarang. Muat ulang dialog." },
   "原配音请求可能已扣费。释放后可重新合成，新请求可能再次扣费。确认释放？": {
     en: "The previous speech request may have been charged. Synthesizing again may incur another charge. Release it?",
@@ -295,9 +304,10 @@ export const messages: Record<string, { en: string; id: string }> = {
   "无限制出图": { en: "Unrestricted", id: "Tanpa Batas" },
   "当前账号没有可用的漫剧图片模型": { en: "No comic drama image models are available for this account", id: "Akun ini tidak memiliki model gambar komik" },
   "当前账号没有可用的导演文字模型": { en: "No director text model is available for this account", id: "Akun ini tidak memiliki model teks sutradara" },
-  "画风参考图会用于生成首帧和直接参考生成视频。": {
-    en: "Style references are used to generate first frames and reference-mode videos.",
-    id: "Referensi gaya digunakan untuk membuat bingkai pertama dan video mode referensi.",
+  "适用题材": { en: "Suggested genres", id: "Genre yang disarankan" },
+  "所选画风的参考图可用于角色图、素材图、分镜首帧和直接参考生成视频。": {
+    en: "References for the selected style can guide character images, image assets, first frames, and reference-mode videos.",
+    id: "Referensi gaya terpilih dapat digunakan untuk gambar karakter, aset gambar, bingkai pertama, dan video mode referensi.",
   },
   "视频默认模型用于新建剧集，图片档位用于角色造型、分镜首帧和图片素材。导演文字模型由系统自动选择。": {
     en: "New episodes use the default video model. The image tier covers character artwork, first frames, and image assets. The director model is selected automatically.",
@@ -5440,6 +5450,23 @@ export const messages: Record<string, { en: string; id: string }> = {
   },
   "创建新剧": {"en": "Create drama", "id": "Buat drama"},
   "编辑分集": {"en": "Edit episode", "id": "Edit episode"},
+  "更换视频模型": { en: "Change video model", id: "Ganti model video" },
+  "更换视频模型 · {0}": { en: "Change video model · {0}", id: "Ganti model video · {0}" },
+  "更换本集视频模型": { en: "Change this episode’s video model", id: "Ganti model video episode ini" },
+  "更换默认视频模型": { en: "Change default video model", id: "Ganti model video bawaan" },
+  "更换默认视频模型 · {0}": { en: "Change default video model · {0}", id: "Ganti model video bawaan · {0}" },
+  "更换视频模型后，画面风格可能不连贯。": {
+    en: "Changing the video model may make the visual style inconsistent across shots.",
+    id: "Mengganti model video dapat membuat gaya visual antarpengambilan gambar kurang konsisten.",
+  },
+  "默认视频模型用于新建分集。已创建的分集可在本集单独更换模型。": {
+    en: "The default video model applies to new episodes. You can change the model for an existing episode in its workspace.",
+    id: "Model video bawaan berlaku untuk episode baru. Ubah model episode yang sudah dibuat di ruang kerja episode tersebut.",
+  },
+  "当前账号没有其他可用的视频模型。": {
+    en: "No other video models are available to this account.",
+    id: "Tidak ada model video lain yang tersedia untuk akun ini.",
+  },
   "创建第 {0} 集": {"en": "Create Episode {0}", "id": "Buat Episode {0}"},
   "分集名称": {"en": "Episode title", "id": "Judul episode"},
   "例如：第 {0} 集：雨夜风铃": {"en": "e.g. Ep. {0}: Wind Chime in the Rain", "id": "mis. Ep. {0}: Lonceng Angin di Hujan"},

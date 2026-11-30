@@ -28,7 +28,7 @@ export type SeriesModelAdaptOptions = { apply: boolean; clampDuration: boolean }
 
 export type EpisodeDialogPayload = ComicDramaSeriesInput & Pick<ComicDramaEpisodeCreateInput, "initialScript">;
 
-export function SeriesDialog({ series, clips, cast, presetDrama, models, close, save, error }: {
+export function SeriesDialog({ series, clips, cast, presetDrama, models, close, save, error, focusVideoModel = false }: {
   series?: ComicDramaSeries;
   clips?: readonly ComicDramaClip[];
   cast?: readonly ComicSeriesCast[];
@@ -37,6 +37,7 @@ export function SeriesDialog({ series, clips, cast, presetDrama, models, close, 
   close: () => void;
   save: (fields: EpisodeDialogPayload, modelAdapt?: SeriesModelAdaptOptions) => Promise<boolean>;
   error: string | null;
+  focusVideoModel?: boolean;
 }) {
   const { t, locale } = useI18n();
   const styles = useComicChoices("style");
@@ -72,6 +73,7 @@ export function SeriesDialog({ series, clips, cast, presetDrama, models, close, 
   const [preferredVideo, setPreferredVideo] = useState<string | null>(null);
   const videoTouched = useRef(false);
   const available = comicVideoOptions(models, videoModel);
+  const modelChanged = !!series && (videoModel || null) !== series.videoModel;
   const switchReport = useMemo(
     () => (series && clips?.length && videoModel ? analyzeComicModelSwitch(clips, videoModel, { clampDuration, cast }) : null),
     [series, clips, videoModel, clampDuration, cast],
@@ -99,7 +101,11 @@ export function SeriesDialog({ series, clips, cast, presetDrama, models, close, 
     }
   };
 
-  useEffect(() => { dialog.current?.showModal(); }, []);
+  useEffect(() => {
+    const element = dialog.current;
+    if (!element?.open) element?.showModal();
+    if (focusVideoModel) element?.querySelector<HTMLSelectElement>('select[name="videoModel"]')?.focus();
+  }, [focusVideoModel]);
   useEffect(() => {
     const controller = new AbortController();
     void comicDramaApi.listDramas(new URLSearchParams({ archived: "false" }), controller.signal).then(data => {
@@ -195,7 +201,7 @@ export function SeriesDialog({ series, clips, cast, presetDrama, models, close, 
       onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
       <form onSubmit={submit}>
         <h2 id="comic-dialog-title">
-          {series ? t("编辑分集") : t("创建第 {0} 集", [parsedEpNo])}
+          {series ? t(focusVideoModel ? "更换本集视频模型" : "编辑分集") : t("创建第 {0} 集", [parsedEpNo])}
         </h2>
         <fieldset disabled={busy}>
           {!series && resolvedDramaTitle && (
@@ -226,7 +232,7 @@ export function SeriesDialog({ series, clips, cast, presetDrama, models, close, 
             <label>{t("分集名称")}
               <input name="title" required maxLength={120} value={title}
                 onChange={event => { titleTouched.current = true; setTitle(event.target.value); }}
-                placeholder={t("例如：第 {0} 集：雨夜风铃", [parsedEpNo])} autoFocus />
+                placeholder={t("例如：第 {0} 集：雨夜风铃", [parsedEpNo])} autoFocus={!focusVideoModel} />
             </label>
           </div>
           <label>{t("本集梗概（可选）")}
@@ -346,6 +352,10 @@ export function SeriesDialog({ series, clips, cast, presetDrama, models, close, 
                   {available.map(model => <option key={model.id} value={model.id}>{t(model.label)}</option>)}
                 </select>
               </label>
+              {(focusVideoModel || modelChanged) && <p className="comic-compat-box" role="status">{t("更换视频模型后，画面风格可能不连贯。")}</p>}
+              {focusVideoModel && !available.some(model => model.id !== series.videoModel) && (
+                <p className="comic-safe-hint">{t("当前账号没有其他可用的视频模型。")}</p>
+              )}
             </>
           )}
           {switchReport && switchReport.affectedClips.length > 0 && (
@@ -383,7 +393,7 @@ export function SeriesDialog({ series, clips, cast, presetDrama, models, close, 
           {error && <p className="comic-error" role="alert">{error}</p>}
           <div className="comic-actions">
             <button type="button" onClick={close}>{t("取消")}</button>
-            <button className="primary" type="submit">{t(series ? "保存" : "创建并进入本集")}</button>
+            <button className="primary" type="submit" disabled={focusVideoModel && !modelChanged}>{t(series ? "保存" : "创建并进入本集")}</button>
           </div>
         </fieldset>
       </form>

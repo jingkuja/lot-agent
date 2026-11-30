@@ -20,7 +20,7 @@ import { ComicEditConflict, type PgComicEdits } from "./edit-repository.js";
 import { ComicLibraryError, libraryMissing, libraryTransaction } from "./library-db.js";
 import { insertComicMedia } from "./library-repository.js";
 import type { ComicMediaLibrary } from "./media-library.js";
-import { stitchComicPreTtsWav } from "./pre-tts-audio.js";
+import { assertPreTtsAudioTools, stitchComicPreTtsWav } from "./pre-tts-audio.js";
 import { DEFAULT_TTS_MODEL } from "../models/media-defaults.js";
 import type { ComicVoices } from "./voices.js";
 
@@ -54,6 +54,12 @@ const digest = (input: unknown) => createHash("sha256").update(JSON.stringify(in
 const unavailable = () => new ComicLibraryError("EDIT_VOICE_UNAVAILABLE", 404);
 const suggestedSpeedFor = (speed: number, audioMs: number, remainingMs: number) =>
   Math.min(2, Math.max(0.5, Number(((speed * audioMs) / Math.max(1, remainingMs)).toFixed(2))));
+
+export class ComicSpeechUnknown extends ComicLibraryError {
+  constructor(readonly attemptId: string | null, readonly lineId?: string) {
+    super("EDIT_SPEECH_UNKNOWN", 409);
+  }
+}
 
 export class ComicEditSpeech {
   constructor(private readonly pool: Pool, private readonly edits: PgComicEdits, private readonly media: ComicMediaLibrary,
@@ -177,7 +183,7 @@ export class ComicEditSpeech {
       return { mediaId: row.mediaId, durationMs: row.durationMs, cached: true };
     }
     if (row?.status === "submitting") throw new ComicLibraryError("EDIT_SPEECH_RUNNING", 409);
-    if (row?.status === "unknown") throw new ComicLibraryError("EDIT_SPEECH_UNKNOWN", 409);
+    if (row?.status === "unknown") throw new ComicSpeechUnknown(row.activeAttemptId);
     return null;
   }
 
@@ -220,14 +226,15 @@ export class ComicEditSpeech {
     return { resolved, input, fingerprint };
   }
 
-  private async releaseByFingerprint(owner: string, fingerprint: string) {
+  private async releaseByFingerprint(owner: string, fingerprint: string, expectedAttemptId?: string | null) {
     await libraryTransaction(this.pool, async db => {
       const { rows: [row] } = await db.query<{ status: string; activeAttemptId: string | null }>(
         `SELECT status, active_attempt_id AS "activeAttemptId" FROM ${cd}.cd_speech_cache
          WHERE owner_id=$1 AND fingerprint=$2
+           AND ($3::boolean OR active_attempt_id IS NOT DISTINCT FROM $4::uuid)
            AND (status IN ('unknown','released') OR (status='submitting' AND updated_at<now()-interval '5 minutes'))
          FOR UPDATE`,
-        [owner, fingerprint],
+        [owner, fingerprint, expectedAttemptId === undefined, expectedAttemptId ?? null],
       );
       if (!row) throw new ComicLibraryError("EDIT_SPEECH_NOT_RELEASABLE", 409);
       if (row.activeAttemptId) {
@@ -327,7 +334,7 @@ export class ComicEditSpeech {
           [owner, fingerprint, nextStatus, errTrace, attemptId],
         );
       });
-      throw rejected ? new ComicLibraryError("EDIT_SPEECH_UNAVAILABLE", 503) : new ComicLibraryError("EDIT_SPEECH_UNKNOWN", 409);
+      throw rejected ? new ComicLibraryError("EDIT_SPEECH_UNAVAILABLE", 503) : new ComicSpeechUnknown(attemptId);
     }
 
     let superseded = false;
@@ -376,9 +383,10 @@ export class ComicEditSpeech {
           `UPDATE ${cd}.cd_speech_attempts
            SET status=CASE WHEN status='submitting' THEN $5 ELSE status END,
                gateway_request_id=coalesce(gateway_request_id,$3),
+               gateway_http_status=coalesce(gateway_http_status,200),
                error=coalesce(error,$4), updated_at=now()
            WHERE id=$1 AND owner_id=$2`,
-          [attemptId, owner, errTrace, error instanceof Error ? error.message.slice(0, 120) : "STORE_FAILED", nextStatus],
+          [attemptId, owner, errTrace, error instanceof ComicLibraryError ? error.code : "STORE_FAILED", nextStatus],
         );
         await db.query(
           `UPDATE ${cd}.cd_speech_cache SET status=$5, gateway_request_id=$3, updated_at=now()
@@ -386,7 +394,7 @@ export class ComicEditSpeech {
           [owner, fingerprint, errTrace, attemptId, nextStatus],
         );
       });
-      throw new ComicLibraryError("EDIT_SPEECH_UNKNOWN", 409);
+      throw new ComicSpeechUnknown(attemptId);
     }
   }
 
@@ -797,9 +805,9 @@ export class ComicEditSpeech {
     signal: AbortSignal,
     accepting?: () => void,
     options?: {
-      overrideLineId?: string;
+      releaseLineId: string;
       overrideVoice?: ComicSpeechVoiceChoice;
-      releaseBeforeSynthesize?: boolean;
+      expectedAttemptId?: string | null;
     },
   ): Promise<ComicClipPreTtsResult> {
     const context = await this.loadSeriesClipSpeechContext(owner, seriesId, clipId);
@@ -808,7 +816,9 @@ export class ComicEditSpeech {
     }
     const spokenLines = context.draft.lines.filter(entry => entry.text.trim().length > 0);
     if (!spokenLines.length) throw new ComicLibraryError("PRE_TTS_NO_LINES", 400);
+    if (options && !spokenLines.some(line => line.id === options.releaseLineId)) libraryMissing();
     assertComicDramaCompliance(spokenLines.map(entry => ({ field: "dialogue", text: entry.text })));
+    await assertPreTtsAudioTools(signal);
 
     const emotions = spokenLines.some(entry => entry.emotionKey)
       ? await readComicDictionary(this.pool, owner, "emotion")
@@ -834,10 +844,9 @@ export class ComicEditSpeech {
       signal.throwIfAborted();
       const entry = spokenLines[index];
       const text = entry.text.trim();
-      const useOverride = options?.overrideLineId === entry.id && options.overrideVoice;
-      const scope = useOverride
-        ? options.overrideVoice!
-        : this.resolveLineVoiceScope(entry.speaker, clipLinesStub, fallbackPreset) ?? fields.fallbackVoice ?? null;
+      const release = options?.releaseLineId === entry.id ? options : undefined;
+      const scope = release?.overrideVoice
+        ?? this.resolveLineVoiceScope(entry.speaker, clipLinesStub, fallbackPreset) ?? fields.fallbackVoice ?? null;
       if (!scope) throw new ComicLibraryError("EDIT_VOICE_UNAVAILABLE", 404);
       const { voice, version, clone } = await this.resolve(owner, scope);
       const instructions = entry.emotionKey
@@ -845,8 +854,10 @@ export class ComicEditSpeech {
         : undefined;
       const synthInput = { text, instructions, speed: entry.speed };
       const fingerprint = digest([1, scope, version, voice, synthInput, "wav"]);
-      if (useOverride && options?.releaseBeforeSynthesize) {
-        await this.releaseByFingerprint(owner, fingerprint);
+      if (release) {
+        accepting?.();
+        signal.throwIfAborted();
+        await this.releaseByFingerprint(owner, fingerprint, release.expectedAttemptId);
       }
       const take = await this.synthesizeCached(
         owner,
@@ -857,7 +868,10 @@ export class ComicEditSpeech {
         signal,
         accepting,
         { kind: "dialogue", lineId: entry.id },
-      );
+      ).catch(error => {
+        if (error instanceof ComicSpeechUnknown) throw new ComicSpeechUnknown(error.attemptId, entry.id);
+        throw error;
+      });
       if (take.cached) cachedCount += 1;
       else synthesizedCount += 1;
 
@@ -870,7 +884,7 @@ export class ComicEditSpeech {
         mediaId: take.mediaId,
         durationMs: take.durationMs,
         startMs,
-        ...(useOverride && options?.releaseBeforeSynthesize ? { released: true } : {}),
+        ...(release ? { released: true } : {}),
       });
       segments.push({ path: sourceFile.path, startMs, durationMs: take.durationMs });
       cursorMs = startMs + take.durationMs + (index < spokenLines.length - 1 ? gapMs : 0);
@@ -986,9 +1000,9 @@ export class ComicEditSpeech {
     accepting?: () => void,
   ): Promise<ComicClipPreTtsResult> {
     return this.synthesizeClipPreTts(owner, seriesId, clipId, fields, signal, accepting, {
-      overrideLineId: lineId,
+      releaseLineId: lineId,
       overrideVoice: fields.voice,
-      releaseBeforeSynthesize: true,
+      expectedAttemptId: fields.expectedAttemptId,
     });
   }
 

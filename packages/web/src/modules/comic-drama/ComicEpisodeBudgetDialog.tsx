@@ -1,4 +1,5 @@
 import { useContext, useEffect, useId, useRef, useState } from "react";
+import { resolveComicClipAudioMode } from "@lot-agent/core/comic-drama";
 import type { ComicDramaDetail, ComicEpisodeBudget, ComicEpisodeBudgetInput, ComicEpisodeBudgetLine } from "@lot-agent/core/comic-drama";
 import { useI18n } from "../../i18n/index.js";
 import { ComicUsdRateContext, comicCurrencyPoints, formatComicPoints } from "./cost-points.js";
@@ -19,6 +20,8 @@ export function ComicEpisodeBudgetDialog({ detail, close }: { detail: ComicDrama
   const dialog = useRef<HTMLDialogElement>(null);
   const title = useId();
   const { id, revision } = detail.series;
+  const defaultVideoMode = detail.clips.some(clip => resolveComicClipAudioMode(clip.draft.videoInputs) === "audio_driven")
+    ? "references" : "from_keyframe";
   const [plan, setPlan] = useState<ComicEpisodeBudgetInput>({ expectedRevision: revision });
   const [requested, setRequested] = useState<ComicEpisodeBudgetInput>({ expectedRevision: revision });
   const [result, setResult] = useState<ComicEpisodeBudget | null>(null);
@@ -33,12 +36,12 @@ export function ComicEpisodeBudgetDialog({ detail, close }: { detail: ComicDrama
     setBusy(true);
     setError("");
     setResult(null);
-    void comicGenerationApi.episodeBudget(id, { ...requested, expectedRevision: revision }, controller.signal)
+    void comicGenerationApi.episodeBudget(id, { videoMode: defaultVideoMode, ...requested, expectedRevision: revision }, controller.signal)
       .then(data => { if (!controller.signal.aborted) setResult(data); })
       .catch(reason => { if (!controller.signal.aborted) setError(comicGenerationError(reason)); })
       .finally(() => { if (!controller.signal.aborted) setBusy(false); });
     return () => controller.abort();
-  }, [id, requested, revision]);
+  }, [defaultVideoMode, id, requested, revision]);
 
   const costLabel = (line: ComicEpisodeBudgetLine) => line.kind === "text"
     ? t("输入 {0} / 输出 {1} Token", [line.inputTokens ?? 0, line.outputTokens ?? 0])
@@ -53,7 +56,7 @@ export function ComicEpisodeBudgetDialog({ detail, close }: { detail: ComicDrama
     <h2 id={title}>{t("整集费用预估")}</h2>
     <form onSubmit={event => { event.preventDefault(); setRequested({ ...plan }); }}>
       <label>{t("视频生成方式")}
-        <select value={plan.videoMode ?? "from_keyframe"} onChange={e => setPlan({ ...plan, videoMode: e.target.value as typeof plan.videoMode })}>
+        <select value={plan.videoMode ?? defaultVideoMode} onChange={e => setPlan({ ...plan, videoMode: e.target.value as typeof plan.videoMode })}>
           <option value="from_keyframe">{t("用已确认首帧")}</option><option value="references">{t("直接参考生成")}</option>
           <option value="edit">{t("编辑源视频")}</option><option value="extend">{t("延长源视频")}</option>
         </select>

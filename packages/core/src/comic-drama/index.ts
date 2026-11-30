@@ -3,6 +3,7 @@ import {
   comicClipPreTtsSchema, comicVideoAudioModes, comicVideoResolutions,
 } from "./models.js";
 import { comicClipCastingSchema, type ComicCastChange, type ComicSeriesCast } from "./cast.js";
+import { comicStyleKeySchema } from "./library.js";
 
 export const COMIC_DRAMA_ROOT = "/comic-drama";
 export const COMIC_DRAMA_API_ROOT = "/api/comic-drama";
@@ -22,7 +23,7 @@ export const comicDramaCapabilitiesSchema = z.object({
 export const comicDramaFieldsSchema = z.object({
   title,
   synopsis: z.string().trim().max(2000),
-  styleKey: dictionaryKey,
+  styleKey: comicStyleKeySchema,
   aspectRatio,
   videoModel: z.string().trim().min(1).max(128).nullable(),
 }).strict();
@@ -84,7 +85,7 @@ export const comicDramaSeriesFieldsSchema = z.object({
   logline: z.string().trim().max(2000),
   seriesGroup: title.nullable(),
   episodeNo: z.number().int().min(1).max(2_147_483_647).nullable(),
-  styleKey: dictionaryKey,
+  styleKey: comicStyleKeySchema,
   aspectRatio,
   // The API must verify the model against the deployment's eligible user catalog.
   videoModel: z.string().trim().min(1).max(128).nullable(),
@@ -504,6 +505,7 @@ export interface ComicDramaRepository {
 }
 
 export * from "./library.js";
+export * from "./styles.js";
 export * from "./cast.js";
 export * from "./generation.js";
 export * from "./models.js";
