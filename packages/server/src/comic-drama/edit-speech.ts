@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { ProviderError, type SpeechProvider, type SpeechRequest, type SpeechResult } from "@lot-agent/core";
 import {
-  COMIC_SPEECH_ESTIMATE_POINTS, COMIC_SPEECH_PRESET_CATALOG, comicDramaClipDraftSchema, comicSpeechPresets, comicVoiceBindSchema,
+  COMIC_SPEECH_PRESET_CATALOG, comicDramaClipDraftSchema, comicSpeechPresets, comicVoiceBindSchema,
   estimateComicDialogueMs, matchComicCharacters,
   type ComicAutoDialogueItemOutcome, type ComicAutoDialogueNativeClip, type ComicAutoDialoguePlan, type ComicAutoDialoguePlanLine,
   type ComicAutoDialogueResult, type ComicEditAutoDialogue, type ComicEditAutoDialogueOverride, type ComicEditAutoDialoguePreview,
@@ -17,7 +17,6 @@ import { ComicLibraryError, libraryMissing, libraryTransaction } from "./library
 import { insertComicMedia } from "./library-repository.js";
 import type { ComicMediaLibrary } from "./media-library.js";
 import { DEFAULT_TTS_MODEL } from "../models/media-defaults.js";
-import { COMIC_LOCAL_SPEECH_MODEL } from "./local-speech.js";
 import type { ComicVoices } from "./voices.js";
 
 // Keep the stored preset IDs valid across the switch to Qwen system voices.
@@ -30,19 +29,10 @@ const qwenPresets: readonly ComicSpeechPresetMeta[] = [
     labels: { zh: "龙安鲁风 · 明亮男声", en: "Lufeng · Bright Male Voice", id: "Lufeng · Suara Pria Cerah" },
     summary: { zh: "明亮开朗，支持普通话与英语", en: "Bright and upbeat, supports Mandarin and English", id: "Cerah dan ceria, mendukung Mandarin dan Inggris" } },
 ];
-const localPresets: readonly ComicSpeechPresetMeta[] = [
-  { id: "nova", gender: "female", age: "adult", tone: "balanced",
-    labels: { zh: "macOS 系统女声", en: "macOS System Female Voice", id: "Suara Wanita Sistem macOS" },
-    summary: { zh: "本机合成，支持普通话和英语", en: "Synthesized locally in Mandarin or English", id: "Disintesis secara lokal dalam Mandarin atau Inggris" } },
-  { id: "onyx", gender: "male", age: "adult", tone: "balanced",
-    labels: { zh: "macOS 系统男声", en: "macOS System Male Voice", id: "Suara Pria Sistem macOS" },
-    summary: { zh: "本机合成，支持普通话和英语", en: "Synthesized locally in Mandarin or English", id: "Disintesis secara lokal dalam Mandarin atau Inggris" } },
-];
 
 type CloneVoice = { targetModel: string; voiceId: string };
 export type ComicSpeechDeps = {
   presetModel?: string;
-  localSpeech?: SpeechProvider;
   ownerSpeech(owner: string): Promise<SpeechProvider | null>;
   libraryVoices?: Pick<ComicVoices, "ready" | "choices">;
   clones?: {
@@ -65,14 +55,9 @@ export class ComicEditSpeech {
     private readonly deps: ComicSpeechDeps) {}
 
   private presets() {
-    const model = this.presetModel();
-    const presetCatalog = model === COMIC_LOCAL_SPEECH_MODEL ? localPresets
-      : model === DEFAULT_TTS_MODEL ? qwenPresets : model ? COMIC_SPEECH_PRESET_CATALOG : [];
+    const model = this.deps.presetModel;
+    const presetCatalog = model === DEFAULT_TTS_MODEL ? qwenPresets : model ? COMIC_SPEECH_PRESET_CATALOG : [];
     return { presetCatalog, presets: presetCatalog.map(preset => preset.id) };
-  }
-
-  private presetModel() {
-    return this.deps.localSpeech ? COMIC_LOCAL_SPEECH_MODEL : this.deps.presetModel;
   }
 
   private async binding(owner: string, id: string) {
@@ -102,7 +87,7 @@ export class ComicEditSpeech {
   async bind(owner: string, id: string, binding: ComicVoiceBind) {
     const exists = await this.pool.query(`SELECT 1 FROM ${cd}.cd_characters WHERE owner_id=$1 AND id=$2 AND archived_at IS NULL`, [owner, id]);
     if (!exists.rowCount) libraryMissing();
-    if (binding.kind === "preset" && !this.presetModel()) throw unavailable();
+    if (binding.kind === "preset" && !this.deps.presetModel) throw unavailable();
     if (binding.kind === "library") {
       const current = (await this.binding(owner, id))?.binding;
       await this.readyLibraryVoice(owner, binding.voiceId, current?.kind === "library" && current.voiceId === binding.voiceId);
@@ -126,7 +111,7 @@ export class ComicEditSpeech {
           AND (($3::boolean AND v.binding->>'kind'='preset') OR ($4::boolean AND v.binding->>'kind'='clone')
             OR ($5::boolean AND v.binding->>'kind'='library'))),'[]'::jsonb) AS characters
       FROM ${cd}.cd_clips c JOIN ${cd}.cd_series s ON s.id=c.series_id WHERE c.id=$1 AND s.owner_id=$2 AND s.deleted_at IS NULL`,
-      [clipId, owner, !!this.presetModel(), !!this.deps.clones, !!this.deps.libraryVoices]);
+      [clipId, owner, !!this.deps.presetModel, !!this.deps.clones, !!this.deps.libraryVoices]);
     return { clipRevision: source?.revision ?? null, presets, presetCatalog, characters: source?.characters ?? [],
       lines: source ? comicDramaClipDraftSchema.parse(source.draft).lines.filter(line => line.text) : [] };
   }
@@ -156,7 +141,7 @@ export class ComicEditSpeech {
       const voice = await this.readyLibraryVoice(owner, selected.voiceId, true);
       return { voice, version: binding.version, clone: false };
     }
-    const targetModel = this.presetModel();
+    const targetModel = this.deps.presetModel;
     if (selected?.kind === "preset" && targetModel) {
       const voiceId = targetModel === DEFAULT_TTS_MODEL ? qwenVoiceIds[selected.preset] : selected.preset;
       return { voice: { targetModel, voiceId }, version: binding?.version ?? null, clone: false };
@@ -280,8 +265,7 @@ export class ComicEditSpeech {
     if (existing) return existing;
     accepting?.();
     this.media.assertAvailable();
-    const local = !clone && voice.targetModel === COMIC_LOCAL_SPEECH_MODEL ? this.deps.localSpeech : undefined;
-    const provider = local ?? await this.deps.ownerSpeech(owner);
+    const provider = await this.deps.ownerSpeech(owner);
     if (!provider) throw new ComicLibraryError("EDIT_SPEECH_UNAVAILABLE", 503);
     signal.throwIfAborted();
     const attemptId = randomUUID();
@@ -316,8 +300,8 @@ export class ComicEditSpeech {
       trace = output.gatewayRequestId;
     } catch (error) {
       const httpStatus = error instanceof ProviderError ? error.httpStatus : undefined;
-      const rejected = local || (error instanceof ProviderError && error.code === "HTTP_ERROR" && httpStatus
-        && httpStatus >= 400 && httpStatus < 500 && ![408, 409, 425].includes(httpStatus));
+      const rejected = error instanceof ProviderError && error.code === "HTTP_ERROR" && httpStatus
+        && httpStatus >= 400 && httpStatus < 500 && ![408, 409, 425].includes(httpStatus);
       const nextStatus = rejected ? "failed" : "unknown";
       const errCode = error instanceof ProviderError ? error.code : error instanceof Error ? error.name : "SPEECH_FAILED";
       const errTrace = safeTrace(error instanceof ProviderError ? error.gatewayRequestId : trace);
@@ -338,7 +322,6 @@ export class ComicEditSpeech {
           [owner, fingerprint, nextStatus, errTrace, attemptId],
         );
       });
-      if (local) throw new ComicLibraryError("EDIT_LOCAL_SPEECH_FAILED", 503);
       throw rejected ? new ComicLibraryError("EDIT_SPEECH_UNAVAILABLE", 503) : new ComicLibraryError("EDIT_SPEECH_UNKNOWN", 409);
     }
 
@@ -362,7 +345,7 @@ export class ComicEditSpeech {
              SET status='ready', media_id=$3, gateway_request_id=coalesce(gateway_request_id,$4),
                  gateway_http_status=coalesce(gateway_http_status,$5), updated_at=now()
              WHERE id=$1 AND owner_id=$2`,
-            [attemptId, owner, file.id, safeId, local ? null : 200],
+            [attemptId, owner, file.id, safeId, 200],
           );
           return { mediaId: file.id, durationMs: file.durationMs, cached: false, attemptId };
         }
@@ -372,7 +355,7 @@ export class ComicEditSpeech {
                gateway_http_status=coalesce(gateway_http_status,$5),
                error=coalesce(error,'LATE_RESULT_IGNORED'), updated_at=now()
            WHERE id=$1 AND owner_id=$2`,
-          [attemptId, owner, file.id, safeId, local ? null : 200],
+          [attemptId, owner, file.id, safeId, 200],
         );
         superseded = true;
         return null;
@@ -382,7 +365,7 @@ export class ComicEditSpeech {
     } catch (error) {
       if (error instanceof ComicLibraryError && error.code === "EDIT_SPEECH_SUPERSEDED") throw error;
       const errTrace = safeTrace(trace);
-      const nextStatus = local ? "failed" : "unknown";
+      const nextStatus = "unknown";
       await libraryTransaction(this.pool, async db => {
         await db.query(
           `UPDATE ${cd}.cd_speech_attempts
@@ -390,7 +373,7 @@ export class ComicEditSpeech {
                gateway_request_id=coalesce(gateway_request_id,$3),
                error=coalesce(error,$4), updated_at=now()
            WHERE id=$1 AND owner_id=$2`,
-          [attemptId, owner, errTrace, local ? "LOCAL_STORE_FAILED" : error instanceof Error ? error.message.slice(0, 120) : "STORE_FAILED", nextStatus],
+          [attemptId, owner, errTrace, error instanceof Error ? error.message.slice(0, 120) : "STORE_FAILED", nextStatus],
         );
         await db.query(
           `UPDATE ${cd}.cd_speech_cache SET status=$5, gateway_request_id=$3, updated_at=now()
@@ -398,7 +381,7 @@ export class ComicEditSpeech {
           [owner, fingerprint, errTrace, attemptId, nextStatus],
         );
       });
-      throw local ? new ComicLibraryError("EDIT_LOCAL_SPEECH_FAILED", 503) : new ComicLibraryError("EDIT_SPEECH_UNKNOWN", 409);
+      throw new ComicLibraryError("EDIT_SPEECH_UNKNOWN", 409);
     }
   }
 
@@ -432,7 +415,6 @@ export class ComicEditSpeech {
     const replaceNativeSet = new Set(fields.replaceNativeAudioVideoItemIds ?? []);
     const lines: ComicAutoDialoguePlanLine[] = [];
     const nativeAudioClips: ComicAutoDialogueNativeClip[] = [];
-    const newSyntheses = new Set<string>();
     let alreadyPlacedCount = 0;
     let cachedCount = 0;
     let toSynthesizeCount = 0;
@@ -542,7 +524,6 @@ export class ComicEditSpeech {
           });
         } else {
           toSynthesizeCount += 1;
-          if (resolved.voice.targetModel !== COMIC_LOCAL_SPEECH_MODEL || resolved.clone) newSyntheses.add(fingerprint);
           const est = Math.max(800, estimateComicDialogueMs([{ ...line, text, speed }]));
           lines.push({ ...base, status: "to_synthesize" });
           cursorMs = Math.max(cursorMs, startOffset + Math.min(remainingMs, est));
@@ -560,8 +541,8 @@ export class ComicEditSpeech {
       overflowCount,
       nativeAudioSkippedCount,
       nativeAudioClips,
-      feeStatus: newSyntheses.size > 0 ? "fixed_points" : "free_cached",
-      estimatedPoints: newSyntheses.size * COMIC_SPEECH_ESTIMATE_POINTS,
+      feeStatus: toSynthesizeCount ? "gateway" : "free_cached",
+      estimatedPoints: toSynthesizeCount ? null : 0,
       lines,
     };
   }

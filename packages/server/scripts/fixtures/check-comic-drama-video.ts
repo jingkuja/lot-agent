@@ -339,8 +339,9 @@ export async function verifyComicVideo(app: FixtureApp, pool: Pool, fixture: Fix
   assert.ok(noNewSpeech.estimatedMonetaryTotals?.length);
   const withSpeech = await budgetEstimate(budgetEpisode.detail.series.revision, 3);
   assert.deepEqual(withSpeech.items.map(item => item.kind), ["video", "video", "material", "speech"]);
-  assert.equal(withSpeech.knownPoints, 720);
-  assert.equal(withSpeech.unverifiedCount, 0);
+  assert.equal(withSpeech.items.find(item => item.kind === "speech")?.estimatedPoints, null);
+  assert.equal(withSpeech.knownPoints, 420);
+  assert.equal(withSpeech.unverifiedCount, 1);
   const changedDuration = await json<{ seriesRevision: number }>(budgetEpisode.path + "/clips/" + secondBudgetClip.id, "PATCH", {
     expectedRevision: secondBudgetClip.revision, draft: { ...secondBudgetClip.draft, durationMs: 10000 },
   });
@@ -348,8 +349,8 @@ export async function verifyComicVideo(app: FixtureApp, pool: Pool, fixture: Fix
   assert.deepEqual(changedBudget.items.filter(item => item.clipId).map(item => [item.clipId, item.kind, item.quantity, item.estimatedPoints]), [
     [secondBudgetClip.id, "keyframe", 1, 20], [firstBudgetClip.id, "video", 8, 200], [secondBudgetClip.id, "video", 10, 250],
   ]);
-  assert.equal(changedBudget.knownPoints, 790);
-  console.log("PASS episode budget: reusable and stale first frames, per-clip video duration, shared asset, and controlled speech credits");
+  assert.equal(changedBudget.knownPoints, 490);
+  console.log("PASS episode budget: reusable and stale first frames, per-clip video duration, shared asset, and unpriced gateway speech");
 
   const scenes = ["Credits covered", "Credits low", "Credits check unavailable", "Credits need topup"];
   const creditEp = await makeEpisode("Credit validation", w6Seedance20, scenes);

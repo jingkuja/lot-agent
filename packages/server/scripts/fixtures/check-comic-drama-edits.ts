@@ -13,7 +13,6 @@ import { PgComicEdits } from "../../src/comic-drama/edit-repository.js";
 import { ComicEditSpeech } from "../../src/comic-drama/edit-speech.js";
 import { insertComicMedia } from "../../src/comic-drama/library-repository.js";
 import { libraryTransaction } from "../../src/comic-drama/library-db.js";
-import { COMIC_LOCAL_SPEECH_MODEL, createComicLocalSpeech } from "../../src/comic-drama/local-speech.js";
 import type { ComicMediaLibrary } from "../../src/comic-drama/media-library.js";
 import type { PgComicDramaRepository } from "../../src/comic-drama/repository.js";
 import { composeComicRender } from "../../src/comic-drama/render-media.js";
@@ -109,27 +108,33 @@ export async function verifyComicEdits(app: App, pool: Pool, seriesRepo: PgComic
   }
   const a1 = await done(owner, a, 1, six), b1 = await done(owner, b, 1, eight), b2 = await done(owner, b, 2, five);
   const otherTake = await done(other, foreign, 1, six);
-  const localSpeech = createComicLocalSpeech();
-  if (localSpeech) {
+  {
+    const waveform = new Uint8Array(await readFile(join(root, "w8.wav")));
     const edits = new PgComicEdits(pool);
     const speech = new ComicEditSpeech(pool, edits, media, {
-      localSpeech,
-      ownerSpeech: async () => { throw new Error("Local speech must not request gateway credentials"); },
+      presetModel: "fixture-render-tts",
+      ownerSpeech: async caller => {
+        assert.equal(caller, owner);
+        return { synthesize: async () => ({ audio: waveform, mime: "audio/wav", gatewayRequestId: "fixture-render-speech" }) };
+      },
     });
     await seriesRepo.saveClip(owner, b.series.id, b.clip.id, { expectedRevision: b.clip.revision, draft: { ...b.clip.draft, lines: [lines[1]] } });
-    const edit = await edits.create(owner, { title: "W8 本机配音", takeId: b2.takeId });
+    const edit = await edits.create(owner, { title: "W8 网关配音", takeId: b2.takeId });
     const fields = { expectedRevision: edit.revision, includeVoice: true, includeSubtitles: true };
     const plan = await speech.previewAutoDialogue(owner, edit.id, fields);
     assert.equal(plan.toSynthesizeCount, 1);
-    assert.equal(plan.estimatedPoints, 0);
+    assert.equal(plan.feeStatus, "gateway");
+    assert.equal(plan.estimatedPoints, null);
     const signal = AbortSignal.timeout(90_000);
     const result = await speech.autoDialogue(owner, edit.id, { ...fields, overflowMode: "ask" }, signal);
     assert.equal(result.voicedCount, 1, JSON.stringify(result.items));
     assert.equal(result.subtitledCount, 1);
     const audioId = result.edit.timeline.voice[0].mediaId;
-    const { rows: [attempt] } = await pool.query(`SELECT model_id, gateway_http_status, status
+    const { rows: [attempt] } = await pool.query(`SELECT model_id, gateway_request_id, gateway_http_status, status
       FROM lot_comic_drama.cd_speech_attempts WHERE edit_id=$1`, [edit.id]);
-    assert.deepEqual(attempt, { model_id: COMIC_LOCAL_SPEECH_MODEL, gateway_http_status: null, status: "ready" });
+    assert.deepEqual(attempt, {
+      model_id: "fixture-render-tts", gateway_request_id: "fixture-render-speech", gateway_http_status: 200, status: "ready",
+    });
     const video = await media.renderSource(owner, b2.mediaId, "video");
     const audio = await media.renderSource(owner, audioId, "audio");
     const mixed = await composeComicRender(result.edit.timeline, {
@@ -144,7 +149,7 @@ export async function verifyComicEdits(app: App, pool: Pool, seriesRepo: PgComic
       await mixed.dispose();
     }
     await edits.remove(owner, edit.id, result.edit.revision);
-    console.log("PASS macOS speech: no gateway, WAV stored on dialogue track, subtitles and MP4 audio encoded");
+    console.log("PASS gateway speech fixture: request recorded, WAV stored on dialogue track, subtitles and MP4 audio encoded");
   }
   const adopt = (ep: typeof a, take: { takeId: string }) => pool.query("UPDATE lot_comic_drama.cd_clips SET adopted_video_take_id=$2 WHERE id=$1",
     [ep.clip.id, take.takeId]);

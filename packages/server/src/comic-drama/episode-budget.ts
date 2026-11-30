@@ -1,5 +1,5 @@
 import {
-  COMIC_IMAGE_SIZES, COMIC_SPEECH_ESTIMATE_POINTS,
+  COMIC_IMAGE_SIZES,
   type ComicDramaDetail, type ComicEpisodeBudget, type ComicEpisodeBudgetInput, type ComicEpisodeBudgetLine,
   type ComicGenerationMode, type ComicGenerationPreviewRequest, type ComicTakeInput,
 } from "@lot-agent/core/comic-drama";
@@ -12,7 +12,7 @@ export type EpisodeBudgetPricing = {
   predictionScope?: string;
   predict: (usage: ModelEstimateRequest, signal: AbortSignal) => Promise<{ estimatedPoints: number; pricingScheme: string }>;
 };
-type Plan = Omit<ComicEpisodeBudgetLine, "estimatedPoints"> & { usage?: ModelEstimateRequest; calls?: number; fixedPoints?: number };
+type Plan = Omit<ComicEpisodeBudgetLine, "estimatedPoints"> & { usage?: ModelEstimateRequest; calls?: number };
 type ResolveInputs = (body: ComicGenerationPreviewRequest, model: string, forecastFirstFrame: boolean) => Promise<{ inputs: ComicTakeInput[] }>;
 const committed = new Set(["pending", "running", "recoverable", "unknown"]);
 
@@ -88,8 +88,7 @@ export async function estimateComicEpisode(
     plans.push({ kind: "text", modelId: textModel, quantity: 1, inputTokens, outputTokens,
       usage: textModel ? { model: textModel, input_tokens: inputTokens, output_tokens: outputTokens } : undefined });
   }
-  if (budget.speechLines) plans.push({ kind: "speech", modelId: speechModel, quantity: budget.speechLines,
-    fixedPoints: budget.speechLines * COMIC_SPEECH_ESTIMATE_POINTS });
+  if (budget.speechLines) plans.push({ kind: "speech", modelId: speechModel, quantity: budget.speechLines });
 
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
   const work = new Map<string, ModelEstimateRequest>();
@@ -104,11 +103,11 @@ export async function estimateComicEpisode(
     }
   }));
   signal.throwIfAborted();
-  const items = plans.map(({ usage, calls = 1, fixedPoints, ...line }): ComicEpisodeBudgetLine => {
+  const items = plans.map(({ usage, calls = 1, ...line }): ComicEpisodeBudgetLine => {
     const quote = usage ? results.get(JSON.stringify(usage)) : undefined;
     const points = quote?.estimatedPoints;
     const verified = points != null && Number.isFinite(points) && points >= 0;
-    return { ...line, estimatedPoints: fixedPoints ?? (verified ? points * calls : null),
+    return { ...line, estimatedPoints: verified ? points * calls : null,
       ...(verified && quote?.pricingScheme === "video_token" ? { videoTokenEstimate: true } : {}) };
   });
   const { knownPoints, unverifiedCount } = items.reduce((total, item) => ({

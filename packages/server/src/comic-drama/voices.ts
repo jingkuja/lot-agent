@@ -13,7 +13,6 @@ import { inspectMedia } from "../marketing-video/media.js";
 import { designComicCharacterVoice } from "./character-voice-design.js";
 import { comicVoiceCredentialScope } from "./character-voice-store.js";
 import { assertComicDramaCompliance } from "./compliance.js";
-import type { ComicDirectorLlm } from "./director-model.js";
 import { ComicLibraryError, libraryMissing, libraryTransaction } from "./library-db.js";
 import { insertComicMedia } from "./library-repository.js";
 import type { ComicMediaLibrary } from "./media-library.js";
@@ -107,7 +106,7 @@ export class ComicVoices {
 
   async designCharacter(
     owner: string, input: ComicCharacterVoiceDesignInput, signal: AbortSignal,
-    accepting: () => void, resolveModel: (owner: string) => Promise<ComicDirectorLlm>,
+    accepting: () => void,
   ) {
     const prior = await this.find(owner, input.id);
     if (prior) {
@@ -117,7 +116,8 @@ export class ComicVoices {
     accepting();
     if (!enabled(loadTwinVoiceConfig())) throw new ComicLibraryError("COMIC_VOICE_UNCONFIGURED", 503);
     this.media.assertAvailable();
-    const design = await designComicCharacterVoice(owner, input, resolveModel, signal);
+    signal.throwIfAborted();
+    const design = designComicCharacterVoice(input);
     const row = await this.createVoice(owner, design, undefined, signal, accepting);
     if (row.kind !== "design") throw unavailable();
     return characterDesignView(row);

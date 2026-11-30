@@ -1,8 +1,7 @@
-import { useEffect, useId, useRef, useState } from "react";
-import {
-  COMIC_SPEECH_ESTIMATE_POINTS, type ComicDramaDetail, type ComicEpisodeBudget, type ComicEpisodeBudgetInput, type ComicEpisodeBudgetLine,
-} from "@lot-agent/core/comic-drama";
+import { useContext, useEffect, useId, useRef, useState } from "react";
+import type { ComicDramaDetail, ComicEpisodeBudget, ComicEpisodeBudgetInput, ComicEpisodeBudgetLine } from "@lot-agent/core/comic-drama";
 import { useI18n } from "../../i18n/index.js";
+import { ComicUsdRateContext, comicCurrencyPoints, formatComicPoints } from "./cost-points.js";
 import { comicGenerationApi } from "./generation-api.js";
 import { comicGenerationError } from "./GenerationQuoteDialog.js";
 
@@ -16,6 +15,7 @@ const extraFields = [
 
 export function ComicEpisodeBudgetDialog({ detail, close }: { detail: ComicDramaDetail; close: () => void }) {
   const { t, locale } = useI18n();
+  const usdToCnyRate = useContext(ComicUsdRateContext);
   const dialog = useRef<HTMLDialogElement>(null);
   const title = useId();
   const { id, revision } = detail.series;
@@ -25,7 +25,7 @@ export function ComicEpisodeBudgetDialog({ detail, close }: { detail: ComicDrama
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(true);
   const ordinals = new Map(detail.clips.map(clip => [clip.id, clip.ordinal]));
-  const points = new Intl.NumberFormat(locale, { maximumFractionDigits: 4 });
+  const formatPoints = (points: number) => formatComicPoints(points, locale);
 
   useEffect(() => { dialog.current?.showModal(); }, []);
   useEffect(() => {
@@ -43,8 +43,10 @@ export function ComicEpisodeBudgetDialog({ detail, close }: { detail: ComicDrama
   const costLabel = (line: ComicEpisodeBudgetLine) => line.kind === "text"
     ? t("输入 {0} / 输出 {1} Token", [line.inputTokens ?? 0, line.outputTokens ?? 0])
     : t(line.kind === "video" ? "{0} 秒视频" : line.kind === "speech" ? "{0} 句配音" : "{0} 张图片", [line.quantity]);
-  const monetary = (items: NonNullable<ComicEpisodeBudget["costs"]>["settled"]) => items.map(({ currency, amountMicros }) =>
-    new Intl.NumberFormat(locale, { style: "currency", currency, maximumFractionDigits: 6 }).format(amountMicros / 1_000_000)).join(" / ");
+  const formatCost = (items: NonNullable<ComicEpisodeBudget["costs"]>["settled"]) => {
+    const points = comicCurrencyPoints(items, usdToCnyRate);
+    return points === null ? t("费用待核实") : t("{0} 积分", [formatPoints(points)]);
+  };
 
   return <dialog ref={dialog} className="comic-dialog comic-quote comic-budget" aria-labelledby={title}
     onCancel={event => { event.preventDefault(); close(); }}>
@@ -68,7 +70,6 @@ export function ComicEpisodeBudgetDialog({ detail, close }: { detail: ComicDrama
             }} />
         </label>)}</div>
         <p className="comic-generation-note">{t("补充计划只填尚未制作的用量；共用素材只计一次，已缓存配音不计费。")}</p>
-        <p className="comic-generation-note">{t("新合成约 {0} 积分/次，命中缓存为 0 积分。", [COMIC_SPEECH_ESTIMATE_POINTS])}</p>
         {detail.clips.filter(clip => clip.progress?.videoState === "ready").map(clip => <label key={clip.id} className="comic-budget-redo">
           <input type="checkbox" checked={plan.redoVideos?.includes(clip.id) ?? false} onChange={event => {
             const ids = plan.redoVideos ?? [];
@@ -87,26 +88,26 @@ export function ComicEpisodeBudgetDialog({ detail, close }: { detail: ComicDrama
             <small>{line.modelId ?? "—"} · {costLabel(line)}</small>
           </div>
           <div className="comic-quote-amount">
-            <strong>{line.estimatedPoints == null ? t("待报价") : t("约 {0} 积分", [points.format(line.estimatedPoints)])}</strong>
-            {line.estimatedPoints !== null && line.kind !== "text" && <small>
-              {t(line.kind === "video" ? "{0} 积分/秒" : line.kind === "speech" ? "{0} 积分/句" : "{0} 积分/张",
-                [points.format(line.estimatedPoints / line.quantity)])}
+            <strong>{line.kind === "speech" ? t("按网关账单计费")
+              : line.estimatedPoints == null ? t("待报价") : t("约 {0} 积分", [formatPoints(line.estimatedPoints)])}</strong>
+            {line.estimatedPoints !== null && line.kind !== "text" && line.kind !== "speech" && <small>
+              {t(line.kind === "video" ? "{0} 积分/秒" : "{0} 积分/张", [formatPoints(line.estimatedPoints / line.quantity)])}
             </small>}
           </div>
         </li>)}
       </ul>
       <div className="comic-quote-total"><strong>{t("可估积分小计")}</strong><strong>
-        {result.items.length > 0 && result.unverifiedCount === result.items.length ? "—" : t("约 {0} 积分", [points.format(result.knownPoints)])}
+        {result.items.length > 0 && result.unverifiedCount === result.items.length ? "—" : t("约 {0} 积分", [formatPoints(result.knownPoints)])}
       </strong></div>
       {result.unverifiedCount > 0 && <small>{t("{0} 项待报价，未计入小计", [result.unverifiedCount])}</small>}
-      {!!result.costs?.settled.length && <p>{t("已花费 {0}", [monetary(result.costs.settled)])}</p>}
-      {!!result.costs?.quotedUnbilled.length && <p>{t("未出账估算 {0}", [monetary(result.costs.quotedUnbilled)])}</p>}
-      {!!result.estimatedMonetaryTotals?.length && <p>{t("预计金额小计 {0}", [monetary(result.estimatedMonetaryTotals)])}</p>}
+      {!!result.costs?.settled.length && <p>{t("已花费 {0}", [formatCost(result.costs.settled)])}</p>}
+      {!!result.costs?.quotedUnbilled.length && <p>{t("未出账估算 {0}", [formatCost(result.costs.quotedUnbilled)])}</p>}
+      {!!result.estimatedMonetaryTotals?.length && <p>{t("已花费与未出账小计 {0}", [formatCost(result.estimatedMonetaryTotals)])}</p>}
       {!!result.costs?.pendingReconcileCount && <p>{t("待核对 {0} 笔", [result.costs.pendingReconcileCount])}</p>}
       {result.items.some(line => line.videoTokenEstimate) && <p className="comic-generation-note">
         {t("视频 Token 预估会受实际时长、画幅和通道计量规则影响。")}
       </p>}
-      <p className="comic-generation-note">{t("积分预估与货币金额分开显示。实际费用以模型网关账单为准。")}</p>
+      <p className="comic-generation-note">{t("实际费用以模型网关账单为准。")}</p>
     </>}
     <div className="comic-actions comic-dialog-actions"><button type="button" onClick={close}>{t("关闭")}</button></div>
   </dialog>;

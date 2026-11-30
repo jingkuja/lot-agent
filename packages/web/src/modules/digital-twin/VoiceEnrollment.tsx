@@ -33,6 +33,7 @@ export function VoiceEnrollment({ itemId, revisionId, initialError, onReady }: {
   const status = !voice ? "尚未复刻声音" : voice.status === "OK" ? "千问音色已就绪" : voice.status === "DEPLOYING" ? "千问音色处理中" : voice.status === "UNDEPLOYED" ? "千问音色未通过审核" : "复刻结果待核实，请刷新音色状态";
   return <div className="twin-voice-enrollment">
     <p role="status">{t(status)}</p>
+    {!voice && !busy && !loadFailed && <small>{t("语音复刻免费。")}</small>}
     {voice?.status === "unknown" && <small>{t("若千问未生成音色，约 2 分钟后刷新即可重新复刻")}</small>}
     {voice?.voiceId && <><small>{t("音色 ID")}: {voice.voiceId}</small><small>{t("语音模型")}: {modelName(voice.targetModel)}</small></>}
     <div className="twin-actions">
@@ -67,6 +68,7 @@ function SpeechPreview({ itemId }: { itemId: string }) {
     } finally { if (!controller.signal.aborted) setBusy(false); }
   }
   return <div className="twin-speech">
+    <small>{t("合成试听由模型网关计费。")}</small>
     <label>{t("配音文案")}<textarea value={text} maxLength={500} rows={3} placeholder={t("输入要用此音色朗读的文案，最多 500 字")} onChange={e => setText(e.target.value)} /></label>
     <label>{t("语气要求（可选）")}<input value={instructions} maxLength={200} placeholder={t("例如：语气热情，语速稍快")} onChange={e => setInstructions(e.target.value)} /></label>
     <div className="twin-actions"><button type="button" disabled={busy || !text.trim()} onClick={() => void speak()}>{t(busy ? "正在合成配音…" : "合成试听")}</button></div>

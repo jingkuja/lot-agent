@@ -153,6 +153,7 @@ export function CreateVoiceDialog({ close, created, designOnly = false }: {
     });
     if (!signal.aborted) created(voice);
   }}>
+    <small>{t(kind === "design" ? "音色设计免费。" : "语音复刻免费。")}</small>
     {!designOnly && <label className="comic-video-replace">
       <input type="checkbox" name="useOwnVoice" checked={kind === "clone"}
         onChange={event => setKind(event.target.checked ? "clone" : "design")} />

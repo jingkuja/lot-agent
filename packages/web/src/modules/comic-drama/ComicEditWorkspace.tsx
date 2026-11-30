@@ -930,7 +930,7 @@ function BatchDialogueDialog({
         <p className="comic-generation-note">
           {plan.feeStatus === "free_cached"
             ? t("本次无需新增合成费用。")
-            : t("新合成预计 {0} 积分。", [plan.estimatedPoints])}
+            : t("新配音由模型网关计费，复用已生成的配音免费。")}
         </p>
         <ul className="comic-dialogue-batch-list">
           {plan.lines.map(line => (

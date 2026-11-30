@@ -40,6 +40,8 @@ import { ComicRenderPanel } from "./ComicRenderPanel.js";
 import { ComicStudioLanding } from "./ComicStudioLanding.js";
 import { ComicEpisodeBudgetDialog } from "./ComicEpisodeBudgetDialog.js";
 import { ComicVideoCreditPauses } from "./ComicVideoCreditPauses.js";
+import { ComicUsdRateContext, comicCurrencyPoints, formatComicPoints } from "./cost-points.js";
+import { comicGenerationApi } from "./generation-api.js";
 import { useGenerationHistory } from "./GenerationHistory.js";
 import {
   CharactersIcon, ClapperboardIcon, EpisodesIcon, ExportBoxIcon, MaterialsIcon, NewEpisodeIcon,
@@ -90,16 +92,6 @@ const editorDramasPrefix = editorPath + "/dramas/";
 const dramaEditorPath = (id: string) => editorDramasPrefix + id;
 const dramaEditorEpisodePath = (id: string, epId: string) => `${dramaEditorPath(id)}/episodes/${epId}`;
 
-function formatMicros(micros: number, currency: "CNY" | "USD") {
-  const symbol = currency === "USD" ? "$" : "¥";
-  const amount = micros / 1_000_000;
-  return `${symbol}${amount === 0 ? "0" : amount.toFixed(amount < 0.01 ? 4 : 2)}`;
-}
-
-function formatCurrencyList(entries: readonly ComicCurrencyAmount[]): string {
-  return entries.map(entry => formatMicros(entry.amountMicros, entry.currency)).join(" + ");
-}
-
 function hasActiveGeneration(detail: ComicDramaDetail) {
   const isActive = (state: string | undefined) => state === "pending" || state === "running";
   return (detail.summary?.generatingCount ?? 0) > 0 || detail.clips.some(({ progress }) =>
@@ -111,6 +103,21 @@ export function ComicDramaWorkspace({
   models, imageModels = [],
 }: Props) {
   const { t, locale } = useI18n();
+  const [usdToCnyRate, setUsdToCnyRate] = useState<number | null>(null);
+  useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    const load = () => void comicGenerationApi.costRate(controller.signal).then(({ usdToCnyRate: rate }) => {
+      if (!controller.signal.aborted && Number.isFinite(rate) && rate > 0) setUsdToCnyRate(rate);
+    }).catch(() => {});
+    load();
+    const timer = window.setInterval(load, 60_000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [active]);
+  const formatCost = (entries: readonly ComicCurrencyAmount[]) => {
+    const points = comicCurrencyPoints(entries, usdToCnyRate);
+    return points === null ? t("费用待核实") : t("{0} 积分", [formatComicPoints(points, locale)]);
+  };
   const styles = useComicChoices("style");
   const { editor, load, refreshDetail, flush, editClip, editScript, reapply, dirty, getDetail } = useComicDramaDraft();
   const detail = editor.detail;
@@ -737,7 +744,7 @@ export function ComicDramaWorkspace({
     });
   };
 
-  return <div className="comic-workspace">
+  return <ComicUsdRateContext value={usdToCnyRate}><div className="comic-workspace">
     <aside className="comic-sidebar">
       <BrandHeader user={user} onLogout={() => void leave(onLogout)} onOpenAssistant={() => void leave(onOpenAssistant)}
         onOpenDigitalEmployee={() => void leave(onOpenDigitalEmployee)} onOpenComicDrama={() => void leave(() => navigate(COMIC_DRAMA_ROOT))}
@@ -1068,11 +1075,11 @@ export function ComicDramaWorkspace({
                   <span>{t("总时长 {0} 秒", [+(episodeSummary.totalDurationMs / 1000).toFixed(1)])}</span>
                   <span>
                     {costs.settled.length > 0
-                      ? t("已花费 {0}", [formatCurrencyList(costs.settled)])
+                      ? t("已花费 {0}", [formatCost(costs.settled)])
                       : t("已花费 暂无实扣")}
                   </span>
                   {costs.quotedUnbilled.length > 0 && (
-                    <span>{t("未出账估算 {0}", [formatCurrencyList(costs.quotedUnbilled)])}</span>
+                    <span>{t("未出账估算 {0}", [formatCost(costs.quotedUnbilled)])}</span>
                   )}
                   {(costs.pendingReconcileCount > 0 || (costs.unbilledReadyCount > 0 && costs.quotedUnbilled.length === 0)) && (
                     <span>{t("待核对 {0} 笔", [costs.pendingReconcileCount])}</span>
@@ -1394,7 +1401,7 @@ export function ComicDramaWorkspace({
       close={() => setDramaDialog(null)}
       save={saveDramaDialog}
     />}
-  </div>;
+  </div></ComicUsdRateContext>;
 }
 
 function ScriptVersionViewer({ seriesId, currentVersion }: { seriesId: string; currentVersion: number }) {

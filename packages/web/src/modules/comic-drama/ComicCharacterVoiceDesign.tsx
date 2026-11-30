@@ -80,7 +80,7 @@ export function ComicCharacterVoiceDesign({ character, existing, candidate, sele
   const voice = candidate ?? existing;
   return <section className="comic-subcard comic-character-voice-design" aria-label={t("AI 配音")}>
     <strong>{t("AI 配音")}</strong>
-    <small>{t("根据已保存的角色资料生成音色。音色就绪后，点击保存即可绑定。")}</small>
+    <small>{t("根据已保存的角色资料免费设计音色。音色就绪后，点击保存即可绑定。")}</small>
     <div className="comic-actions">
       <button type="button" disabled={generating || !!pendingId} onClick={() => void generate()}>
         {t(generating ? "生成中…" : voice ? "重新生成音色" : "AI 生成配音音色")}

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  COMIC_SPEECH_ESTIMATE_POINTS, type ComicLibraryVoice, type ComicLibraryVoiceChoices,
+  type ComicLibraryVoice, type ComicLibraryVoiceChoices,
   type ComicSpeechLines, type ComicSpeechRequest, type ComicSpeechTake, type ComicTimeline, type ComicVideoAudioMode,
 } from "@lot-agent/core/comic-drama";
 import { ApiClientError } from "../../api/client.js";
@@ -194,7 +194,7 @@ export function ComicDialogueAudio({
       {data === "error" ? <p role="alert">{t("操作失败，请重试")}</p> : data === null ? <p role="status">{t("加载中…")}</p> :
         !data.lines.length ? <p className="comic-dialogue-empty">{t("源分镜暂无台词")}</p> : <>
           {voices.length > 0 && <p className="comic-generation-note">
-            {t("新合成约 {0} 积分/次，命中缓存为 0 积分。", [COMIC_SPEECH_ESTIMATE_POINTS])}
+            {t("新配音由模型网关计费，复用已生成的配音免费。")}
           </p>}
           {choices === "error" ? <div className="comic-actions">
             <small role="alert">{t("音色列表读取失败")}</small>

@@ -40,20 +40,20 @@ export const messages: Record<string, { en: string; id: string }> = {
   "正在估算费用…": { en: "Estimating costs…", id: "Memperkirakan biaya…" },
   "待报价": { en: "Estimate unavailable", id: "Estimasi belum tersedia" },
   "待核实": { en: "Pending verification", id: "Menunggu verifikasi" },
+  "{0} 积分": { en: "{0} credits", id: "{0} kredit" },
   "{0} 积分/秒": { en: "{0} credits/sec", id: "{0} kredit/detik" },
-  "{0} 积分/句": { en: "{0} credits/line", id: "{0} kredit/baris" },
   "{0} 积分/张": { en: "{0} credits/image", id: "{0} kredit/gambar" },
   "可估积分小计": { en: "Known credit subtotal", id: "Subtotal kredit yang dapat diperkirakan" },
-  "预计金额小计 {0}": { en: "Estimated monetary subtotal {0}", id: "Perkiraan subtotal uang {0}" },
-  "新合成约 {0} 积分/次，命中缓存为 0 积分。": {
-    en: "New synthesis is estimated at {0} credits per request. Cached audio costs 0 credits.",
-    id: "Sintesis baru diperkirakan {0} kredit per permintaan. Audio cache dikenai 0 kredit.",
+  "已花费与未出账小计 {0}": { en: "Spent and unbilled subtotal {0}", id: "Subtotal biaya terbayar dan belum ditagih {0}" },
+  "新配音由模型网关计费，复用已生成的配音免费。": {
+    en: "The model gateway bills new voice-overs. Reusing generated audio is free.",
+    id: "Gateway model menagih sulih suara baru. Pemakaian ulang audio yang sudah dibuat gratis.",
   },
+  "按网关账单计费": { en: "Billed by the model gateway", id: "Ditagih oleh gateway model" },
+  "音色设计免费。": { en: "Voice design is free.", id: "Desain suara gratis." },
+  "语音复刻免费。": { en: "Voice cloning is free.", id: "Kloning suara gratis." },
+  "合成试听由模型网关计费。": { en: "The model gateway bills synthesized previews.", id: "Gateway model menagih pratinjau yang disintesis." },
   "{0} 项待报价，未计入小计": { en: "{0} unpriced items excluded from the subtotal", id: "{0} item tanpa harga tidak masuk subtotal" },
-  "积分预估与货币金额分开显示。实际费用以模型网关账单为准。": {
-    en: "Credit estimates are shown separately from monetary amounts. Final charges are set by the model gateway.",
-    id: "Estimasi kredit ditampilkan terpisah dari nominal uang. Biaya akhir ditentukan oleh gateway model.",
-  },
   "其他窗口已保存工程，本地修改仍在本页": { en: "Another window saved this project. Your changes remain here.", id: "Jendela lain menyimpan proyek ini. Perubahan Anda tetap di sini." },
   "请检查时间线中的裁切和素材": { en: "Check the trims and media on the timeline.", id: "Periksa potongan dan media pada linimasa." },
   "采用版本已更换，请重新读取工程": { en: "The adopted version changed. Reload the project.", id: "Versi yang dipakai berubah. Muat ulang proyek." },
@@ -65,9 +65,6 @@ export const messages: Record<string, { en: string; id: string }> = {
   "分镜台词已变化，请重新读取": { en: "The clip dialogue changed. Reload it.", id: "Dialog klip berubah. Muat ulang." },
   "这句配音正在合成": { en: "This line is being synthesized.", id: "Baris ini sedang disintesis." },
   "语音服务暂不可用，请检查模型账号": { en: "Speech is unavailable. Check your model account.", id: "Layanan suara tidak tersedia. Periksa akun model Anda." },
-  "本机配音失败，请检查 macOS 系统语音和 FFmpeg": {
-    en: "Local dubbing failed. Check macOS system voices and FFmpeg.", id: "Sulih suara lokal gagal. Periksa suara sistem macOS dan FFmpeg.",
-  },
   "配音结果待核实，原请求可能已计费": { en: "Speech result is unverified. The gateway may have charged the request.", id: "Hasil suara belum terverifikasi. Gateway mungkin sudah menagih permintaan." },
   "此句配音暂不可释放，请重新读取台词": { en: "This line cannot be released right now. Reload the dialogue.", id: "Baris ini belum dapat dilepas sekarang. Muat ulang dialog." },
   "原配音请求可能已扣费。释放后可重新合成，新请求可能再次扣费。确认释放？": {
@@ -156,11 +153,10 @@ export const messages: Record<string, { en: string; id: string }> = {
   "AI 生成配音音色": { en: "Generate AI voice", id: "Buat suara AI" },
   "重新生成音色": { en: "Generate another voice", id: "Buat suara lain" },
   "暂不绑定此音色": { en: "Leave this voice unassigned", id: "Jangan tautkan suara ini dulu" },
-  "根据已保存的角色资料生成音色。音色就绪后，点击保存即可绑定。": {
-    en: "Generate a voice from the saved character profile. Once ready, click Save to assign it.",
-    id: "Buat suara dari profil karakter yang tersimpan. Setelah siap, klik Simpan untuk menautkannya.",
+  "根据已保存的角色资料免费设计音色。音色就绪后，点击保存即可绑定。": {
+    en: "Design a voice for free from the saved character profile. Once ready, click Save to assign it.",
+    id: "Rancang suara secara gratis dari profil karakter yang tersimpan. Setelah siap, klik Simpan untuk menautkannya.",
   },
-  "AI 音色设计失败，请重试": { en: "AI voice design failed. Please try again.", id: "Desain suara AI gagal. Coba lagi." },
   "漫剧 AI 模型暂不可用": { en: "The Comic Studio AI model is unavailable.", id: "Model AI Studio Komik sedang tidak tersedia." },
   "音色特征": { en: "Voice traits", id: "Karakteristik suara" },
   "声音性别": { en: "Voice gender", id: "Gender suara" },
@@ -5154,10 +5150,6 @@ export const messages: Record<string, { en: string; id: string }> = {
   "本次无需新增合成费用。": {
     "en": "No new synthesis cost for this batch.",
     "id": "Tidak ada biaya sintesis baru untuk kelompok ini.",
-  },
-  "新合成预计 {0} 积分。": {
-    "en": "New synthesis is estimated at {0} credits.",
-    "id": "Sintesis baru diperkirakan {0} kredit.",
   },
   "剩余 {0} 秒": {"en": "{0}s remaining", "id": "sisa {0} dtk"},
   "超出 {0} 秒": {"en": "overflow by {0}s", "id": "melebihi {0} dtk"},

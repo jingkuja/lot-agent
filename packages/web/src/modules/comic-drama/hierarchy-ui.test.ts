@@ -14,7 +14,9 @@ import { ComicClipOriginBadge, ComicWorkspaceHierarchyBar } from "./ComicHierarc
 import { CastPanel } from "./CastPanel.js";
 import { CharacterLibrary } from "./CharacterLibrary.js";
 import { ComicDramaWorkspace } from "./ComicDramaWorkspace.js";
+import { ComicEpisodeBudgetDialog } from "./ComicEpisodeBudgetDialog.js";
 import { ComicImageGeneration } from "./ComicImageGeneration.js";
+import { GenerationQuoteDialog } from "./GenerationQuoteDialog.js";
 import { DramaDialog } from "./DramaDialog.js";
 import { DramaHub } from "./DramaHub.js";
 import { MaterialLibrary } from "./MaterialLibrary.js";
@@ -23,6 +25,7 @@ import { SeriesDialog } from "./SeriesDialog.js";
 import { SeriesHistory } from "./SeriesHistory.js";
 import { Storyboard } from "./Storyboard.js";
 import { comicDramaApi } from "./api.js";
+import { ComicUsdRateContext } from "./cost-points.js";
 import { comicDirectorApi } from "./director-api.js";
 import { comicEditApi } from "./edit-api.js";
 import { comicGenerationApi } from "./generation-api.js";
@@ -225,6 +228,7 @@ it.each([
   await act(async () => { button(tab).click(); });
   await act(async () => { button(action).click(); });
   const dialog = host.querySelector("dialog")!;
+  expect(dialog.textContent).toContain(locale === "zh" ? "音色设计免费。" : "Voice design is free.");
   dialog.querySelector<HTMLInputElement>('input[name="name"]')!.value = "Detective";
   for (const [key, value] of Object.entries({
     gender: "女声", age: "青年感", pitch: "偏低音区", pace: "语速偏慢", sampleRate: "48000", previewFormat: "mp3",
@@ -1196,11 +1200,11 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
         confirmationId: uuid(799),
         expiresAt: new Date(Date.now() + 60_000).toISOString(),
         items: [{
-          clipId: uuid(701), modelId: "doubao-seedance-2-5", unit: "second", quantity: 5, amountMicros: 500_000,
+          clipId: uuid(701), modelId: "doubao-seedance-2-5", unit: "second", quantity: 5, amountMicros: 500_001,
           referenceVersions: [{ mediaId: uuid(704), kind: "appearance", characterName: "丽丽", version: 2 }],
         }],
         skipped: [],
-        totalMicros: 500_000,
+        totalMicros: 500_001,
         currency: "CNY",
       });
 
@@ -1283,9 +1287,51 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
     expect(previewSpy.mock.calls[1]?.[1]).toMatchObject({ mode: "references" });
     expect(host.querySelector("dialog")?.textContent).toContain("doubao-seedance-2-5");
     expect(host.querySelector("dialog")?.textContent).toContain("丽丽 角色定妆照 V2");
+    expect(host.querySelector(".comic-quote-amount")?.textContent).toBe("50.01 积分");
+    expect(host.querySelector(".comic-quote-total")?.lastElementChild?.textContent).toBe("50.01 积分");
+  });
+
+  it("renders dollar-based generation quotes as credits in English", async () => {
+    vi.spyOn(HTMLDialogElement.prototype, "showModal").mockImplementation(() => {});
+    const host = await mount(createElement(ComicUsdRateContext, { value: 7 }, createElement(GenerationQuoteDialog, {
+      quote: {
+        confirmationId: uuid(799), expiresAt: null, skipped: [], currency: "USD", totalMicros: 4_501,
+        items: [{ clipId: uuid(701), modelId: "fixture-image", unit: "image", quantity: 1, amountMicros: 4_501 }],
+      },
+      label: () => "Clip 1", close: vi.fn(), confirm: vi.fn(), submitted: vi.fn(),
+    })), "en");
+
+    expect(host.querySelector(".comic-quote-amount")?.textContent).toBe("3.16 credits");
+    expect(host.querySelector(".comic-quote-total")?.lastElementChild?.textContent).toBe("3.16 credits");
+  });
+
+  it("renders budget unit prices and mixed-currency charges in credits", async () => {
+    vi.spyOn(HTMLDialogElement.prototype, "showModal").mockImplementation(() => {});
+    const settled = [{ currency: "CNY", amountMicros: 5_004 }, { currency: "USD", amountMicros: 8_000 }] as const;
+    const quoted = { currency: "CNY", amountMicros: 5_801 } as const;
+    vi.spyOn(comicGenerationApi, "episodeBudget").mockResolvedValue({
+      revision: 1, knownPoints: 2.0001, unverifiedCount: 1,
+      items: [
+        { kind: "video", modelId: "fixture-video", quantity: 2, estimatedPoints: 2.0001 },
+        { kind: "speech", modelId: "fixture-tts", quantity: 3, estimatedPoints: null },
+      ],
+      costs: { settled: [...settled], settledTakeCount: 2, quotedUnbilled: [quoted], unbilledReadyCount: 1, pendingReconcileCount: 0 },
+      estimatedMonetaryTotals: [...settled, quoted],
+    });
+    const detail = { series: { id: uuid(106), revision: 1 }, clips: [] } as unknown as ComicDramaDetail;
+    const host = await mount(createElement(ComicUsdRateContext, { value: 7.1 },
+      createElement(ComicEpisodeBudgetDialog, { detail, close: vi.fn() })), "zh");
+
+    expect(host.textContent).toContain("1.01 积分/秒");
+    expect(host.textContent).toContain("按网关账单计费");
+    expect(host.querySelector(".comic-quote-total")?.lastElementChild?.textContent).toBe("约 2.01 积分");
+    expect(host.textContent).toContain("已花费 6.19 积分");
+    expect(host.textContent).toContain("未出账估算 0.59 积分");
+    expect(host.textContent).toContain("已花费与未出账小计 6.77 积分");
   });
 
   it("refreshes non-selected video badges and episode counts as each video finishes", async () => {
+    vi.spyOn(comicGenerationApi, "costRate").mockResolvedValue({ usdToCnyRate: 7 });
     vi.useFakeTimers();
     try {
       const seriesId = uuid(11);

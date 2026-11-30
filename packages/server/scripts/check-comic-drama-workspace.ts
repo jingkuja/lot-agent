@@ -57,6 +57,7 @@ app.use(`${COMIC_DRAMA_API_ROOT}/*`, async (c, next) => {
   await next();
 });
 const seriesRepo = new PgComicDramaRepository(pool);
+app.get(`${COMIC_DRAMA_API_ROOT}/cost-rate`, c => c.json({ usdToCnyRate: 7 }));
 app.route(COMIC_DRAMA_API_ROOT, createComicDramaRoutes(seriesRepo, async (user, id) => user === owner && [model, w6Seedance25].includes(id)));
 const fixtureMediaDir = await mkdtemp(join(tmpdir(), "lot-comic-library-"));
 const library = new PgComicLibrary(pool);
@@ -394,6 +395,7 @@ try {
           await fee.getByText(/参考图版本 · V1/).waitFor();
           await page.setViewportSize({ width: 390, height: 844 });
           await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+          await fee.locator(".comic-quote-total").getByText("4.00 积分", { exact: true }).waitFor();
           assert.ok(await fee.evaluate((element: HTMLElement) => element.getBoundingClientRect().width < innerWidth));
           if (process.env.COMIC_GENERATION_SCREENSHOT) await page.screenshot({ path: process.env.COMIC_GENERATION_SCREENSHOT });
           await fee.getByRole("button", { name: "取消", exact: true }).click();
@@ -489,8 +491,7 @@ try {
           await budget.getByLabel("未命中缓存的配音（句）", { exact: true }).fill("3");
           await budget.getByRole("button", { name: "重新估算", exact: true }).click();
           const speechBudget = budget.getByRole("listitem").filter({ hasText: "新配音" });
-          await speechBudget.getByText("100 积分/句", { exact: true }).waitFor();
-          await speechBudget.getByText("约 300 积分", { exact: true }).waitFor();
+          await speechBudget.getByText("按网关账单计费", { exact: true }).waitFor();
           assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
           await budget.getByRole("button", { name: "关闭", exact: true }).click();
           await page.setViewportSize({ width: 1440, height: 900 });
@@ -506,7 +507,7 @@ try {
           generation.video.creditBalances.set("W6 ready", 80);
           await fee.getByRole("button", { name: "确认费用并生成", exact: true }).click();
           const creditWarning = page.getByRole("region", { name: "视频积分检查" });
-          await creditWarning.getByText("当前可用 80 积分，预计需要 100 积分").waitFor();
+          await creditWarning.getByText("当前可用 560.00 积分，预计需要 700.00 积分").waitFor();
           assert.equal(generation.video.submitted.length, beforeVideo);
           await creditWarning.getByRole("button", { name: "去充值", exact: true }).click();
           const topup = page.getByRole("dialog", { name: "积分充值" });

@@ -85,7 +85,6 @@ import { createComicGenerationRoutes, createComicSeriesPreviewer } from "./comic
 import { PgComicGeneration } from "./comic-drama/generation-repository.js";
 import { PgComicEdits } from "./comic-drama/edit-repository.js";
 import { ComicEditSpeech } from "./comic-drama/edit-speech.js";
-import { createComicLocalSpeech } from "./comic-drama/local-speech.js";
 import { PgComicRenders } from "./comic-drama/render-repository.js";
 import { createComicRenderRoutes } from "./comic-drama/render-routes.js";
 import { startComicTempCleanup } from "./comic-drama/temp-cleanup.js";
@@ -527,6 +526,11 @@ async function main() {
       return catalog?.video.some(item => item.id === model) === true;
     };
     const billing = new TokenhubBillingLogs(process.env.OPENAI_BASE_URL || "https://tokenhub.todoucloud.com/v1");
+    app.get(`${COMIC_DRAMA_API_ROOT}/cost-rate`, async c => {
+      const usdToCnyRate = await billing.usdToCnyRate(c.req.raw.signal).catch(() => null);
+      c.header("Cache-Control", usdToCnyRate === null ? "no-store" : "private, max-age=60");
+      return c.json({ usdToCnyRate }, usdToCnyRate === null ? 503 : 200);
+    });
     stopComicSettlementSync = startComicSettlementSync(service.db, billing, service.managedKeysEnabled);
     const quoteComicVideoPrice = async (owner: string, modelId: string, inputs: ComicFrozenGenerationInput[], signal: AbortSignal) => {
       if (!comicVideoModel(modelId)) return null;
@@ -541,7 +545,6 @@ async function main() {
     const speech = new ComicEditSpeech(service.db.pool, edits, comicMedia, {
       presetModel: speechModel,
       libraryVoices,
-      localSpeech: createComicLocalSpeech(),
       ownerSpeech: async owner => {
         const apiKey = await service.db.getUserApiKey(owner, service.managedKeysEnabled);
         return apiKey ? new OpenAISpeechProvider({ apiKey, headers: gatewayModelHeaders(),
@@ -570,7 +573,7 @@ async function main() {
       `${COMIC_DRAMA_API_ROOT}/characters/:id/voice/audition`,
     ], generationRateLimit);
     app.route(COMIC_DRAMA_API_ROOT, createComicEditRoutes(edits, speech, rollout.accepting));
-    app.route(COMIC_DRAMA_API_ROOT, createComicVoiceRoutes(libraryVoices, rollout.accepting, resolveComicDirectorLlm));
+    app.route(COMIC_DRAMA_API_ROOT, createComicVoiceRoutes(libraryVoices, rollout.accepting));
     app.on("POST", [
       `${COMIC_DRAMA_API_ROOT}/edits/:id/render`, `${COMIC_DRAMA_API_ROOT}/renders/:id/recover`,
     ], generationRateLimit);
@@ -653,16 +656,22 @@ async function main() {
           signal.throwIfAborted();
           const textModel = includeText ? comicDirectorModels(owner, catalog?.llm.map(model => model.id) ?? [])?.current() ?? null : null;
           let videoCatalog: ReturnType<typeof service.tokenhub.listModels> | undefined;
+          let yuanRate: Promise<number> | undefined;
           return {
             imageModel: selectComicImageModel(catalog?.image ?? [], prefs.defaultImageModel), textModel, speechModel,
             predictionScope: key ? createHash("sha256").update(key).digest("hex") : undefined,
             videoModels: catalog?.video.filter(model => comicVideoModel(model.id)).map(model => model.id) ?? [],
-            predict: (usage, deadline) => {
-              if (!key) return Promise.reject(new Error("MODEL_AUTH_REQUIRED"));
-              return predictModelCost({
-                listModels: () => videoCatalog ??= service.tokenhub.listModels(key, deadline),
-                estimateModelCost: service.tokenhub.estimateModelCost.bind(service.tokenhub),
-              }, key, usage, deadline);
+            predict: async (usage, deadline) => {
+              if (!key) throw new Error("MODEL_AUTH_REQUIRED");
+              const [estimate, rate] = await Promise.all([
+                predictModelCost({
+                  listModels: () => videoCatalog ??= service.tokenhub.listModels(key, deadline),
+                  estimateModelCost: service.tokenhub.estimateModelCost.bind(service.tokenhub),
+                }, key, usage, deadline),
+                yuanRate ??= billing.usdToCnyRate(deadline),
+              ]);
+              // The estimator returns base quota points. Match the yuan basis used by the comic cost display.
+              return { ...estimate, estimatedPoints: estimate.estimatedPoints * rate };
             },
           };
         },

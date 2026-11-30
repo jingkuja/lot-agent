@@ -36,8 +36,7 @@ describe("comic-drama route security checks", () => {
     const app = new Hono<{ Variables: { userId: string } }>();
     app.use("*", async (c, next) => { c.set("userId", ownerId); await next(); });
     const designCharacter = vi.fn(async () => ({ id: clipId, voiceId: null, status: "unknown" }));
-    const resolveModel = vi.fn();
-    app.route("/", createComicVoiceRoutes({ designCharacter } as unknown as ComicVoices, () => {}, resolveModel));
+    app.route("/", createComicVoiceRoutes({ designCharacter } as unknown as ComicVoices, () => {}));
     const character = { name: "Lily", gender: "female", age: "22", roleKey: "lead", tags: [], personality: "Reserved", appearance: "" };
     const payload = { id: clipId, language: "en", character };
     const submit = (body: object) => app.request("/voices/character-design", {
@@ -48,7 +47,7 @@ describe("comic-drama route security checks", () => {
     expect((await submit({ ...payload, character: { ...character, gender: "invalid" } })).status).toBe(400);
     expect(designCharacter).not.toHaveBeenCalled();
     expect((await submit(payload)).status).toBe(201);
-    expect(designCharacter).toHaveBeenCalledWith(ownerId, payload, expect.any(AbortSignal), expect.any(Function), resolveModel);
+    expect(designCharacter).toHaveBeenCalledWith(ownerId, payload, expect.any(AbortSignal), expect.any(Function));
   });
 
   it("requires own-voice confirmation and takes the voice owner from the session", async () => {

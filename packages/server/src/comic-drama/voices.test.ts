@@ -1,6 +1,5 @@
 import type { Pool } from "pg";
 import { afterEach, expect, it, vi } from "vitest";
-import type { LLMProvider } from "@lot-agent/core";
 import type { ComicCharacterVoiceDesignInput, ComicLibraryVoiceCreate } from "@lot-agent/core/comic-drama";
 import type { ComicMediaLibrary } from "./media-library.js";
 import { ComicVoices } from "./voices.js";
@@ -63,7 +62,7 @@ it("claims one remote create per owner and request, then reconciles an uncertain
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
 
-it("validates AI voice traits, enrolls a real voice once, and returns its ID to the owner", async () => {
+it("designs a character voice using only the server enrollment endpoint and returns its ID to the owner", async () => {
   const owner = "00000000-0000-4000-8000-000000000001";
   const id = "00000000-0000-4000-8000-000000000002";
   const input: ComicCharacterVoiceDesignInput = {
@@ -73,6 +72,7 @@ it("validates AI voice traits, enrolls a real voice once, and returns its ID to 
   vi.stubEnv("QWEN_VOICE_API_KEY", "test-key");
   vi.stubEnv("QWEN_VOICE_BASE_URL", "https://example.com/api/v1");
   vi.stubEnv("QWEN_VOICE_TARGET_MODEL", targetModel);
+  vi.stubEnv("OPENAI_BASE_URL", "https://gateway.example/v1");
   const row = { id, kind: "design", name: "Lily", status: "unknown", prefix: "", voiceId: null as string | null, previewMediaId: null };
   const query = vi.fn(async (sql: string, args: string[]) => {
     if (args[0] !== owner || args[1] !== id) return { rows: [] };
@@ -87,29 +87,21 @@ it("validates AI voice traits, enrolls a real voice once, and returns its ID to 
       ? { voice_id, status: "OK", target_model: targetModel } : { voice_id: `${targetModel}-vd-${prefix}-created` } });
   });
   vi.stubGlobal("fetch", fetcher);
-  let modelReply = { voiceId: "fictional-model-id" } as Record<string, string>;
-  const chat = vi.fn<LLMProvider["chat"]>(async function* () {
-    yield { type: "text", content: JSON.stringify(modelReply) };
-    yield { type: "done", finishReason: "stop" };
-  });
-  const resolveModel = vi.fn(async () => ({ llm: { chat }, modelIds: ["model"], usedModelId: "model" }));
   const signal = new AbortController().signal;
   const voices = new ComicVoices({ query } as unknown as Pool, { assertAvailable() {} } as ComicMediaLibrary);
-  const design = () => voices.designCharacter(owner, input, signal, () => {}, resolveModel);
-  await expect(design()).rejects.toMatchObject({ code: "COMIC_CHARACTER_VOICE_DESIGN_FAILED" });
-  expect(fetcher).not.toHaveBeenCalled();
-  modelReply = { pitch: "Mid-low", pace: "Unhurried", timbre: "Airy", delivery: "Quiet but clear", previewText: "Stay until the rain stops, will you?" };
+  const design = () => voices.designCharacter(owner, input, signal, () => {});
   const created = await design();
-  expect(resolveModel).toHaveBeenCalledWith(owner);
-  expect(chat.mock.calls[1][0][1].content).toContain('"gender":"female"');
-  expect(chat.mock.calls[1][2]?.params?.responseFormat).toBe("json_object");
   expect(created).toMatchObject({ id, status: "DEPLOYING", voiceId: `${targetModel}-vd-${row.prefix}-created` });
+  expect(fetcher).toHaveBeenCalledOnce();
+  expect(fetcher).toHaveBeenCalledWith("https://example.com/api/v1/services/audio/tts/customization", expect.objectContaining({
+    headers: expect.objectContaining({ Authorization: "Bearer test-key" }),
+  }));
   expect(JSON.parse(fetcher.mock.calls[0][1].body).input).toMatchObject({
-    action: "create_voice", voice_prompt: "Female voice, Mid-low, Unhurried, Airy, Quiet but clear", preview_text: modelReply.previewText,
+    action: "create_voice", voice_prompt: expect.stringContaining("Female voice, Age: 22, Personality: Reserved"),
+    preview_text: "Let's finish the rest of the story before the rain stops.",
   });
   await expect(voices.refreshCharacterDesign(id, id, signal)).rejects.toMatchObject({ code: "NOT_FOUND" });
   await expect(voices.refreshCharacterDesign(owner, id, signal)).resolves.toMatchObject({ voiceId: created.voiceId, status: "OK" });
   await expect(design()).resolves.toMatchObject({ voiceId: created.voiceId, status: "OK" });
-  expect(resolveModel).toHaveBeenCalledTimes(2);
   expect(fetcher).toHaveBeenCalledTimes(2);
 });

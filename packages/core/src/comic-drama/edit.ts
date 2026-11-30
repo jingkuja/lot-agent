@@ -276,8 +276,6 @@ export type ComicAutoDialoguePlanLine = {
   suggestedSpeed?: number;
   errorCode?: string;
 };
-export const COMIC_SPEECH_ESTIMATE_POINTS = 100;
-
 export type ComicAutoDialogueNativeClip = {
   videoItemId: string;
   scene: string;
@@ -296,8 +294,8 @@ export type ComicAutoDialoguePlan = {
   overflowCount: number;
   nativeAudioSkippedCount?: number;
   nativeAudioClips?: ComicAutoDialogueNativeClip[];
-  feeStatus: "free_cached" | "fixed_points";
-  estimatedPoints: number;
+  feeStatus: "free_cached" | "gateway";
+  estimatedPoints: 0 | null;
   lines: ComicAutoDialoguePlanLine[];
 };
 export type ComicAutoDialogueItemOutcome = {

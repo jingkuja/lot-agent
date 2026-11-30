@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ComicVideoCreditPause } from "@lot-agent/core/comic-drama";
 import { RechargeModal } from "../../components/RechargeModal.js";
 import { useI18n } from "../../i18n/index.js";
+import { ComicUsdRateContext, formatComicPoints } from "./cost-points.js";
 import { comicGenerationApi } from "./generation-api.js";
 import { useGenerationHistory } from "./GenerationHistory.js";
 import { comicGenerationError } from "./GenerationQuoteDialog.js";
@@ -42,12 +43,12 @@ export function ComicVideoCreditPauses({ seriesId, label, active = false, revisi
 
 function CreditPause({ pause, label, refresh }: { pause: ComicVideoCreditPause; label: string; refresh: () => void }) {
   const { t, locale } = useI18n();
+  const usdToCnyRate = useContext(ComicUsdRateContext);
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
   const [recharge, setRecharge] = useState(false);
   const [error, setError] = useState("");
   const check = pause.check;
-  const points = new Intl.NumberFormat(locale, { maximumFractionDigits: 4 });
   async function resume(override: boolean) {
     if (pending.current) return;
     pending.current = true;
@@ -59,8 +60,8 @@ function CreditPause({ pause, label, refresh }: { pause: ComicVideoCreditPause; 
   }
   return <section className="comic-edit-card comic-credit-pause" aria-label={t("视频积分检查")}>
     <p role="alert"><strong>{label} · </strong>{t(warningLabels[check.reason])}</p>
-    {check.reason === "insufficient" && <small>{t("当前可用 {0} 积分，预计需要 {1} 积分", [
-      points.format(check.availablePoints), points.format(check.requiredPoints),
+    {check.reason === "insufficient" && usdToCnyRate !== null && <small>{t("当前可用 {0} 积分，预计需要 {1} 积分", [
+      formatComicPoints(check.availablePoints * usdToCnyRate, locale), formatComicPoints(check.requiredPoints * usdToCnyRate, locale),
     ])}</small>}
     {error && <p className="comic-error" role="alert">{t(error)}</p>}
     <div className="comic-actions">

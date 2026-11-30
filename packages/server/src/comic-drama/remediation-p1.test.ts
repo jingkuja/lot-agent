@@ -102,21 +102,21 @@ describe("P1 #1: settled vs estimated vs pending-reconcile episode costs by curr
 });
 
 describe("episode budget predictions", () => {
-  it("estimates each new speech request at 100 credits without an audio gateway estimate", async () => {
+  it("excludes unpriced gateway speech from the episode subtotal", async () => {
     const detail: ComicDramaDetail = { clips: [], cast: [], script: null, series: {
       id: seriesId, dramaId: uuid(99), parentId: null, title: "Budget", logline: "", seriesGroup: null, episodeNo: 1,
       styleKey: "webtoon", aspectRatio: "9:16", videoModel: null, revision: 1, archivedAt: null,
     } };
     const predict = vi.fn().mockRejectedValue(new Error("Price unavailable"));
-    const pricing = { imageModel: "image-test", textModel: null, speechModel: null, predict };
+    const pricing = { imageModel: "image-test", textModel: null, speechModel: "tts-test", predict };
     const resolve = vi.fn().mockResolvedValue({ inputs: [] });
     const signal = new AbortController().signal;
     const estimate = (speechLines: number) => estimateComicEpisode(detail, {
       expectedRevision: 1, speechLines, materialImages: 1,
     }, pricing, resolve, signal);
     const withSpeech = await estimate(3);
-    expect(withSpeech).toMatchObject({ knownPoints: 300, unverifiedCount: 1, items: [
-      { kind: "material", estimatedPoints: null }, { kind: "speech", quantity: 3, estimatedPoints: 300 },
+    expect(withSpeech).toMatchObject({ knownPoints: 0, unverifiedCount: 2, items: [
+      { kind: "material", estimatedPoints: null }, { kind: "speech", modelId: "tts-test", quantity: 3, estimatedPoints: null },
     ] });
     expect(predict).toHaveBeenCalledTimes(1);
     expect(predict).toHaveBeenCalledWith({ model: "image-test", image: { size: "1024x1024", count: 1, reference_count: 0 } },
@@ -753,8 +753,8 @@ describe("P1 #5 & P1 #6: audition release, per-attempt stale callback guard, and
     });
     expect(plan.cachedCount).toBe(1);
     expect(plan.toSynthesizeCount).toBe(2);
-    expect(plan.feeStatus).toBe("fixed_points");
-    expect(plan.estimatedPoints).toBe(200);
+    expect(plan.feeStatus).toBe("gateway");
+    expect(plan.estimatedPoints).toBeNull();
     const withoutVoice = await speech.previewAutoDialogue(ownerId, editId, {
       expectedRevision: 1, includeVoice: false, includeSubtitles: true,
     });
@@ -798,10 +798,9 @@ describe("P1 #5 & P1 #6: audition release, per-attempt stale callback guard, and
 
     const voiceId = uuid(67);
     const ready = vi.fn(async () => ({ targetModel: "qwen-audio-3.0-tts-plus", voiceId: "provider-voice-id" }));
-    const local = { synthesize: vi.fn() };
+    const ownerSpeech = vi.fn(async () => provider);
     const librarySpeech = new ComicEditSpeech(env.pool, edits, env.media, {
-      localSpeech: local,
-      ownerSpeech: async () => provider,
+      ownerSpeech,
       libraryVoices: { ready, choices: async () => [] },
     });
     const app = new Hono<{ Variables: { userId: string } }>();
@@ -819,10 +818,11 @@ describe("P1 #5 & P1 #6: audition release, per-attempt stale callback guard, and
     expect(provider.synthesize).toHaveBeenLastCalledWith(expect.objectContaining({
       model: "qwen-audio-3.0-tts-plus", voice: "provider-voice-id",
     }), expect.any(AbortSignal));
-    expect(local.synthesize).not.toHaveBeenCalled();
+    expect(ownerSpeech).toHaveBeenCalledWith(ownerId);
     const repeat = await submit();
     expect(repeat.status).toBe(200);
     expect(await repeat.json()).toMatchObject({ cached: true });
+    expect(ownerSpeech).toHaveBeenCalledOnce();
     expect(env.getSynthCount()).toBe(4);
   });
 });
@@ -1127,13 +1127,14 @@ describe("P1 audio modes: native_audio request flag and editor auto-dialogue ski
       ownerSpeech: async () => ({ synthesize } as unknown as SpeechProvider),
     });
 
-    // 1. Default preview skips native_audio clip (only silent_tts clip costs 100 points).
+    // 1. Default preview skips TTS for the native_audio clip.
     const planDefault = await speech.previewAutoDialogue(ownerId, editId, {
       expectedRevision: 1, includeVoice: true, includeSubtitles: true,
     });
     expect(planDefault.nativeAudioSkippedCount).toBe(1);
     expect(planDefault.toSynthesizeCount).toBe(1);
-    expect(planDefault.estimatedPoints).toBe(100);
+    expect(planDefault.feeStatus).toBe("gateway");
+    expect(planDefault.estimatedPoints).toBeNull();
     expect(planDefault.nativeAudioClips).toEqual([
       { videoItemId: videoItemNative, scene: "原生镜头", audioMode: "native_audio", lineCount: 1, replaceWithTts: false },
     ]);

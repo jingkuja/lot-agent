@@ -5,10 +5,9 @@ import {
   comicLibraryVoiceIdSchema, comicLibraryVoiceListSchema,
 } from "@lot-agent/core/comic-drama";
 import { ComicLibraryError, libraryMissing } from "./library-db.js";
-import type { ComicDirectorLlm } from "./director-model.js";
 import type { ComicVoices } from "./voices.js";
 
-export function createComicVoiceRoutes(voices: ComicVoices, accepting: () => void, resolveModel?: (owner: string) => Promise<ComicDirectorLlm>) {
+export function createComicVoiceRoutes(voices: ComicVoices, accepting: () => void) {
   const app = new Hono<{ Variables: { userId: string } }>();
   app.onError((error, c) => {
     if (error instanceof ComicLibraryError) return c.json({ code: error.code }, error.status);
@@ -42,19 +41,17 @@ export function createComicVoiceRoutes(voices: ComicVoices, accepting: () => voi
     const sample = form?.get("sample");
     return c.json(await voices.create(c.get("userId"), input.data, sample instanceof File ? sample : undefined, c.req.raw.signal, accepting), 201);
   });
-  if (resolveModel) {
-    const designLimit = bodyLimit({ maxSize: 64 * 1024, onError: c => c.json({ code: "BODY_TOO_LARGE" }, 413) });
-    app.post("/voices/character-design", designLimit, async c => {
-      c.header("Cache-Control", "private, no-store");
-      const input = comicCharacterVoiceDesignInput.safeParse(await c.req.json().catch(() => null));
-      if (!input.success) return c.json({ code: "INVALID_INPUT" }, 400);
-      return c.json(await voices.designCharacter(c.get("userId"), input.data, c.req.raw.signal, accepting, resolveModel), 201);
-    });
-    app.post("/voices/character-design/:id/refresh", async c => {
-      c.header("Cache-Control", "private, no-store");
-      return c.json(await voices.refreshCharacterDesign(c.get("userId"), id(c.req.param("id")), c.req.raw.signal));
-    });
-  }
+  const designLimit = bodyLimit({ maxSize: 64 * 1024, onError: c => c.json({ code: "BODY_TOO_LARGE" }, 413) });
+  app.post("/voices/character-design", designLimit, async c => {
+    c.header("Cache-Control", "private, no-store");
+    const input = comicCharacterVoiceDesignInput.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return c.json({ code: "INVALID_INPUT" }, 400);
+    return c.json(await voices.designCharacter(c.get("userId"), input.data, c.req.raw.signal, accepting), 201);
+  });
+  app.post("/voices/character-design/:id/refresh", async c => {
+    c.header("Cache-Control", "private, no-store");
+    return c.json(await voices.refreshCharacterDesign(c.get("userId"), id(c.req.param("id")), c.req.raw.signal));
+  });
   app.post("/voices/:id/refresh", async c => c.json(await voices.refresh(c.get("userId"), id(c.req.param("id")), c.req.raw.signal)));
   app.patch("/voices/:id", bodyLimit({ maxSize: 4096, onError: c => c.json({ code: "BODY_TOO_LARGE" }, 413) }), async c => {
     const input = comicLibraryVoiceArchiveSchema.safeParse(await c.req.json().catch(() => null));

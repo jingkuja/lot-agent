@@ -33,14 +33,6 @@ export const comicCharacterVoiceDesignInput = z.object({
   character: comicCharacterInput.pick({ name: true, gender: true, age: true, personality: true, appearance: true, roleKey: true, tags: true }),
 }).strict();
 
-export const comicCharacterVoiceDesignOutput = z.object({
-  pitch: text(1, 40),
-  pace: text(1, 40),
-  timbre: text(1, 100),
-  delivery: text(1, 160),
-  previewText: text(15, 200),
-}).strict();
-
 export type ComicLibraryVoiceCreate = z.infer<typeof comicLibraryVoiceCreateSchema>;
 export type ComicLibraryVoice = {
   id: string;

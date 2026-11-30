@@ -22,7 +22,6 @@ const errors: Record<string, string> = {
   MODEL_UNAVAILABLE: "所选模型不可用，请重新选择",
   COMIC_DIRECTOR_LLM_UNAVAILABLE: "漫剧 AI 模型暂不可用",
   COMIC_VOICE_UNCONFIGURED: "漫剧音色服务尚未配置",
-  COMIC_CHARACTER_VOICE_DESIGN_FAILED: "AI 音色设计失败，请重试",
   EDIT_VOICE_UNAVAILABLE: "此音色未就绪或需重新授权",
   CONTENT_COMPLIANCE_REJECTED: "内容未通过安全合规检查，请修改剧本、分镜或台词后重试",
 };

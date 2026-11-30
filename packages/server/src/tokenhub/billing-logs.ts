@@ -19,6 +19,8 @@ function logDetails(value: unknown): Record<string, unknown> {
 }
 
 export class TokenhubBillingLogs {
+  private yuanRate?: { rate: number; expiresAt: number };
+
   constructor(private readonly baseUrl: string, private readonly fetchImpl: typeof fetch = fetch) {}
 
   private async read(path: string, signal: AbortSignal, key?: string): Promise<unknown> {
@@ -35,10 +37,22 @@ export class TokenhubBillingLogs {
   async units(signal: AbortSignal): Promise<TokenhubBillingUnits> {
     const value = record(await this.read("/api/status", signal));
     const quotaPerUnit = value?.quota_per_unit;
+    const rate = value?.usd_exchange_rate;
+    if (positive(rate)) this.yuanRate = { rate, expiresAt: Date.now() + 60_000 };
     if (!positive(quotaPerUnit) || typeof value?.quota_display_type !== "string") throw new Error("TOKENHUB_BILLING_UNAVAILABLE");
     if (value.quota_display_type !== "CNY") return { quotaPerUnit, currency: "USD", exchangeRate: 1 };
-    if (!positive(value.usd_exchange_rate)) throw new Error("TOKENHUB_BILLING_UNAVAILABLE");
-    return { quotaPerUnit, currency: "CNY", exchangeRate: value.usd_exchange_rate };
+    if (!positive(rate)) throw new Error("TOKENHUB_BILLING_UNAVAILABLE");
+    return { quotaPerUnit, currency: "CNY", exchangeRate: rate };
+  }
+
+  async usdToCnyRate(signal: AbortSignal): Promise<number> {
+    signal.throwIfAborted();
+    if (this.yuanRate && this.yuanRate.expiresAt > Date.now()) return this.yuanRate.rate;
+    const value = record(await this.read("/api/status", signal));
+    const rate = value?.usd_exchange_rate;
+    if (!positive(rate)) throw new Error("TOKENHUB_BILLING_UNAVAILABLE");
+    this.yuanRate = { rate, expiresAt: Date.now() + 60_000 };
+    return rate;
   }
 
   async charges(key: string, signal: AbortSignal): Promise<TokenhubChargeLog[]> {

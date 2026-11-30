@@ -16,6 +16,7 @@ function uploadImage<T>(path: string, file: File, signal: AbortSignal) {
   return request<T>(root + path, { method: "POST", headers: { "Content-Type": contentType || "application/octet-stream" }, body: file, signal });
 }
 export const comicGenerationApi = {
+  costRate: (signal: AbortSignal) => request<{ usdToCnyRate: number }>(root + "/cost-rate", { signal }),
   episodeBudget: (id: string, body: ComicEpisodeBudgetInput, signal?: AbortSignal) =>
     post<ComicEpisodeBudget>(`/series/${id}/episode-budget`, body, signal),
   creditPauses: (id: string, signal?: AbortSignal) => request<ComicVideoCreditPause[]>(root + `/series/${id}/video-credit-pauses`, { signal }),

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { COMIC_SPEECH_ESTIMATE_POINTS, type ComicSpeechTake, type ComicVoiceAudition } from "@lot-agent/core/comic-drama";
+import type { ComicSpeechTake, ComicVoiceAudition } from "@lot-agent/core/comic-drama";
 import { ApiClientError } from "../../api/client.js";
 import { useI18n } from "../../i18n/index.js";
 import { comicEditApi, editError } from "./edit-api.js";
@@ -76,7 +76,7 @@ export function ComicVoiceAuditionPanel({ voice, initialText }: { voice: ComicVo
   if (!voice) return null;
   return <section className="comic-subcard comic-voice-audition">
     <strong>{t("音色试听")}</strong>
-    <small>{t("新合成约 {0} 积分/次，命中缓存为 0 积分。", [COMIC_SPEECH_ESTIMATE_POINTS])}</small>
+    <small>{t("新配音由模型网关计费，复用已生成的配音免费。")}</small>
     <label>{t("试听台词")}<input maxLength={300} value={sampleText} placeholder={defaultSample}
       onChange={event => setSampleText(event.target.value)} /></label>
     <div className="comic-fields">

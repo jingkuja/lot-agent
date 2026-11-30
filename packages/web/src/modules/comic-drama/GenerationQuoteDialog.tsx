@@ -1,7 +1,8 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import type { ComicGenerationIssue, ComicGenerationQuote, ComicImageRequest } from "@lot-agent/core/comic-drama";
 import { ApiClientError } from "../../api/client.js";
 import { useI18n } from "../../i18n/index.js";
+import { ComicUsdRateContext, comicCurrencyPoints, formatComicPoints } from "./cost-points.js";
 import { libraryError } from "./LibraryParts.js";
 
 const reasons: Partial<Record<ComicGenerationQuote["skipped"][number]["reason"], string>> = {
@@ -71,6 +72,7 @@ export function GenerationQuoteDialog({
   submitted: (result: ComicImageRequest) => void;
 }) {
   const { t, locale } = useI18n();
+  const usdToCnyRate = useContext(ComicUsdRateContext);
   const dialog = useRef<HTMLDialogElement>(null);
   const title = useId();
   const pending = useRef(false);
@@ -89,11 +91,12 @@ export function GenerationQuoteDialog({
     const timeout = setTimeout(() => setExpired(true), Math.max(0, Date.parse(quote.expiresAt) - Date.now()));
     return () => clearTimeout(timeout);
   }, [quote.expiresAt]);
-  const currency = new Intl.NumberFormat(locale, {
-    style: "currency", currency: quote.currency, minimumFractionDigits: 0, maximumFractionDigits: 6,
-  });
   const priceUnverified = quote.totalMicros === null && quote.skipped.some(item => item.reason === "PRICE_UNAVAILABLE");
-  const format = (micros: number | null) => micros === null ? (priceUnverified ? t("费用待核实") : "—") : currency.format(micros / 1_000_000);
+  const format = (amountMicros: number | null) => {
+    if (amountMicros === null) return priceUnverified ? t("费用待核实") : "—";
+    const points = comicCurrencyPoints([{ currency: quote.currency, amountMicros }], usdToCnyRate);
+    return points === null ? t("费用待核实") : t("{0} 积分", [formatComicPoints(points, locale)]);
+  };
   const numberFormat = new Intl.NumberFormat(locale, { maximumFractionDigits: 3 });
   const percent = new Intl.NumberFormat(locale, { style: "percent", signDisplay: "exceptZero", maximumFractionDigits: 0 });
   const describe = (issue: ComicGenerationIssue) => {
@@ -108,7 +111,8 @@ export function GenerationQuoteDialog({
       : t(reasons[issue.code] ?? "暂不能生成");
     return name ? `${name} · ${base}` : base;
   };
-  const unavailable = !quote.confirmationId || retry === "new" || expired && retry !== "same";
+  const missingRate = quote.currency === "USD" && !!quote.totalMicros && usdToCnyRate === null;
+  const unavailable = !quote.confirmationId || missingRate || retry === "new" || expired && retry !== "same";
   const submit = async () => {
     if (!quote.confirmationId || pending.current || unavailable) return;
     pending.current = true;
