@@ -73,7 +73,7 @@ it.each([
   vi.useFakeTimers();
   try {
     const host = await mount(createElement(ComicDialogueAudio, {
-      projectId, revision: 1, item, voice: [], subtitles: [], change: vi.fn(), addSubtitle: vi.fn(), disabled: false, openVoiceLibrary,
+      projectId, revision: 1, item, voice: [], subtitles: [], change: vi.fn(), changeSubtitles: vi.fn(), disabled: false, openVoiceLibrary,
     }), locale);
     const button = (label: string) => Array.from(host.querySelectorAll("button")).find(candidate => candidate.textContent === label)!;
     expect(host.textContent).toContain(empty);
@@ -482,6 +482,7 @@ describe("editing workbench drama tasks and episode-unit workflow", () => {
     const media1 = uuid(131);
     const media2 = uuid(132);
     const voiceMedia1 = uuid(141);
+    const lineId1 = uuid(181);
 
     const editProject: ComicEdit = {
       id: projectId,
@@ -525,7 +526,7 @@ describe("editing workbench drama tasks and episode-unit workflow", () => {
           {
             id: uuid(151),
             mediaId: voiceMedia1,
-            lineId: "line-1",
+            lineId: lineId1,
             anchor: { kind: "clip", videoItemId: clipItem1, offsetMs: 0 },
             durationMs: 2200,
             sourceInMs: 0,
@@ -540,7 +541,7 @@ describe("editing workbench drama tasks and episode-unit workflow", () => {
         subtitles: [
           {
             id: uuid(161),
-            lineId: "line-1",
+            lineId: lineId1,
             text: "鲜食五折，最后十分钟。",
             anchor: { kind: "clip", videoItemId: clipItem1, offsetMs: 0 },
             durationMs: 2200,
@@ -583,7 +584,7 @@ describe("editing workbench drama tasks and episode-unit workflow", () => {
         clipRevision: 1,
         presets: ["nova"],
         characters: [],
-        lines: [{ id: "line-1", speaker: "店员", text: "鲜食五折，最后十分钟。", speed: 1, emotionKey: null }],
+        lines: [{ id: lineId1, speaker: "店员", text: "鲜食五折，最后十分钟。", speed: 1, emotionKey: null }],
       },
       [clipItem2]: {
         clipRevision: 1,
@@ -662,6 +663,18 @@ describe("editing workbench drama tasks and episode-unit workflow", () => {
     const clip1Btn = clipRows[0]?.querySelector(".comic-track-label") as HTMLButtonElement;
     expect(clip1Btn.getAttribute("aria-pressed")).toBe("true");
     expect(dialoguePanel?.querySelector(".comic-dialogue-context")?.textContent).toContain("深夜双重打击");
+
+    const dialogueButton = (label: string) => [...dialoguePanel!.querySelectorAll("button")].find(button => button.textContent === label);
+    expect(dialogueButton("移除字幕")?.disabled).toBe(false);
+    act(() => dialogueButton("移除字幕")!.click());
+    expect(dialoguePanel?.textContent).not.toContain("已加字幕");
+    expect(clipRows[0]?.textContent).not.toContain("字幕 1");
+    expect(dialogueButton("移除配音")?.disabled).toBe(false);
+    expect(dialogueButton("这句加入字幕轨")?.disabled).toBe(false);
+    act(() => dialogueButton("这句加入字幕轨")!.click());
+    expect(dialoguePanel?.textContent).toContain("已加字幕");
+    expect(clipRows[0]?.textContent).toContain("字幕 1");
+    expect(dialogueButton("移除字幕")?.disabled).toBe(false);
 
     const previewCard = stage?.querySelector(".comic-timeline-preview") as HTMLElement;
     const videoCard = stage?.querySelector(".comic-video-track-card") as HTMLElement;

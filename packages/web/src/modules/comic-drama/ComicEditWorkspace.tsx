@@ -740,7 +740,7 @@ export function ComicEditWorkspace({
               ...(opts?.muteVideo ? { video: video.map(entry => entry.id === item.id ? { ...entry, volume: 0 } : entry) } : {}),
             })}
             subtitles={timeline.subtitles}
-            addSubtitle={cue => apply({ ...timeline, subtitles: [...timeline.subtitles, cue] })}
+            changeSubtitles={subtitles => apply({ ...timeline, subtitles })}
             disabled={editorLocked}
             openVoiceLibrary={openVoiceLibrary}
             clipContext={dialogueContext}

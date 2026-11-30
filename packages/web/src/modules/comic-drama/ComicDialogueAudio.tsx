@@ -12,6 +12,7 @@ import { MediaPreview } from "./LibraryParts.js";
 
 type Video = ComicTimeline["video"][number];
 type Audio = ComicTimeline["voice"][number];
+type Subtitle = ComicTimeline["subtitles"][number];
 
 export type ComicDialogueClipContext = {
   index: number;
@@ -32,7 +33,7 @@ export function ComicDialogueAudio({
   voice,
   subtitles,
   change,
-  addSubtitle,
+  changeSubtitles,
   disabled,
   openVoiceLibrary,
   clipContext,
@@ -47,8 +48,8 @@ export function ComicDialogueAudio({
   change: (voice: Audio[], opts?: { muteVideo?: boolean }) => void;
   disabled: boolean;
   openVoiceLibrary?: () => void;
-  subtitles: ComicTimeline["subtitles"];
-  addSubtitle: (subtitle: ComicTimeline["subtitles"][number]) => void;
+  subtitles: Subtitle[];
+  changeSubtitles: (subtitles: Subtitle[]) => void;
   clipContext?: ComicDialogueClipContext;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
@@ -220,11 +221,20 @@ export function ComicDialogueAudio({
               const attached = local.find(entry => entry.lineId === line.id);
               const offset = attached?.anchor.offsetMs ?? Math.max(0, ...local.map(entry => entry.anchor.offsetMs + entry.durationMs));
               const remaining = item.outMs - item.inMs - offset;
-              const captionExists = subtitles.some(cue => cue.lineId === line.id && cue.anchor.kind === "clip" && cue.anchor.videoItemId === item.id);
+              const isLineCaption = (cue: Subtitle) => cue.lineId === line.id && cue.anchor.kind === "clip" && cue.anchor.videoItemId === item.id;
+              const captionExists = subtitles.some(isLineCaption);
               return <DialogueLine key={line.id} lineIndex={lineIndex} line={line} voices={voices} remaining={remaining}
                 attached={attached} captionExists={captionExists} disabled={disabled}
-                addCaption={captionExists || remaining <= 0 ? undefined : () => addSubtitle({ id: crypto.randomUUID(), lineId: line.id, text: line.text,
-                  anchor: { kind: "clip", videoItemId: item.id, offsetMs: offset }, durationMs: Math.min(remaining, attached?.durationMs ?? 2500) })}
+                toggleCaption={() => {
+                  if (captionExists) {
+                    changeSubtitles(subtitles.filter(cue => !isLineCaption(cue)));
+                    return;
+                  }
+                  changeSubtitles([...subtitles, {
+                    id: crypto.randomUUID(), lineId: line.id, text: line.text,
+                    anchor: { kind: "clip", videoItemId: item.id, offsetMs: offset }, durationMs: Math.min(remaining, attached?.durationMs ?? 2500),
+                  }]);
+                }}
                 generate={(selection, signal) => comicEditApi.speak(projectId, item.id, line.id, {
                   expectedRevision: revision, expectedClipRevision: data.clipRevision!, voice: selection,
                 }, signal)}
@@ -254,14 +264,14 @@ export function ComicDialogueAudio({
 }
 
 function DialogueLine({
-  lineIndex, line, voices, remaining, attached, captionExists, disabled, generate, release, attach, remove, addCaption,
+  lineIndex, line, voices, remaining, attached, captionExists, disabled, generate, release, attach, remove, toggleCaption,
 }: {
   lineIndex: number; line: ComicSpeechLines["lines"][number]; voices: ComicLibraryVoiceChoices["entries"]; remaining: number;
   attached?: Audio; captionExists: boolean; disabled: boolean;
   generate: (choice: ComicSpeechRequest["voice"], signal: AbortSignal) => Promise<ComicSpeechTake>;
   release: (choice: ComicSpeechRequest["voice"], signal: AbortSignal) => Promise<{ ok: true }>;
   attach: (take: ComicSpeechTake, durationMs: number) => void; remove: () => void;
-  addCaption?: () => void;
+  toggleCaption: () => void;
 }) {
   const { t } = useI18n();
   const [selection, setSelection] = useState("");
@@ -345,7 +355,9 @@ function DialogueLine({
           </button>
         </>
       )}
-      <button type="button" disabled={disabled || !addCaption} onClick={addCaption}>{t("这句加入字幕轨")}</button>
+      <button type="button" disabled={disabled || (!captionExists && remaining <= 0)} onClick={toggleCaption}>
+        {t(captionExists ? "移除字幕" : "这句加入字幕轨")}
+      </button>
       {attached && (
         <button type="button" className="comic-dialogue-remove" disabled={disabled} onClick={remove}>{t("移除配音")}</button>
       )}

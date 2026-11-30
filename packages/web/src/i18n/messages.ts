@@ -110,6 +110,7 @@ export const messages: Record<string, { en: string; id: string }> = {
   "配音音色": { en: "Voice-over voice", id: "Suara sulih suara" },
   "合成此句": { en: "Synthesize this line", id: "Sintesis baris ini" },
   "移除配音": { en: "Remove voice-over", id: "Hapus sulih suara" },
+  "移除字幕": { en: "Remove caption", id: "Hapus takarir" },
   "已复用缓存": { en: "Used cached audio", id: "Menggunakan audio cache" },
   "配音超出片段剩余时长": { en: "The voice-over is longer than the remaining clip time.", id: "Sulih suara lebih panjang dari sisa durasi klip." },
   "裁切并加入配音轨": { en: "Trim and add to the voice track", id: "Potong dan tambahkan ke trek suara" },
