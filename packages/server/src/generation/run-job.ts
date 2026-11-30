@@ -88,6 +88,7 @@ export interface RunJobDeps {
   vendorModel: string;
   /** In-process abort (BullMQ JobControl.signal); DB status covers cross-process. */
   signal?: AbortSignal;
+  heartbeat?: () => void;
   pollIntervalMs?: number;
   maxWaitMs?: number;
   sleep?: (ms: number) => Promise<void>;
@@ -406,7 +407,7 @@ export async function runGenerationJob(deps: RunJobDeps, job: JobLike, mediaType
   const lastFrame = input.last_frame as string | undefined;
   const sleep = deps.sleep ?? realSleep;
   const pollIntervalMs = deps.pollIntervalMs ?? 3000;
-  const maxWaitMs = deps.maxWaitMs ?? 15 * 60 * 1000;
+  const maxWaitMs = deps.maxWaitMs ?? (mediaType === "video" ? Number.POSITIVE_INFINITY : 15 * 60 * 1000);
 
   const setMsg = makeSetMsg(deps, job, mediaType, prompt, referenceAudio);
 
@@ -539,6 +540,7 @@ export async function runGenerationJob(deps: RunJobDeps, job: JobLike, mediaType
     const start = Date.now();
     let p = immediate ?? await deps.provider.poll(vendorTaskId);
     for (;;) {
+      deps.heartbeat?.();
       await deps.updateProgress(job.id, p.progress);
       if (p.status === "completed") break;
       if (p.status === "failed") throw new GenerationError("GENERATION_FAILED", p.error ?? "generation failed");
@@ -572,6 +574,7 @@ async function pollToCompletion(deps: RunJobDeps, vendorTaskId: string, onProgre
   const start = Date.now();
   let p = immediate ?? await deps.provider.poll(vendorTaskId);
   for (;;) {
+    deps.heartbeat?.();
     await onProgress(p.progress);
     if (p.status === "completed") return p;
     if (p.status === "failed") throw new GenerationError("GENERATION_FAILED", p.error ?? "generation failed");

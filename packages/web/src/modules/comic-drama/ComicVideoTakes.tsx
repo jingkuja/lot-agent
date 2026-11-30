@@ -200,13 +200,16 @@ function VideoTakePlayer({ mediaId, posterMediaId, version, player }: {
     aria-label={t("视频预览 · 版本 {0}", [version])} onError={() => setLinks("error")} />;
 }
 
-export function VideoTakeCard({ take, adopt, refresh, open, choose, addToEdit, selected = false, previewOpen, togglePreview }: {
+export function VideoTakeCard({ take, adopt, refresh, open, choose, addToEdit, selected = false, previewOpen, togglePreview, archivedView = false }: {
   take: ComicVideoTake; adopt?: () => Promise<unknown>; refresh: () => void; open?: () => void;
   choose?: () => void; addToEdit?: () => void; selected?: boolean; previewOpen?: boolean; togglePreview?: () => void;
+  archivedView?: boolean;
 }) {
   const { t, locale } = useI18n();
   const [downloading, setDownloading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [lifecycleBusy, setLifecycleBusy] = useState<"archive" | "restore" | "delete" | null>(null);
+  const [receiptOpen, openReceipt] = useState(false);
   const [error, setError] = useState("");
   const [selectionConflict, setSelectionConflict] = useState(false);
   const [frame, setFrame] = useState<number | null>(null);
@@ -248,7 +251,37 @@ export function VideoTakeCard({ take, adopt, refresh, open, choose, addToEdit, s
     }
     finally { setSaving(false); }
   };
-  return <article className="comic-library-card comic-video-card">
+  const performArchive = async () => {
+    if (lifecycleBusy) return;
+    if (take.adopted && !window.confirm(t("该版本当前为已采用版本，归档后将取消采用状态，可在历史成片的「已归档」中还原。确认归档？"))) {
+      return;
+    }
+    setLifecycleBusy("archive");
+    setError("");
+    try { await comicGenerationApi.archiveVideoTake(take.id); refresh(); }
+    catch (reason) { setError(comicGenerationError(reason)); }
+    finally { setLifecycleBusy(null); }
+  };
+  const performRestore = async () => {
+    if (lifecycleBusy) return;
+    setLifecycleBusy("restore");
+    setError("");
+    try { await comicGenerationApi.restoreVideoTake(take.id); refresh(); }
+    catch (reason) { setError(comicGenerationError(reason)); }
+    finally { setLifecycleBusy(null); }
+  };
+  const performDelete = async () => {
+    if (lifecycleBusy) return;
+    if (!window.confirm(t("确定永久删除该视频版本吗？删除后无法恢复，对应视频文件将一并清理。"))) return;
+    setLifecycleBusy("delete");
+    setError("");
+    try { await comicGenerationApi.deleteVideoTake(take.id); refresh(); }
+    catch (reason) { setError(comicGenerationError(reason)); }
+    finally { setLifecycleBusy(null); }
+  };
+  const canArchive = !archivedView && !selected && ["ready", "failed", "cancelled", "released"].includes(take.state);
+  const canReceipt = !selected && !["pending", "cancelled"].includes(take.state);
+  return <article className="comic-library-card comic-video-card" data-adopted={take.adopted ? "true" : undefined}>
     {take.mediaId && (selected || previewOpen) && <VideoTakePlayer key={take.mediaId}
       mediaId={take.mediaId} posterMediaId={take.posterMediaId} version={take.version} player={player} />}
     {(open || selected) && take.dramaTitle && (
@@ -256,40 +289,97 @@ export function VideoTakeCard({ take, adopt, refresh, open, choose, addToEdit, s
         {take.dramaTitle}{take.episodeNo ? ` · ${t("第 {0} 集", [take.episodeNo])}` : ""}
       </small>
     )}
-    <strong>
-      {open || selected ? take.seriesTitle + " · " : ""}
-      {take.ordinal !== null ? t("分镜 {0}", [take.ordinal]) + " · " : ""}
-      {t("版本 {0}", [take.version])}{take.adopted && " · " + t("已采用")}
-    </strong>
+    <div className="comic-video-card-head">
+      <strong>
+        {open || selected ? take.seriesTitle + " · " : ""}
+        {take.ordinal !== null ? t("分镜 {0}", [take.ordinal]) + " · " : ""}
+        {t("版本 {0}", [take.version])}{take.adopted && " · " + t("已采用")}
+      </strong>
+      {!selected && (archivedView
+        ? <span className="comic-pill" data-tone="idle">{t("已归档")}</span>
+        : <ComicTakeStatus take={take} />)}
+    </div>
     {(open || selected) && take.scene && <small>{take.scene}</small>}
-    <small>
-      {take.modelId} · {t("{0} 秒视频", [+(take.durationMs / 1000).toFixed(2)])}
-      {take.audioMode && ` · ${t(
-        take.audioMode === "audio_driven" ? "音频驱动"
-          : take.audioMode === "native_audio" ? "原生音画"
-          : take.audioMode === "reference_audio" ? "参考音频"
-          : "后期配音",
-      )}`}
-      {take.preTts && ` · ${t("实测台词 {0} 秒", [+(take.preTts.speechDurationMs / 1000).toFixed(1)])}`}
-    </small>
-    <small>{new Date(take.completedAt ?? take.createdAt).toLocaleString(locale)}</small>
-    {!selected && <><ComicTakeStatus take={take} /><VideoTakeActions take={take} refresh={refresh} /></>}
-    {take.state === "ready" && !selected && <div className="comic-actions">
-      {addToEdit && <button type="button" onClick={addToEdit}>{t("加入剪辑台")}</button>}
-      {choose && <button type="button" onClick={choose}>{t("选作剪辑片源")}</button>}
-      {adopt && <button type="button" className="primary" onClick={() => void performAdopt()} disabled={saving}>{t("采用此版本")}</button>}
-      {take.mediaId && <>
-        {togglePreview && <button type="button" aria-expanded={!!previewOpen} onClick={togglePreview}>
-          {t(previewOpen ? "关闭预览" : "预览视频")}
-        </button>}
-        <button type="button" disabled={downloading} onClick={() => void download()}>{t("下载视频")}</button>
-        <button type="button" onClick={() => {
-          setSavedFrame(false);
-          setFrame(Math.min(take.durationMs - 1, Math.round((player.current?.currentTime ?? 0) * 1000)));
-        }}>{t("截帧另存")}</button>
-      </>}
-      {open && take.ordinal !== null && <button type="button" onClick={open}>{t("打开对应分镜")}</button>}
-    </div>}
+    <div className="comic-video-card-meta">
+      <small>
+        {take.modelId} · {t("{0} 秒视频", [+(take.durationMs / 1000).toFixed(2)])}
+        {take.audioMode && ` · ${t(
+          take.audioMode === "audio_driven" ? "音频驱动"
+            : take.audioMode === "native_audio" ? "原生音画"
+            : take.audioMode === "reference_audio" ? "参考音频"
+            : "后期配音",
+        )}`}
+        {take.preTts && ` · ${t("实测台词 {0} 秒", [+(take.preTts.speechDurationMs / 1000).toFixed(1)])}`}
+      </small>
+      <small>{new Date(take.completedAt ?? take.createdAt).toLocaleString(locale)}</small>
+      {archivedView && take.archivedAt && (
+        <small>{t("归档于 {0}", [new Date(take.archivedAt).toLocaleString(locale)])}</small>
+      )}
+    </div>
+    {!selected && (
+      <div className="comic-video-card-footer">
+        {!archivedView && take.state !== "ready" && (
+          <VideoTakeActions take={take} refresh={refresh} allowReceipt={false} />
+        )}
+        {!archivedView && take.state === "ready" && (adopt || choose || addToEdit) && (
+          <div className="comic-video-primary-actions">
+            {adopt && (
+              <button type="button" className="primary" onClick={() => void performAdopt()} disabled={saving || lifecycleBusy !== null}>
+                {t("采用此版本")}
+              </button>
+            )}
+            {choose && <button type="button" onClick={choose}>{t("选作剪辑片源")}</button>}
+            {addToEdit && <button type="button" onClick={addToEdit}>{t("加入剪辑台")}</button>}
+          </div>
+        )}
+        {archivedView && (
+          <div className="comic-video-primary-actions">
+            <button type="button" className="primary" disabled={lifecycleBusy !== null} onClick={() => void performRestore()}>
+              {t("还原")}
+            </button>
+            <button type="button" className="comic-btn-danger" disabled={lifecycleBusy !== null} onClick={() => void performDelete()}>
+              {t("永久删除")}
+            </button>
+          </div>
+        )}
+        {take.state === "ready" && take.mediaId && (
+          <div className="comic-video-tool-bar">
+            {togglePreview && <button type="button" aria-expanded={!!previewOpen} onClick={togglePreview}>
+              {t(previewOpen ? "关闭预览" : "预览视频")}
+            </button>}
+            <button type="button" disabled={downloading} onClick={() => void download()}>{t("下载视频")}</button>
+            {!archivedView && (
+              <button type="button" onClick={() => {
+                setSavedFrame(false);
+                setFrame(Math.min(take.durationMs - 1, Math.round((player.current?.currentTime ?? 0) * 1000)));
+              }}>{t("截帧另存")}</button>
+            )}
+          </div>
+        )}
+        {(canReceipt || (open && take.ordinal !== null && take.state === "ready") || canArchive) && (
+          <div className="comic-video-meta-actions">
+            <div className="comic-video-meta-links">
+              {canReceipt && (
+                <button type="button" className="comic-video-link-btn" onClick={() => openReceipt(true)}>
+                  {t("查看回执")}
+                </button>
+              )}
+              {open && take.ordinal !== null && take.state === "ready" && (
+                <button type="button" className="comic-video-link-btn" onClick={open}>
+                  {t("打开对应分镜")}
+                </button>
+              )}
+            </div>
+            {canArchive && (
+              <button type="button" className="comic-video-link-btn" disabled={lifecycleBusy !== null} onClick={() => void performArchive()}>
+                {t("归档")}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    )}
+    {receiptOpen && <VideoReceipt takeId={take.id} close={() => openReceipt(false)} />}
     {savedFrame && <small role="status">{t("已保存截帧")}</small>}
     {error && <div className="comic-error" role="alert">
       <span>{t(error)}</span>

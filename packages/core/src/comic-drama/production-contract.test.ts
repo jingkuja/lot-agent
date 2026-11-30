@@ -7,7 +7,7 @@ import {
   comicDramaSchema, comicDramaScriptGenerateSchema, comicDramaSeriesSchema, comicFrozenGenerationSchema,
   comicGenerationPreviewSchema, comicImageOptions, comicPreTtsFitsDuration, comicRenderDurationToleranceMs, comicRenderIssue,
   comicSpeechReleaseSchema, comicTimelineSchema, comicUserPreferencesSchema, comicVideoOptions,
-  comicVideoProfile, comicVideoPromptNotices, comicVoiceAuditionReleaseSchema, comicVoiceAuditionSchema, computeComicPreTtsTiming,
+  comicVideoProfile, comicVideoPromptNotices, comicVideoSearchSchema, comicVoiceAuditionReleaseSchema, comicVoiceAuditionSchema, computeComicPreTtsTiming,
   countComicClipFoldedReferences, countComicClipReferences, createComicDramaSchema, estimateComicDialogueMs,
   extractComicScriptExcerptSegments, isComicPreTtsFresh, layoutComicTimeline, mapComicVideoResolution, matchComicCharacters,
   normalizeShotDurationShares, planClipPreTtsPlacements, planClipSfxPlacements, rebalanceShotDurationShares, resolveComicRenderFps,
@@ -898,5 +898,75 @@ describe("P1 audio modes, 24fps export policy, real-time checks, and one-click m
       anchor: { kind: "clip", videoItemId: uuid(910), offsetMs: 350 },
       durationMs: 3800,
     });
+  });
+
+  it("enforces single full-bleed keyframe prompts, multi-keyframe limits, sequential video cuts, and archive filters", () => {
+    const multiShotClip: ComicDramaClip = {
+      ...clip,
+      draft: {
+        ...clip.draft,
+        shots: [
+          { id: uuid(7), description: "Wide entrance under rain.", framingKey: "wide", movementKey: "fixed", durationShare: 50 },
+          { id: uuid(8), description: "Close-up on trembling hand.", framingKey: "closeup", movementKey: "push", durationShare: 50 },
+        ],
+        lines: [{ id: uuid(9), speaker: "Lin", text: "Hello?", speed: 1, emotionKey: null }],
+      },
+    };
+    const keyframeShot2 = freeze(buildComicGenerationInput({
+      ...base,
+      clip: multiShotClip,
+      modelId: "gpt-image-2.5-flare",
+      mode: "keyframe",
+      frameIndex: 2,
+      shotIndex: 1,
+    }));
+    expect(keyframeShot2.prompt).toContain("ONE single full-bleed 9:16 cinematic still frame");
+    expect(keyframeShot2.prompt).toContain("NEVER draw comic panels");
+    expect(keyframeShot2.prompt).toContain("Close-up on trembling hand.");
+    expect(keyframeShot2.prompt).not.toContain("Wide entrance under rain.");
+    expect(keyframeShot2.prompt).not.toMatch(/^Dialogue \(/m);
+    expect(keyframeShot2.frameIndex).toBe(2);
+    expect(keyframeShot2.shotIndex).toBe(1);
+
+    const extraSingleShot = freeze(buildComicGenerationInput({
+      ...base,
+      modelId: "gpt-image-2.5-flare",
+      mode: "keyframe",
+      frameIndex: 2,
+      shotIndex: 1,
+    }));
+    expect(extraSingleShot.prompt).toContain("distinct alternate single-frame camera angle");
+    expect(extraSingleShot.shotIndex).toBe(0);
+
+    const videoMultiShot = freeze(buildComicGenerationInput({
+      ...base,
+      clip: multiShotClip,
+      mode: "from_keyframe",
+      firstFrame: keyframe,
+    }));
+    expect(videoMultiShot.prompt).toContain("continuous full-bleed single-screen video");
+    expect(videoMultiShot.prompt).toContain("strictly NO multi-panel comic layout");
+    expect(videoMultiShot.prompt).toContain("Cut 1 (50%, wide, fixed): Wide entrance under rain.");
+    expect(videoMultiShot.prompt).toContain("Cut 2 (50%, closeup, push): Close-up on trembling hand.");
+    expect(videoMultiShot.prompt).toMatch(/^Dialogue \(Lin\): Hello\?/m);
+
+    expect(comicGenerationPreviewSchema.parse({
+      expectedSeriesRevision: 1,
+      mode: "keyframe",
+      keyframeCount: 3,
+      targets: [{ clipId: clip.id, expectedRevision: 1, shotIndex: 2 }],
+    })).toMatchObject({ keyframeCount: 3 });
+    expect(comicGenerationPreviewSchema.safeParse({
+      expectedSeriesRevision: 1, mode: "keyframe", keyframeCount: 0, targets: [{ clipId: clip.id, expectedRevision: 1 }],
+    }).success).toBe(false);
+    expect(comicGenerationPreviewSchema.safeParse({
+      expectedSeriesRevision: 1, mode: "keyframe", keyframeCount: 4, targets: [{ clipId: clip.id, expectedRevision: 1 }],
+    }).success).toBe(false);
+    expect(comicGenerationPreviewSchema.safeParse({
+      expectedSeriesRevision: 1, mode: "from_keyframe", keyframeCount: 2, targets: [{ clipId: clip.id, expectedRevision: 1 }],
+    }).success).toBe(false);
+
+    expect(comicVideoSearchSchema.parse({})).toEqual({ archived: "false" });
+    expect(comicVideoSearchSchema.parse({ archived: "true" })).toEqual({ archived: "true" });
   });
 });

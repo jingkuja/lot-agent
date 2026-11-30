@@ -36,6 +36,7 @@ export function ComicVideoHistory({ open, choose, openEdit, openDramaEdit, picke
   picker?: boolean;
 }) {
   const { t } = useI18n();
+  const [archivedTab, setArchivedTab] = useState(false);
   const [query, setQuery] = useState("");
   const [viewMode, setViewMode] = useState<"grouped" | "timeline">("grouped");
   const [characters, setCharacters] = useState<ComicCharacter[]>([]);
@@ -46,6 +47,7 @@ export function ComicVideoHistory({ open, choose, openEdit, openDramaEdit, picke
   const [previewId, setPreviewId] = useState<string | null>(null);
   const cursor = cursors.at(-1);
   const reload = () => setRefresh(value => value + 1);
+  const showArchived = !picker && archivedTab;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -58,6 +60,8 @@ export function ComicVideoHistory({ open, choose, openEdit, openDramaEdit, picke
   useEffect(() => {
     const controller = new AbortController();
     const params = new URLSearchParams(query);
+    params.set("archived", showArchived ? "true" : "false");
+    if (showArchived) params.delete("adopted");
     if (cursor) params.set("cursor", cursor);
     setPreviewId(null);
     setData(null);
@@ -65,7 +69,7 @@ export function ComicVideoHistory({ open, choose, openEdit, openDramaEdit, picke
       if (!controller.signal.aborted) setData(page);
     }).catch(() => { if (!controller.signal.aborted) setData("error"); });
     return () => controller.abort();
-  }, [cursor, query, refresh]);
+  }, [cursor, query, refresh, showArchived]);
 
   const grouped = (entries: ComicVideoTake[]) => {
     const map = new Map<string, { title: string; dramaTitle?: string; episodeNo?: number | null; takes: ComicVideoTake[] }>();
@@ -83,9 +87,10 @@ export function ComicVideoHistory({ open, choose, openEdit, openDramaEdit, picke
     <VideoTakeCard
       key={take.id}
       take={take}
-      open={() => open(take.seriesId, take.targetId)}
-      choose={() => choose(take.id)}
-      addToEdit={!picker && openEdit ? () => setAddingTake(take) : undefined}
+      archivedView={showArchived}
+      open={showArchived ? undefined : () => open(take.seriesId, take.targetId)}
+      choose={showArchived ? undefined : () => choose(take.id)}
+      addToEdit={!showArchived && !picker && openEdit ? () => setAddingTake(take) : undefined}
       previewOpen={previewId === take.id}
       togglePreview={() => setPreviewId(current => current === take.id ? null : take.id)}
       refresh={reload}
@@ -94,7 +99,19 @@ export function ComicVideoHistory({ open, choose, openEdit, openDramaEdit, picke
 
   return <>
     <header className="comic-heading">
-      <h1>{t(picker ? "选择剪辑片源" : "历史成片")}</h1>
+      <div>
+        <h1>{t(picker ? "选择剪辑片源" : "历史成片")}</h1>
+        {!picker && (
+          <div className="comic-history-tabs" role="tablist" aria-label={t("成片分类")}>
+            <button type="button" role="tab" aria-selected={!archivedTab} onClick={() => {
+              setArchivedTab(false); setCursors([]); setPreviewId(null);
+            }}>{t("全部成片")}</button>
+            <button type="button" role="tab" aria-selected={archivedTab} onClick={() => {
+              setArchivedTab(true); setCursors([]); setPreviewId(null);
+            }}>{t("已归档")}</button>
+          </div>
+        )}
+      </div>
       <div className="comic-actions" role="group" aria-label={t("视图切换")}>
         <button type="button" aria-pressed={viewMode === "grouped"} onClick={() => setViewMode("grouped")}>{t("按剧集分组")}</button>
         <button type="button" aria-pressed={viewMode === "timeline"} onClick={() => setViewMode("timeline")}>{t("纯时间线")}</button>
@@ -111,15 +128,17 @@ export function ComicVideoHistory({ open, choose, openEdit, openDramaEdit, picke
         <option value="">{t("全部角色")}</option>
         {characters.map(c => <option key={c.id} value={c.id}>{c.dramaTitle ? `${c.name}（《${c.dramaTitle}》）` : c.name}</option>)}
       </select></label>
-      <label>{t("采用状态")}<select name="adopted">
-        <option value="">{t("全部")}</option><option value="true">{t("已采用")}</option><option value="false">{t("未采用")}</option>
-      </select></label>
+      {!showArchived && (
+        <label>{t("采用状态")}<select name="adopted">
+          <option value="">{t("全部")}</option><option value="true">{t("已采用")}</option><option value="false">{t("未采用")}</option>
+        </select></label>
+      )}
       <label>{t("完成起始日期")}<input name="after" type="date" /></label>
       <label>{t("完成结束日期")}<input name="before" type="date" /></label>
       <button type="submit">{t("筛选")}</button>
     </form>
     {data === "error" ? <button type="button" onClick={reload}>{t("重新读取")}</button> : data ? <>
-      {!data.entries.length ? <p className="comic-empty">{t("暂无匹配的成片")}</p>
+      {!data.entries.length ? <p className="comic-empty">{t(showArchived ? "暂无已归档的视频版本" : "暂无匹配的成片")}</p>
         : viewMode === "timeline" ? (
           <div className="comic-library-grid">{data.entries.map(renderCard)}</div>
         ) : (

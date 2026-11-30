@@ -110,7 +110,7 @@ export class PgComicEdits {
     return { ...row, timeline: comicTimelineSchema.parse(row.timeline) };
   }
 
-  private async sources(db: ComicQuery, owner: string, takes: string[]): Promise<SourceRow[]> {
+  private async sources(db: ComicQuery, owner: string, takes: string[], excludeArchived = false): Promise<SourceRow[]> {
     if (!takes.length) return [];
     const { rows } = await db.query<SourceRow>(
       `SELECT t.id AS "takeId",t.media_id AS "mediaId",
@@ -132,11 +132,12 @@ export class PgComicEdits {
         JOIN ${cd}.cd_media m ON (m.owner_id,m.id)=(t.owner_id,t.media_id)
         LEFT JOIN ${cd}.cd_clips c ON c.id=t.target_id AND c.series_id=r.series_id AND s.deleted_at IS NULL
         LEFT JOIN ${cd}.cd_takes a ON (a.owner_id,a.id)=(t.owner_id,c.adopted_video_take_id)
-          AND a.status='ready' AND a.video_version IS NOT NULL
+          AND a.status='ready' AND a.video_version IS NOT NULL AND a.archived_at IS NULL AND a.deleted_at IS NULL
         LEFT JOIN ${cd}.cd_media am ON (am.owner_id,am.id)=(a.owner_id,a.media_id)
         WHERE t.owner_id=$1 AND t.id=ANY($2::uuid[]) AND t.status='ready' AND t.video_version IS NOT NULL
+          AND t.deleted_at IS NULL AND ($3::boolean=FALSE OR t.archived_at IS NULL)
           AND m.mime='video/mp4' AND m.duration_ms>0`,
-      [owner, takes],
+      [owner, takes, excludeArchived],
     );
     return rows;
   }
@@ -887,7 +888,7 @@ export class PgComicEdits {
         }
       }
       if (fields.takeId) {
-        const [exact] = await this.sources(db, owner, [fields.takeId]);
+        const [exact] = await this.sources(db, owner, [fields.takeId], true);
         if (!exact) throw new ComicLibraryError("EDIT_SOURCE_UNAVAILABLE", 404);
         initial = [exact];
         seriesId ??= exact.seriesId;
@@ -984,7 +985,7 @@ export class PgComicEdits {
       const row = await this.read(db, owner, id, true);
       if (row.revision !== fields.expectedRevision) throw new ComicEditConflict(row.revision);
       if (row.timeline.video.length >= 200) throw new ComicLibraryError("EDIT_SOURCE_LIMIT", 400);
-      const [exact] = await this.sources(db, owner, [fields.takeId]);
+      const [exact] = await this.sources(db, owner, [fields.takeId], true);
       if (!exact) throw new ComicLibraryError("EDIT_SOURCE_UNAVAILABLE", 404);
       const videoItem = comicVideoItem(randomUUID(), exact);
       const existingOverlays = row.timeline.voice.length + row.timeline.sfx.length

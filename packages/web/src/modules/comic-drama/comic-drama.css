@@ -1753,6 +1753,21 @@ details.comic-edit-card[open] > summary {
   color: var(--accent);
 }
 
+.comic-character-card-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.comic-character-card-heading .comic-library-title {
+  min-width: 0;
+}
+
+.comic-character-card-heading .comic-library-title + button {
+  white-space: nowrap;
+}
+
 .comic-media-well {
   display: grid;
   place-items: center;
@@ -2727,6 +2742,29 @@ div.comic-version-list article {
 .comic-dialogue-remove {
   margin-inline-start: auto;
   color: var(--error);
+}
+
+.comic-dialogue-override {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px dashed var(--border);
+  background: color-mix(in srgb, var(--bg) 56%, var(--bg-card));
+}
+
+.comic-dialogue-override-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.comic-dialogue-override-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .comic-dialogue-pending {
@@ -5988,4 +6026,196 @@ ul.comic-version-list pre {
   width: 100%;
   max-width: 420px;
   height: 36px;
+}
+
+.comic-keyframe-count-box {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-hover);
+}
+
+.comic-keyframe-count-box .comic-actions small {
+  color: var(--text-secondary);
+  font-weight: 550;
+}
+
+.comic-history-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+  padding: 3px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--bg-hover);
+}
+
+.comic-history-tabs button {
+  min-height: 30px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 550;
+  box-shadow: none;
+}
+
+.comic-history-tabs button:hover {
+  color: var(--text);
+}
+
+.comic-history-tabs button[aria-selected="true"] {
+  background: var(--bg-card);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+}
+
+.comic-video-card[data-adopted="true"] {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+}
+
+.comic-video-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.comic-video-card-head > strong {
+  min-width: 0;
+  font-size: 14.5px;
+  line-height: 1.35;
+}
+
+.comic-video-card-head .comic-take-status {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 550;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+
+.comic-video-card-head .comic-take-status[data-state="ready"] {
+  border-color: color-mix(in srgb, var(--cd-jade) 36%, var(--border));
+  background: color-mix(in srgb, var(--cd-jade) 10%, var(--bg-card));
+  color: var(--cd-jade);
+}
+
+.comic-video-card-head .comic-take-status[data-state="running"],
+.comic-video-card-head .comic-take-status[data-state="pending"] {
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--border));
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-card));
+  color: var(--accent);
+}
+
+.comic-video-card-head .comic-take-status[data-state="failed"],
+.comic-video-card-head .comic-take-status[data-state="unknown"] {
+  border-color: color-mix(in srgb, var(--error) 36%, var(--border));
+  background: color-mix(in srgb, var(--error) 10%, var(--bg-card));
+  color: var(--error);
+}
+
+.comic-video-card-meta {
+  display: grid;
+  gap: 3px;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.comic-video-card-footer {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  display: grid;
+  gap: 8px;
+}
+
+.comic-video-primary-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 6px;
+}
+
+.comic-video-primary-actions button {
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 10px;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.comic-video-tool-bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.comic-video-tool-bar button {
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  background: var(--bg-hover);
+  border-color: var(--border);
+  box-shadow: none;
+}
+
+.comic-video-tool-bar button:hover {
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg-card));
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--border));
+}
+
+.comic-video-meta-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+.comic-video-meta-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.comic-video-link-btn {
+  min-height: 0;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: none;
+}
+
+.comic-video-link-btn:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+
+.comic-btn-danger {
+  border-color: color-mix(in srgb, var(--error) 45%, var(--border-input));
+  color: var(--error);
+  background: color-mix(in srgb, var(--error) 6%, var(--bg-card));
+}
+
+.comic-btn-danger:hover {
+  background: color-mix(in srgb, var(--error) 13%, var(--bg-card));
+  border-color: var(--error);
 }

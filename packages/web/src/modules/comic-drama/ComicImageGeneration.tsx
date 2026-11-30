@@ -63,6 +63,7 @@ export function ComicImageGeneration({
   const [batch, setBatch] = useState<ComicImageRequest | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [mode, setMode] = useState(initialMode);
+  const [keyframeCount, setKeyframeCount] = useState<1 | 2 | 3>(1);
   const [replaceAdopted, setReplaceAdopted] = useState(false);
   const [visual, setVisual] = useState<ChosenVideoReference[]>([]);
   const [resultsHighlight, setResultsHighlight] = useState(false);
@@ -88,9 +89,15 @@ export function ComicImageGeneration({
     const target = detail.clips.find(item => item.id === id);
     return target ? `${t("分镜 {0}", [target.ordinal])}${target.draft.scene ? " · " + target.draft.scene : ""}` : t("分镜已被删除");
   };
-  const preview = useCallback(async (ids: string[], overrideMode?: ComicGenerationMode) => {
+  const preview = useCallback(async (
+    ids: string[],
+    overrideMode?: ComicGenerationMode,
+    overrideCount?: 1 | 2 | 3,
+    overrideShotIndex?: number,
+  ) => {
     const targetMode = overrideMode ?? mode;
     const targetIsVideo = targetMode !== "keyframe";
+    const effectiveCount = targetIsVideo ? 1 : (overrideCount ?? keyframeCount);
     if (pending.current || !ids.length) return;
     setLastPreviewIds(ids);
     setQuote(null);
@@ -101,16 +108,20 @@ export function ComicImageGeneration({
       const saved = await getSaved();
       if (!saved || saved.series.id !== scope.id) return;
       const targets = saved.clips.filter(item => ids.includes(item.id)).map(item => ({
-        clipId: item.id, expectedRevision: item.revision, ...(targetIsVideo && replaceAdopted ? { replaceAdopted: true } : {}),
+        clipId: item.id, expectedRevision: item.revision,
+        ...(targetIsVideo && replaceAdopted ? { replaceAdopted: true } : {}),
+        ...(!targetIsVideo && overrideShotIndex !== undefined ? { shotIndex: overrideShotIndex } : {}),
       }));
       if (targets.length !== ids.length) { setError("素材或分镜已更新，请重新询价"); return; }
-      setQuote(await comicGenerationApi.preview(scope, { mode: targetMode, expectedSeriesRevision: saved.series.revision, targets,
+      setQuote(await comicGenerationApi.preview(scope, {
+        mode: targetMode, expectedSeriesRevision: saved.series.revision, targets,
+        ...(!targetIsVideo && effectiveCount > 1 ? { keyframeCount: effectiveCount } : {}),
         ...(targetIsVideo && targetMode !== "from_keyframe" && visual.length
           ? { visualReferences: visual.map(({ kind, materialId, mediaId }) => ({ kind, materialId, mediaId })) } : {}),
       }));
     } catch (reason) { setError(comicGenerationError(reason)); }
     finally { setQuoting(false); pending.current = false; }
-  }, [getSaved, mode, replaceAdopted, scope, visual]);
+  }, [getSaved, keyframeCount, mode, replaceAdopted, scope, visual]);
 
   useEffect(() => {
     if (!quickAction || quickAction.token === lastQuickToken.current || disabled) return;
@@ -291,6 +302,25 @@ export function ComicImageGeneration({
         })}
       </ul>
       {detail.clips.length > 0 && !disabled && <>
+        {!isVideo && (
+          <div className="comic-keyframe-count-box">
+            <div className="comic-actions" role="group" aria-label={t("每分镜生成张数")}>
+              <small>{t("每分镜生成张数")}</small>
+              {([1, 2, 3] as const).map(count => (
+                <button
+                  key={count}
+                  type="button"
+                  aria-pressed={keyframeCount === count}
+                  disabled={quoting}
+                  onClick={() => setKeyframeCount(count)}
+                >
+                  {t("{0} 张", [count])}
+                </button>
+              ))}
+            </div>
+            <p className="comic-generation-note">{t("单张即完整单画幅；需要时可多生成 1 张，最多 3 张。")}</p>
+          </div>
+        )}
         {isVideo && <>
           <p className="comic-generation-note">{videoModel ? t(videoModel.label) : t("请先在剧集设置中选择支持的视频模型")}</p>
           {videoModel && mode !== "edit" && <p className="comic-generation-note">
@@ -322,6 +352,7 @@ export function ComicImageGeneration({
         preview={() => void preview([clip.id])} onSeriesChanged={onSeriesChanged} /> :
         <KeyframeHistory key={clip.id} seriesId={scope.id} clip={clip} origin={clipOrigin} refresh={refresh} disabled={disabled}
           quoting={quoting} preview={() => void preview([clip.id])}
+          previewExtra={shotIndex => void preview([clip.id], "keyframe", 1, shotIndex)}
           onUseForVideo={() => { setMode("from_keyframe"); setBatchNotice(""); }} onSeriesChanged={onSeriesChanged} />)}
       {batch && batch.takes.length > 1 && <BatchStatus key={batch.id} request={batch} label={label} select={select}
         refreshed={() => { setRefresh(value => value + 1); onSeriesChanged?.(); }} />}
@@ -344,9 +375,9 @@ export function ComicImageGeneration({
   </div>;
 }
 
-function KeyframeHistory({ seriesId, clip, origin, refresh, disabled, quoting, preview, onUseForVideo, onSeriesChanged }: {
+function KeyframeHistory({ seriesId, clip, origin, refresh, disabled, quoting, preview, previewExtra, onUseForVideo, onSeriesChanged }: {
   seriesId: string; clip: ComicDramaClip; origin?: ComicClipOrigin; refresh: number; disabled: boolean; quoting: boolean;
-  preview: () => void; onUseForVideo?: () => void; onSeriesChanged?: () => void;
+  preview: () => void; previewExtra?: (shotIndex: number) => void; onUseForVideo?: () => void; onSeriesChanged?: () => void;
 }) {
   const { t, locale } = useI18n();
   const load = useCallback((signal: AbortSignal) => comicGenerationApi.keyframes(seriesId, clip.id, signal), [seriesId, clip.id]);
@@ -371,6 +402,8 @@ function KeyframeHistory({ seriesId, clip, origin, refresh, disabled, quoting, p
   const approved = history.current?.approvedTakeId;
   const approvedMediaId = history.current?.approvedMediaId;
   const selectionRevision = history.current?.selectionRevision ?? clip.selectionRevision ?? 1;
+  const hasActive = history.current?.takes.some(take => ["pending", "running", "recoverable", "unknown"].includes(take.state)) ?? false;
+  const currentRevReadyCount = history.current?.takes.filter(take => take.clipRevision === clip.revision && take.state === "ready").length ?? 0;
   const handleError = (reason: unknown) => {
     setError(comicGenerationError(reason));
     setConflict(reason instanceof ApiClientError && reason.code === "SELECTION_CONFLICT");
@@ -442,10 +475,14 @@ function KeyframeHistory({ seriesId, clip, origin, refresh, disabled, quoting, p
         {(approved || approvedMediaId) && onUseForVideo && (
           <button type="button" onClick={onUseForVideo}>{t("用此首帧生成视频")}</button>
         )}
-        <button type="button" className="primary" onClick={preview} disabled={quoting || history.current?.takes.some(take =>
-          ["pending", "running", "recoverable", "unknown"].includes(take.state))}>
+        <button type="button" className="primary" onClick={preview} disabled={quoting || hasActive}>
           {t("预览首帧费用")}
         </button>
+        {previewExtra && currentRevReadyCount > 0 && currentRevReadyCount < 3 && (
+          <button type="button" onClick={() => previewExtra(currentRevReadyCount)} disabled={quoting || hasActive}>
+            {t("再生成 1 张")}
+          </button>
+        )}
       </div>}
     </header>
     {error && <div className="comic-error" role="alert">
@@ -469,7 +506,12 @@ function KeyframeHistory({ seriesId, clip, origin, refresh, disabled, quoting, p
           const stale = take.clipRevision !== clip.revision;
           return <article className="comic-library-card" key={take.id}>
             {take.mediaId && <MediaPreview openOriginal media={{ id: take.mediaId, hasThumbnail: true, durationMs: null }} title={t("首帧图片")} />}
-            <strong>{take.id === approved && !stale ? t("已确认首帧") : <ComicTakeStatus take={take} />}</strong>
+            <strong>
+              {take.id === approved && !stale ? t("已确认首帧") : <ComicTakeStatus take={take} />}
+              {take.shotIndex != null && clip.draft.shots.length > 1 && (
+                <small className="comic-pill" data-tone="idle">{t("镜头 {0}", [take.shotIndex + 1])}</small>
+              )}
+            </strong>
             <small>{new Date(take.createdAt).toLocaleString(locale)}</small>
             {take.state === "ready" && stale && <small>{t("生成后分镜已修改")}</small>}
             <div className="comic-actions">

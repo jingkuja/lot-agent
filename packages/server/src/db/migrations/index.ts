@@ -153,6 +153,7 @@ export const migrations: Migration[] = [
   volcAssets,
   comicDramaVoices,
   comicDramaCharacterGender,
+  comicDramaVideoTakeArchive,
 ];
 import { marketingShotDurations } from "./0041-marketing-shot-durations.js";
 
@@ -226,3 +227,4 @@ import { comicDramaEditTasks } from "./0108-comic-drama-edit-tasks.js";
 import { volcAssets } from "./0109-volc-assets.js";
 import { comicDramaVoices } from "./0110-comic-drama-voices.js";
 import { comicDramaCharacterGender } from "./0111-comic-drama-character-gender.js";
+import { comicDramaVideoTakeArchive } from "./0112-comic-drama-video-take-archive.js";

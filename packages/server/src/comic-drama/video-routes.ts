@@ -92,6 +92,15 @@ export function createComicVideoRoutes({ repo, media, queue, library, accepting 
     });
     return c.json(await repo.take(owner, take.id), 202);
   });
+  app.post("/video-takes/:id/archive", limit, async c =>
+    c.json(await repo.archive(c.get("userId"), id(c.req.param("id")))));
+  app.post("/video-takes/:id/restore", limit, async c =>
+    c.json(await repo.restore(c.get("userId"), id(c.req.param("id")))));
+  app.delete("/video-takes/:id", async c => {
+    const removed = await repo.removeArchived(c.get("userId"), id(c.req.param("id")));
+    if (removed?.key) await repo.purgeDeletedFile({ id: removed.id, key: removed.key }, key => media.removeRenderFile(key));
+    return c.json({ ok: true });
+  });
   app.post("/video-takes/:id/frame", limit, async c => {
     const body = comicFrameSaveSchema.safeParse(await c.req.json().catch(() => null));
     if (!body.success) return c.json({ code: "INVALID_INPUT" }, 400);

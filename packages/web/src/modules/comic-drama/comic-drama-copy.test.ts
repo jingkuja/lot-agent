@@ -28,6 +28,12 @@ describe("comic-drama error copy and trilingual i18n coverage", () => {
       .toBe("当前剧集暂无剧本内容，请先编写或生成剧本");
     expect(comicRenderError("RENDER_LIMIT")).toBe("导出最多支持 5 分钟、60 段视频及 240 条音频");
     expect(comicRenderError("RENDER_DISK_SPACE_LOW")).toBe("导出临时磁盘空间不足，请稍后重试或清理磁盘空间");
+    expect(comicGenerationError(new ApiClientError("busy", 409, "TAKE_NOT_ARCHIVABLE")))
+      .toBe("进行中的任务暂不可归档，请等待结束或停止后再归档");
+    expect(comicGenerationError(new ApiClientError("not-arch", 409, "TAKE_NOT_ARCHIVED")))
+      .toBe("请先归档该视频版本后再永久删除");
+    expect(comicGenerationError(new ApiClientError("in-use", 409, "TAKE_IN_USE")))
+      .toBe("该视频正在剪辑工程或导出任务中使用，无法永久删除");
 
     const requiredKeys = [
       "费用待核实",
@@ -379,12 +385,31 @@ describe("comic-drama error copy and trilingual i18n coverage", () => {
       "全集预合成定轴",
       "预合成配音并定轴",
       "轨源隔离",
+      "轨源隔离 · 原视频人声已静音（当前无叠加配音，可恢复对齐清晰干声或切回模型同步音轨）",
       "切回模型同步音轨",
       "复用对齐清晰干声（静音原声）",
+      "恢复对齐清晰干声",
+      "单句改配",
+      "收起改配",
+      "音频驱动片段建议直接复用上方对齐干声（免费且贴合口型）。单句重配将按模型网关另行计费、可能影响口型，并在加入配音轨时自动静音原声。",
       "Seedance 2.0 / MiniMax H3 不支持仅单传音频，请至少保留角色、场景参考图或确认首帧后再生成",
       "已选择「音频驱动」模式，请先执行「预合成配音并定轴」生成参考干声",
       "台词内容或语速已改动，当前预合成音频已过期，请重新预合成定轴",
       "分镜时长 {0} 秒不足以容纳 {1} 秒实测语音（含 ≥0.5s 余量建议 {2} 秒）",
+      "每分镜生成张数",
+      "单张即完整单画幅；需要时可多生成 1 张，最多 3 张。",
+      "再生成 1 张",
+      "镜头 {0}",
+      "进行中的任务暂不可归档，请等待结束或停止后再归档",
+      "请先归档该视频版本后再永久删除",
+      "该视频正在剪辑工程或导出任务中使用，无法永久删除",
+      "成片分类",
+      "全部成片",
+      "暂无已归档的视频版本",
+      "永久删除",
+      "归档于 {0}",
+      "该版本当前为已采用版本，归档后将取消采用状态，可在历史成片的「已归档」中还原。确认归档？",
+      "确定永久删除该视频版本吗？删除后无法恢复，对应视频文件将一并清理。",
     ];
     for (const key of requiredKeys) {
       expect(messages[key]?.en).toBeTruthy();

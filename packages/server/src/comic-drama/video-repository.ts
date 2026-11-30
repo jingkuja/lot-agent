@@ -19,6 +19,7 @@ const videoColumns = `${takeColumns},r.series_id AS "seriesId",s.drama_id AS "dr
   c.selection_revision AS "clipSelectionRevision",
   t.video_version AS version,t.input->>'modelId' AS "modelId",
   coalesce(m.duration_ms,(t.input->>'durationMs')::int) AS "durationMs",t.completed_at AS "completedAt",
+  t.archived_at AS "archivedAt",
   coalesce(c.keyframe_media_id, kt.media_id) AS "posterMediaId",
   coalesce(t.input->>'audioMode', CASE WHEN EXISTS (
     SELECT 1 FROM jsonb_array_elements(coalesce(t.input->'timedReferences','[]'::jsonb)) tr WHERE tr->>'kind'='audio'
@@ -170,28 +171,34 @@ export class PgComicVideo {
     if (!exists.rowCount) libraryMissing();
     const { rows } = await this.pool.query<ComicVideoTake>(`SELECT ${videoColumns} ${joinVideos}
       WHERE t.owner_id=$1 AND r.series_id=$2 AND t.target_id=$3 AND t.video_version IS NOT NULL
+        AND t.archived_at IS NULL AND t.deleted_at IS NULL
       ORDER BY (c.adopted_video_take_id IS NOT DISTINCT FROM t.id) DESC,t.video_version DESC LIMIT 30`, [owner, seriesId, clipId]);
     return rows;
   }
 
   async history(owner: string, filter: {
-    seriesId?: string; seriesQuery?: string; adopted?: "true" | "false"; characterId?: string; after?: string; before?: string; cursor?: string;
+    seriesId?: string; seriesQuery?: string; adopted?: "true" | "false"; archived?: "true" | "false";
+    characterId?: string; after?: string; before?: string; cursor?: string;
   }): Promise<ComicVideoHistory> {
     const [stamp, id, extra] = filter.cursor?.split(",") ?? [];
     if (filter.cursor && (extra !== undefined || !stamp || !Number.isFinite(Date.parse(stamp)) || !comicDramaIdSchema.safeParse(id).success)) {
       throw new ComicLibraryError("INVALID_CURSOR", 400);
     }
     if (filter.after && filter.before && Date.parse(filter.after) > Date.parse(filter.before)) throw new ComicLibraryError("INVALID_INPUT", 400);
+    const archived = filter.archived === "true";
+    const orderCol = archived ? "t.archived_at" : "t.completed_at";
     const pageLimit = 30;
-    const { rows } = await this.pool.query<ComicVideoTake & { stamp: string }>(`SELECT ${videoColumns},t.completed_at::text AS stamp ${joinVideos}
-      WHERE t.owner_id=$1 AND t.status='ready' AND t.video_version IS NOT NULL AND ($2::uuid IS NULL OR r.series_id=$2)
+    const { rows } = await this.pool.query<ComicVideoTake & { stamp: string }>(`SELECT ${videoColumns},${orderCol}::text AS stamp ${joinVideos}
+      WHERE t.owner_id=$1 AND t.video_version IS NOT NULL AND t.deleted_at IS NULL
+      AND ${archived ? "t.archived_at IS NOT NULL" : "t.status='ready' AND t.archived_at IS NULL"}
+      AND ($2::uuid IS NULL OR r.series_id=$2)
       AND ($3::boolean IS NULL OR coalesce(c.adopted_video_take_id=t.id,false)=$3)
-      AND ($4::timestamptz IS NULL OR t.completed_at>=$4) AND ($5::timestamptz IS NULL OR t.completed_at<$5)
+      AND ($4::timestamptz IS NULL OR ${orderCol}>=$4) AND ($5::timestamptz IS NULL OR ${orderCol}<$5)
       AND ($8='' OR strpos(lower(s.title),lower($8))>0 OR strpos(lower(coalesce(d.title,'')),lower($8))>0)
       AND ($9::text IS NULL OR coalesce(c.draft->'cast','[]'::jsonb) @> jsonb_build_array(jsonb_build_object('characterId',$9::text))
         OR coalesce(t.input->'references','[]'::jsonb) @> jsonb_build_array(jsonb_build_object('characterId',$9::text)))
-      AND ($6::timestamptz IS NULL OR (t.completed_at,t.id)<($6,$7::uuid)) ORDER BY t.completed_at DESC,t.id DESC LIMIT $10`,
-    [owner, filter.seriesId ?? null, filter.adopted ?? null, filter.after ?? null, filter.before ?? null,
+      AND ($6::timestamptz IS NULL OR (${orderCol},t.id)<($6,$7::uuid)) ORDER BY ${orderCol} DESC,t.id DESC LIMIT $10`,
+    [owner, filter.seriesId ?? null, archived ? null : (filter.adopted ?? null), filter.after ?? null, filter.before ?? null,
       stamp ?? null, id ?? null, filter.seriesQuery ?? "", filter.characterId ?? null, pageLimit + 1]);
     const last = rows[pageLimit - 1];
     return {
@@ -220,7 +227,8 @@ export class PgComicVideo {
         SET adopted_video_take_id=t.id, selection_revision=c.selection_revision+1
         FROM ${tables}.cd_takes t JOIN ${tables}.cd_generation_requests r ON (r.owner_id,r.id)=(t.owner_id,t.request_id)
         WHERE r.owner_id=$1 AND r.series_id=$2 AND c.series_id=$2 AND c.id=$3 AND t.target_id=c.id AND t.id=$4
-        AND t.status='ready' AND t.video_version IS NOT NULL AND c.revision=$5 AND c.selection_revision=$6
+        AND t.status='ready' AND t.video_version IS NOT NULL AND t.archived_at IS NULL AND t.deleted_at IS NULL
+        AND c.revision=$5 AND c.selection_revision=$6
         RETURNING c.selection_revision AS "selectionRevision"`,
       [owner, seriesId, clipId, takeId, revision, expectedSelectionRevision]);
       if (!rows[0]) throw new ComicLibraryError("VIDEO_STALE_OR_UNAVAILABLE", 409);
@@ -230,14 +238,136 @@ export class PgComicVideo {
 
   async take(owner: string, id: string) {
     const { rows } = await this.pool.query<ComicVideoTake & { taskId: string }>(`SELECT ${videoColumns},job.id AS "taskId" ${joinVideos}
-      WHERE t.owner_id=$1 AND t.id=$2 AND t.video_version IS NOT NULL`, [owner, id]);
+      WHERE t.owner_id=$1 AND t.id=$2 AND t.video_version IS NOT NULL AND t.deleted_at IS NULL`, [owner, id]);
     return rows[0] ?? libraryMissing();
   }
 
   async receipt(owner: string, id: string): Promise<ComicVideoReceipt> {
     const { rows } = await this.pool.query<ComicVideoReceipt>(`SELECT ${receiptColumns} FROM ${tables}.cd_takes t
-      WHERE t.owner_id=$1 AND t.id=$2 AND t.video_version IS NOT NULL`, [owner, id]);
+      WHERE t.owner_id=$1 AND t.id=$2 AND t.video_version IS NOT NULL AND t.deleted_at IS NULL`, [owner, id]);
     return rows[0] ?? libraryMissing();
+  }
+
+  async archive(owner: string, id: string): Promise<ComicVideoTake> {
+    await libraryTransaction(this.pool, async db => {
+      const { rows: [row] } = await db.query<{ status: string; targetId: string; archivedAt: Date | null }>(
+        `SELECT status, target_id AS "targetId", archived_at AS "archivedAt"
+         FROM ${tables}.cd_takes
+         WHERE owner_id=$1 AND id=$2 AND video_version IS NOT NULL AND deleted_at IS NULL FOR UPDATE`,
+        [owner, id],
+      );
+      if (!row) libraryMissing();
+      if (!["ready", "failed", "cancelled", "released"].includes(row.status)) {
+        throw new ComicLibraryError("TAKE_NOT_ARCHIVABLE", 409);
+      }
+      if (row.archivedAt) return;
+      await db.query(`UPDATE ${tables}.cd_takes SET archived_at=now() WHERE owner_id=$1 AND id=$2`, [owner, id]);
+      const { rows: [clip] } = await db.query<{ id: string }>(
+        `SELECT id FROM ${tables}.cd_clips WHERE id=$1 AND adopted_video_take_id=$2 FOR UPDATE`,
+        [row.targetId, id],
+      );
+      if (clip) {
+        await db.query(
+          `UPDATE ${tables}.cd_clips SET adopted_video_take_id=NULL, selection_revision=selection_revision+1
+           WHERE id=$1 AND adopted_video_take_id=$2`,
+          [row.targetId, id],
+        );
+      }
+    });
+    return this.take(owner, id);
+  }
+
+  async restore(owner: string, id: string): Promise<ComicVideoTake> {
+    await libraryTransaction(this.pool, async db => {
+      const { rows: [row] } = await db.query<{ archivedAt: Date | null }>(
+        `SELECT archived_at AS "archivedAt" FROM ${tables}.cd_takes
+         WHERE owner_id=$1 AND id=$2 AND video_version IS NOT NULL AND deleted_at IS NULL FOR UPDATE`,
+        [owner, id],
+      );
+      if (!row) libraryMissing();
+      if (row.archivedAt) {
+        await db.query(`UPDATE ${tables}.cd_takes SET archived_at=NULL WHERE owner_id=$1 AND id=$2`, [owner, id]);
+      }
+    });
+    return this.take(owner, id);
+  }
+
+  async removeArchived(owner: string, id: string): Promise<{ id: string; key: string | null } | null> {
+    return libraryTransaction(this.pool, async db => {
+      const { rows: [row] } = await db.query<{
+        mediaId: string | null; archivedAt: Date | null; deletedAt: Date | null; deletedStorageKey: string | null;
+      }>(
+        `SELECT media_id AS "mediaId", archived_at AS "archivedAt", deleted_at AS "deletedAt",
+           deleted_storage_key AS "deletedStorageKey"
+         FROM ${tables}.cd_takes WHERE owner_id=$1 AND id=$2 AND video_version IS NOT NULL FOR UPDATE`,
+        [owner, id],
+      );
+      if (!row) libraryMissing();
+      if (row.deletedAt) return row.deletedStorageKey ? { id, key: row.deletedStorageKey } : null;
+      if (!row.archivedAt) throw new ComicLibraryError("TAKE_NOT_ARCHIVED", 409);
+
+      const editRef = await db.query(
+        `SELECT 1 FROM ${tables}.cd_edit_takes WHERE owner_id=$1 AND take_id=$2 LIMIT 1`,
+        [owner, id],
+      );
+      if (editRef.rowCount) throw new ComicLibraryError("TAKE_IN_USE", 409);
+
+      const activeRenderRef = await db.query(
+        `SELECT 1 FROM ${tables}.cd_render_takes rt
+         JOIN ${tables}.cd_renders r ON (r.owner_id, r.id)=(rt.owner_id, rt.render_id)
+         WHERE rt.owner_id=$1 AND rt.take_id=$2 AND r.media_id IS NULL AND r.deleted_at IS NULL LIMIT 1`,
+        [owner, id],
+      );
+      if (activeRenderRef.rowCount) throw new ComicLibraryError("TAKE_IN_USE", 409);
+
+      await db.query(
+        `DELETE FROM ${tables}.cd_render_takes rt USING ${tables}.cd_renders r
+         WHERE (r.owner_id, r.id)=(rt.owner_id, rt.render_id)
+           AND rt.owner_id=$1 AND rt.take_id=$2 AND (r.media_id IS NOT NULL OR r.deleted_at IS NOT NULL)`,
+        [owner, id],
+      );
+      await db.query(`UPDATE ${tables}.cd_clips SET adopted_video_take_id=NULL WHERE adopted_video_take_id=$1`, [id]);
+      await db.query(`UPDATE ${tables}.cd_takes SET media_id=NULL, deleted_at=now() WHERE owner_id=$1 AND id=$2`, [owner, id]);
+      if (!row.mediaId) return null;
+
+      await db.query("SAVEPOINT take_output");
+      const { rows: [output] } = await db.query<{ key: string }>(
+        `DELETE FROM ${tables}.cd_media m
+         WHERE m.owner_id=$1 AND m.id=$2 AND m.mime='video/mp4' AND m.storage_key=m.id::text||'.mp4'
+           AND NOT EXISTS (SELECT 1 FROM ${tables}.cd_clips c WHERE c.keyframe_media_id=m.id)
+           AND NOT EXISTS (SELECT 1 FROM ${tables}.cd_style_presets s WHERE (s.owner_id,s.media_id)=(m.owner_id,m.id))
+           AND NOT EXISTS (SELECT 1 FROM ${tables}.cd_speech_attempts a WHERE a.media_id=m.id)
+         RETURNING m.storage_key AS key`,
+        [owner, row.mediaId],
+      ).catch(async error => {
+        if (error.code !== "23503") throw error;
+        await db.query("ROLLBACK TO SAVEPOINT take_output");
+        return { rows: [] };
+      });
+      if (!output) return null;
+      await db.query(`UPDATE ${tables}.cd_takes SET deleted_storage_key=$3 WHERE owner_id=$1 AND id=$2`, [owner, id, output.key]);
+      return { id, key: output.key };
+    });
+  }
+
+  async purgeDeletedFile(file: { id: string; key: string }, removeFile: (key: string) => Promise<void>) {
+    try {
+      await removeFile(file.key);
+      await this.pool.query(
+        `UPDATE ${tables}.cd_takes SET deleted_storage_key=NULL WHERE id=$1 AND deleted_storage_key=$2`,
+        [file.id, file.key],
+      );
+    } catch {
+      console.warn("[comic-drama] video take file cleanup deferred", { takeId: file.id });
+    }
+  }
+
+  async purgeDeletedFiles(removeFile: (key: string) => Promise<void>) {
+    const { rows } = await this.pool.query<{ id: string; key: string }>(
+      `SELECT id, deleted_storage_key AS key FROM ${tables}.cd_takes
+       WHERE deleted_storage_key IS NOT NULL ORDER BY deleted_at, id LIMIT 100`,
+    );
+    for (const file of rows) await this.purgeDeletedFile(file, removeFile);
   }
 
   async cancel(owner: string, id: string, taskId: string) {
@@ -391,6 +521,10 @@ export class PgComicVideo {
     if (!Number.isFinite(value)) return;
     await this.pool.query(`UPDATE ${tables}.cd_takes SET progress=greatest(progress,$3)
       WHERE owner_id=$1 AND id=$2 AND status='running'`, [owner, id, Math.min(98, Math.max(1, Math.floor(value)))]);
+  }
+
+  async touchTask(taskId: string) {
+    await this.pool.query("UPDATE tasks SET updated_at=now() WHERE id=$1 AND status='running'", [taskId]);
   }
 
   async mark(owner: string, id: string, status: Extract<ComicTakeState, "recoverable" | "failed">, code: string) {

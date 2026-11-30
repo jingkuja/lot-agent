@@ -269,6 +269,7 @@ export function ComicEditWorkspace({
       takeId, mediaId: take.mediaId!, version: take.version, durationMs: take.durationMs,
       seriesId: take.seriesId, seriesTitle: take.seriesTitle, aspectRatio: draft.timeline.aspectRatio,
       clipId: take.targetId, scene: take.scene, adopted: null, audioMode: take.audioMode,
+      preTts: take.preTts ?? null,
     }]);
     apply({ ...draft.timeline, video: [...draft.timeline.video, added] });
     setSelected(added.id);

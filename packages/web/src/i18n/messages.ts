@@ -6218,4 +6218,47 @@ export const messages: Record<string, { en: string; id: string }> = {
   },
   "切回模型同步音轨": { "en": "Use model synced audio", "id": "Pakai audio sinkron model" },
   "复用对齐清晰干声（静音原声）": { "en": "Reuse aligned dry TTS (mute video)", "id": "Pakai TTS kering selaras (bisukan video)" },
+  "轨源隔离 · 原视频人声已静音（当前无叠加配音，可恢复对齐清晰干声或切回模型同步音轨）": {
+    "en": "Track isolated · original video audio muted (no voice overlay; restore aligned dry TTS or switch to model synced audio)",
+    "id": "Trek terisolasi · suara video asli dibisukan (tanpa trek suara; pulihkan TTS kering atau ganti ke audio model)",
+  },
+  "恢复对齐清晰干声": { "en": "Restore aligned dry TTS", "id": "Pulihkan TTS kering selaras" },
+  "单句改配": { "en": "Re-dub line", "id": "Sulih ulang baris" },
+  "收起改配": { "en": "Hide re-dub", "id": "Tutup sulih ulang" },
+  "音频驱动片段建议直接复用上方对齐干声（免费且贴合口型）。单句重配将按模型网关另行计费、可能影响口型，并在加入配音轨时自动静音原声。": {
+    "en": "For audio-driven clips, reusing the aligned dry TTS above is free and lip-synced. Re-dubbing a single line incurs new gateway charges, may affect lip sync, and automatically mutes original video audio when added.",
+    "id": "Untuk klip berbasis audio, pakai TTS kering selaras di atas (gratis & sinkron bibir). Sulih ulang satu baris dikenai biaya gateway baru, dapat memengaruhi sinkron bibir, dan otomatis membisukan suara asli video saat ditambahkan.",
+  },
+  "每分镜生成张数": {"en": "Images per shot", "id": "Gambar per adegan"},
+  "单张即完整单画幅；需要时可多生成 1 张，最多 3 张。": {
+    "en": "Each image is one full single frame; generate 1 more if needed, up to 3.",
+    "id": "Setiap gambar adalah satu bingkai penuh; buat 1 lagi jika perlu, maksimal 3.",
+  },
+  "再生成 1 张": {"en": "Generate 1 more", "id": "Buat 1 lagi"},
+  "镜头 {0}": {"en": "Shot {0}", "id": "Bidikan {0}"},
+  "进行中的任务暂不可归档，请等待结束或停止后再归档": {
+    "en": "Active tasks cannot be archived yet; wait until finished or cancel first",
+    "id": "Tugas yang sedang berjalan belum bisa diarsipkan; tunggu selesai atau batalkan dulu",
+  },
+  "请先归档该视频版本后再永久删除": {
+    "en": "Archive this video version before permanently deleting it",
+    "id": "Arsipkan versi video ini terlebih dahulu sebelum menghapusnya permanen",
+  },
+  "该视频正在剪辑工程或导出任务中使用，无法永久删除": {
+    "en": "This video is used in an edit project or export job and cannot be permanently deleted",
+    "id": "Video ini sedang digunakan di proyek suntingan atau ekspor sehingga tidak bisa dihapus permanen",
+  },
+  "成片分类": {"en": "Clip category", "id": "Kategori klip"},
+  "全部成片": {"en": "All clips", "id": "Semua klip"},
+  "暂无已归档的视频版本": {"en": "No archived video versions", "id": "Belum ada versi video yang diarsipkan"},
+  "永久删除": {"en": "Delete permanently", "id": "Hapus permanen"},
+  "归档于 {0}": {"en": "Archived on {0}", "id": "Diarsipkan pada {0}"},
+  "该版本当前为已采用版本，归档后将取消采用状态，可在历史成片的「已归档」中还原。确认归档？": {
+    "en": "This version is currently adopted. Archiving clears adoption and can be restored from Archived in Video History. Continue?",
+    "id": "Versi ini sedang dipakai. Mengarsipkan akan membatalkan status terpakai dan dapat dipulihkan dari tab Diarsipkan di Riwayat Video. Lanjutkan?",
+  },
+  "确定永久删除该视频版本吗？删除后无法恢复，对应视频文件将一并清理。": {
+    "en": "Permanently delete this video version? This cannot be undone and the video file will be removed.",
+    "id": "Hapus versi video ini secara permanen? Tindakan ini tidak bisa dibatalkan dan berkas videonya akan ikut dihapus.",
+  },
 };

@@ -445,6 +445,7 @@ export class PgComicDramaRepository implements ComicDramaRepository {
            WHERE c.series_id=s.id AND EXISTS (
              SELECT 1 FROM lot_comic_drama.cd_takes t
              WHERE t.owner_id=s.owner_id AND t.target_id=c.id AND t.video_version IS NOT NULL AND t.status='ready'
+               AND t.archived_at IS NULL AND t.deleted_at IS NULL
            )) AS "completedCount",
          (SELECT count(DISTINCT t.target_id)::int FROM lot_comic_drama.cd_takes t
            JOIN lot_comic_drama.cd_generation_requests gr ON (gr.owner_id,gr.id)=(t.owner_id,t.request_id)
@@ -529,11 +530,14 @@ export class PgComicDramaRepository implements ComicDramaRepository {
           ORDER BY t.created_at DESC, t.id DESC LIMIT 1) AS "latestImageState",
         (SELECT t.status FROM lot_comic_drama.cd_takes t
           WHERE t.owner_id=$1 AND t.target_id=c.id AND t.video_version IS NOT NULL
+            AND t.archived_at IS NULL AND t.deleted_at IS NULL
           ORDER BY t.video_version DESC LIMIT 1) AS "latestVideoState",
         (SELECT count(*)::int FROM lot_comic_drama.cd_takes t
-          WHERE t.owner_id=$1 AND t.target_id=c.id AND t.video_version IS NOT NULL) AS "videoTakeCount",
+          WHERE t.owner_id=$1 AND t.target_id=c.id AND t.video_version IS NOT NULL
+            AND t.archived_at IS NULL AND t.deleted_at IS NULL) AS "videoTakeCount",
         (SELECT count(*)::int FROM lot_comic_drama.cd_takes t
-          WHERE t.owner_id=$1 AND t.target_id=c.id AND t.video_version IS NOT NULL AND t.status='ready') AS "readyVideoCount",
+          WHERE t.owner_id=$1 AND t.target_id=c.id AND t.video_version IS NOT NULL AND t.status='ready'
+            AND t.archived_at IS NULL AND t.deleted_at IS NULL) AS "readyVideoCount",
         av.video_version AS "adoptedVersion",
         av.media_id AS "adoptedMediaId",
         (av.input->>'clipRevision')::int AS "adoptedClipRev",
@@ -781,6 +785,7 @@ export class PgComicDramaRepository implements ComicDramaRepository {
              WHERE c.series_id=s.id AND EXISTS (
                SELECT 1 FROM lot_comic_drama.cd_takes t
                WHERE t.owner_id=s.owner_id AND t.target_id=c.id AND t.video_version IS NOT NULL AND t.status='ready'
+                 AND t.archived_at IS NULL AND t.deleted_at IS NULL
              )) AS "completedCount",
            (SELECT count(DISTINCT t.target_id)::int FROM lot_comic_drama.cd_takes t
              JOIN lot_comic_drama.cd_generation_requests gr ON (gr.owner_id,gr.id)=(t.owner_id,t.request_id)
@@ -1162,6 +1167,7 @@ export class PgComicDramaRepository implements ComicDramaRepository {
             WHERE c.series_id=series.id AND EXISTS (
               SELECT 1 FROM lot_comic_drama.cd_takes t
               WHERE t.owner_id=series.owner_id AND t.target_id=c.id AND t.video_version IS NOT NULL AND t.status='ready'
+                AND t.archived_at IS NULL AND t.deleted_at IS NULL
             )) AS "completedCount",
           (SELECT count(DISTINCT t.target_id)::int FROM lot_comic_drama.cd_takes t
             JOIN lot_comic_drama.cd_generation_requests gr ON (gr.owner_id,gr.id)=(t.owner_id,t.request_id)

@@ -55,6 +55,9 @@ export const comicGenerationApi = {
       { takeId, expectedClipRevision, expectedSelectionRevision }),
   videoAction: (id: string, action: "cancel" | "release" | "recover") =>
     post<ComicVideoTake>(`/video-takes/${id}/${action}`, action === "release" ? { acknowledgePossibleCharge: true } : {}),
+  archiveVideoTake: (id: string) => post<ComicVideoTake>(`/video-takes/${id}/archive`, {}),
+  restoreVideoTake: (id: string) => post<ComicVideoTake>(`/video-takes/${id}/restore`, {}),
+  deleteVideoTake: (id: string) => request<{ ok: true }>(`${root}/video-takes/${id}`, { method: "DELETE" }),
   receipt: (id: string, signal?: AbortSignal) => request<ComicVideoReceipt>(root + `/video-takes/${id}/receipt`, { signal }),
   saveFrame: (id: string, data: ComicFrameSaveRequest, signal?: AbortSignal) => post<unknown>(`/video-takes/${id}/frame`, data, signal),
 };

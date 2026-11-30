@@ -237,7 +237,8 @@ async function main() {
   const genDeps = async (
     mediaType: "image" | "video",
     job: { id: string; userId: string; input: Record<string, unknown> },
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    heartbeat?: () => void,
   ): Promise<RunJobDeps> => {
     const base = mediaType === "image" ? genConfig.image : genConfig.video;
     const maxBytes = mediaType === "image" ? IMAGE_MAX_BYTES : VIDEO_MAX_BYTES;
@@ -301,6 +302,7 @@ async function main() {
       modelId: mediaType === "video" ? model : base.modelId,
       vendorModel: model,
       signal,
+      heartbeat,
     };
   };
 
@@ -353,20 +355,21 @@ async function main() {
 
   queue.process("image.generate", async (job, ctl) => {
     const j = { id: job.id, userId: job.userId, input: job.input as Record<string, unknown> };
-    return runGenerationJob(await genDeps("image", j, ctl.signal), j, "image");
+    return runGenerationJob(await genDeps("image", j, ctl.signal, ctl.heartbeat), j, "image");
   });
   // 重做 / 补齐 on a finished image set: the redone images go back into the same message.
   queue.process(IMAGE_REDO_TASK, async (job, ctl) => {
     const j = { id: job.id, userId: job.userId, input: job.input as Record<string, unknown> };
-    return runImageSetRedo(await genDeps("image", j, ctl.signal), j);
+    return runImageSetRedo(await genDeps("image", j, ctl.signal, ctl.heartbeat), j);
   });
   queue.process("video.generate", async (job, ctl) => {
     const j = { id: job.id, userId: job.userId, input: job.input as Record<string, unknown> };
-    return runGenerationJob(await genDeps("video", j, ctl.signal), j, "video");
+    return runGenerationJob(await genDeps("video", j, ctl.signal, ctl.heartbeat), j, "video");
   });
   const { segments: segmentConcurrency } = marketingQueueLimits();
   queue.process("marketing.video", async (job, ctl) => runMarketingVideo({
-    db, dataRoot: resolve(ROOT, "data"), segmentConcurrency, uploads: uploadStorage, generation: (child, signal) => genDeps("video", child, signal),
+    db, dataRoot: resolve(ROOT, "data"), segmentConcurrency, uploads: uploadStorage,
+    generation: (child, signal) => genDeps("video", child, signal, ctl.heartbeat),
   }, { id: job.id, userId: job.userId, input: job.input as Record<string, unknown> }, ctl.signal));
   const comicMedia = new ComicMediaLibrary(resolve(ROOT, "data/comic-drama"), new PgComicLibrary(db.pool));
   queue.process(COMIC_RENDER_TASK, (job, ctl) => runComicRender(db.pool, comicMedia, job, ctl.signal, ctl.heartbeat));
@@ -380,6 +383,7 @@ async function main() {
   }, job, ctl.signal));
   queue.process(COMIC_VIDEO_TASK, (job, ctl) => runComicVideoGeneration({
     pool: db.pool, media: comicMedia,
+    heartbeat: ctl.heartbeat,
     checkCredits: createComicVideoCreditCheck(db, tokenhub, managedKeysEnabled),
     provider: async (owner, model) => {
       const apiKey = await db.getUserApiKey(owner, managedKeysEnabled);

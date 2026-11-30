@@ -48,6 +48,9 @@ const errors: Record<string, string> = {
   VIDEO_STALE_OR_UNAVAILABLE: "视频版本或分镜已变化，请重新读取",
   TAKE_NOT_CANCELLABLE: "此项已结束，请刷新状态",
   TAKE_NOT_RELEASABLE: "暂不能释放此项，请等待任务结束",
+  TAKE_NOT_ARCHIVABLE: "进行中的任务暂不可归档，请等待结束或停止后再归档",
+  TAKE_NOT_ARCHIVED: "请先归档该视频版本后再永久删除",
+  TAKE_IN_USE: "该视频正在剪辑工程或导出任务中使用，无法永久删除",
 };
 export function comicGenerationError(error: unknown) {
   return error instanceof ApiClientError && error.code ? errors[error.code] ?? libraryError(error) : libraryError(error);

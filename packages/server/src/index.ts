@@ -83,6 +83,7 @@ import { createComicLibraryRoutes } from "./comic-drama/library-routes.js";
 import { createComicDramaRoutes } from "./comic-drama/routes.js";
 import { createComicGenerationRoutes, createComicSeriesPreviewer } from "./comic-drama/generation-routes.js";
 import { PgComicGeneration } from "./comic-drama/generation-repository.js";
+import { PgComicVideo } from "./comic-drama/video-repository.js";
 import { PgComicEdits } from "./comic-drama/edit-repository.js";
 import { ComicEditSpeech } from "./comic-drama/edit-speech.js";
 import { PgComicRenders } from "./comic-drama/render-repository.js";
@@ -100,7 +101,8 @@ import { registerAgentExtension } from "./services/agent-extensions.js";
 import { createComicEditRoutes } from "./comic-drama/edit-routes.js";
 import { createComicVoiceRoutes } from "./comic-drama/voice-routes.js";
 import { ComicVoices } from "./comic-drama/voices.js";
-import { quoteComicImageCatalogPrice, quoteComicVideoPrices } from "./comic-drama/pricing.js";
+import { quoteComicImageCatalogPrice, quoteComicImageGatewayPrice, quoteComicVideoPrices } from "./comic-drama/pricing.js";
+import { lookupPricing } from "./models/catalog.js";
 import { startComicSettlementSync } from "./comic-drama/settlement.js";
 import { TokenhubBillingLogs } from "./tokenhub/billing-logs.js";
 import { createProductRoutes } from "./routes/product.js";
@@ -490,6 +492,7 @@ async function main() {
     purgeDeletedRenders: async () => {
       await purgeEphemeralPreviews();
       await comicRenders.purgeDeletedFiles(key => comicMedia.removeRenderFile(key));
+      await new PgComicVideo(service.db.pool).purgeDeletedFiles(key => comicMedia.removeRenderFile(key));
     },
   });
   const ephemeralSweepTimer = setInterval(() => {
@@ -515,10 +518,18 @@ async function main() {
       return { key, catalog };
     };
     const series = new PgComicDramaRepository(service.db.pool);
-    const quoteComicImagePrice = async (owner: string, modelId?: string) => {
-      const [{ catalog }, prefs] = await Promise.all([comicModelCatalog(owner), comicSettings.getPreferences(owner)]);
+    const quoteComicImagePrice = async (owner: string, modelId?: string, options?: { size?: string; signal?: AbortSignal }) => {
+      const [{ key, catalog }, prefs] = await Promise.all([
+        comicModelCatalog(owner, options?.signal),
+        comicSettings.getPreferences(owner),
+      ]);
       const chosen = selectComicImageModel(catalog?.image ?? [], prefs.defaultImageModel);
-      return chosen && (!modelId || chosen === modelId) ? quoteComicImageCatalogPrice(service.modelCatalog, chosen) : null;
+      if (!chosen || (modelId && chosen !== modelId)) return null;
+      if (key) {
+        const live = await quoteComicImageGatewayPrice(service.tokenhub, billing, key, chosen, options);
+        if (live) return live;
+      }
+      return quoteComicImageCatalogPrice(service.modelCatalog, chosen);
     };
     const canSelectComicVideo = async (owner: string, model: string) => {
       if (!comicVideoModel(model)) return false;
@@ -666,15 +677,31 @@ async function main() {
             videoModels: catalog?.video.filter(model => comicVideoModel(model.id)).map(model => model.id) ?? [],
             predict: async (usage, deadline) => {
               if (!key) throw new Error("MODEL_AUTH_REQUIRED");
-              const [estimate, rate] = await Promise.all([
-                predictModelCost({
-                  listModels: () => videoCatalog ??= service.tokenhub.listModels(key, deadline),
-                  estimateModelCost: service.tokenhub.estimateModelCost.bind(service.tokenhub),
-                }, key, usage, deadline),
-                yuanRate ??= billing.usdToCnyRate(deadline),
-              ]);
-              // The estimator returns base quota points. Match the yuan basis used by the comic cost display.
-              return { ...estimate, estimatedPoints: estimate.estimatedPoints * rate };
+              try {
+                const [estimate, rate] = await Promise.all([
+                  predictModelCost({
+                    listModels: () => videoCatalog ??= service.tokenhub.listModels(key, deadline),
+                    estimateModelCost: service.tokenhub.estimateModelCost.bind(service.tokenhub),
+                  }, key, usage, deadline),
+                  yuanRate ??= billing.usdToCnyRate(deadline),
+                ]);
+                // The estimator returns base quota points. Match the yuan basis used by the comic cost display.
+                const points = estimate.estimatedPoints * rate;
+                if (Number.isFinite(points) && points > 0) return { ...estimate, estimatedPoints: points };
+                if (usage.image == null) return { ...estimate, estimatedPoints: points };
+              } catch (error) {
+                if (usage.image == null || deadline.aborted) throw error;
+              }
+              const entry = lookupPricing(service.modelCatalog, usage.model, "image", { fallbackToDefault: true });
+              if (entry && typeof entry.unitPrice === "number" && Number.isFinite(entry.unitPrice) && entry.unitPrice > 0) {
+                return {
+                  model: usage.model,
+                  pricingScheme: "catalog",
+                  estimatedPoints: entry.unitPrice * 100 * (usage.image.count ?? 1),
+                  estimatedQuota: null,
+                };
+              }
+              throw new Error("IMAGE_PRICE_UNAVAILABLE");
             },
           };
         },

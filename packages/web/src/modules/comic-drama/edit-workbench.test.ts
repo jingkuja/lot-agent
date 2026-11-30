@@ -3,7 +3,7 @@ import React, { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
-  ComicDramaEditTaskView, ComicEdit, ComicEditList, ComicSpeechLines, ComicTimeline,
+  ComicClipPreTts, ComicDramaEditTaskView, ComicEdit, ComicEditList, ComicSpeechLines, ComicTimeline,
 } from "@lot-agent/core/comic-drama";
 import { api } from "../../api/client.js";
 import { LanguageProvider } from "../../i18n/index.js";
@@ -852,5 +852,187 @@ describe("editing workbench drama tasks and episode-unit workflow", () => {
     });
     expect(stage?.getAttribute("data-orientation")).toBe("landscape");
     expect(player.style.aspectRatio).toBe("21 / 9");
+  });
+});
+
+describe("audio_driven track isolation, pre-TTS alignment, and override drawer", () => {
+  const makePreTts = (lineId: string, text: string): ComicClipPreTts => ({
+    schemaVersion: 1,
+    dialogueFingerprint: "fp-audio-driven",
+    masterMediaId: uuid(410),
+    masterDurationMs: 2500,
+    speechDurationMs: 1800,
+    leadMs: 350,
+    tailMs: 350,
+    recommendedDurationMs: 4000,
+    exceedsMaxSeconds: false,
+    lines: [{
+      lineId,
+      speaker: "阿澈",
+      text,
+      mediaId: uuid(407),
+      durationMs: 1800,
+      startMs: 350,
+    }],
+    updatedAt: "2026-11-30T00:00:00.000Z",
+  });
+
+  it("collapses per-line synthesis by default for audio_driven + preTts, aligns timing, and mutes video on attach", async () => {
+    const projectId = uuid(401);
+    const item: ComicTimeline["video"][number] = {
+      id: uuid(402), takeId: uuid(403), sourceDurationMs: 4000, inMs: 0, outMs: 4000, volume: 1,
+      transitionIn: { kind: "cut", durationMs: 0 },
+    };
+    const line = { id: uuid(404), speaker: "阿澈", text: "方案驳回，重做。", speed: 1, emotionKey: null };
+    const preTts = makePreTts(line.id, line.text);
+    const voice = { id: uuid(405), name: "探险家", kind: "design" as const };
+    vi.spyOn(comicEditApi, "lines").mockResolvedValue({
+      clipRevision: 2, presets: ["nova"], characters: [], lines: [line],
+    });
+    vi.spyOn(comicLibraryApi, "voiceChoices").mockResolvedValue({ entries: [voice], enabled: true });
+    vi.spyOn(comicEditApi, "speak").mockResolvedValue({ mediaId: uuid(406), durationMs: 1700, cached: false });
+    vi.spyOn(comicLibraryApi, "links").mockResolvedValue({ url: "https://example.com/voice.wav", thumbnailUrl: null });
+    const change = vi.fn();
+    const changeSubtitles = vi.fn();
+    const onSwitchTrackSource = vi.fn();
+
+    const host = await mount(createElement(ComicDialogueAudio, {
+      projectId,
+      revision: 1,
+      item,
+      audioMode: "audio_driven",
+      preTts,
+      onSwitchTrackSource,
+      voice: [],
+      subtitles: [],
+      change,
+      changeSubtitles,
+      disabled: false,
+    }), "zh");
+    const button = (label: string) =>
+      Array.from(host.querySelectorAll("button")).find(candidate => candidate.textContent === label);
+
+    const reuseBtn = button("复用对齐清晰干声（静音原声）");
+    expect(reuseBtn).toBeTruthy();
+    expect(reuseBtn?.classList.contains("primary")).toBe(true);
+    expect(host.textContent).not.toContain("新配音由模型网关计费，复用已生成的配音免费。");
+    expect(host.querySelector(".comic-dialogue-controls")).toBeNull();
+    expect(button("这句加入字幕轨")).toBeTruthy();
+
+    act(() => { button("这句加入字幕轨")?.click(); });
+    expect(changeSubtitles).toHaveBeenCalledWith([
+      expect.objectContaining({
+        lineId: line.id,
+        anchor: { kind: "clip", videoItemId: item.id, offsetMs: 350 },
+        durationMs: 1800,
+      }),
+    ]);
+
+    const overrideBtn = button("单句改配");
+    expect(overrideBtn?.getAttribute("aria-expanded")).toBe("false");
+    act(() => { overrideBtn?.click(); });
+    expect(button("收起改配")?.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector(".comic-dialogue-override-note")?.textContent).toContain(
+      "音频驱动片段建议直接复用上方对齐干声",
+    );
+    const synthBtn = button("合成此句") as HTMLButtonElement;
+    expect(synthBtn).toBeTruthy();
+    expect(synthBtn.classList.contains("primary")).toBe(false);
+
+    const select = host.querySelector<HTMLSelectElement>(".comic-dialogue-controls select")!;
+    act(() => { select.value = voice.id; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await act(async () => { synthBtn.click(); });
+    act(() => { button("加入配音轨")?.click(); });
+    expect(change).toHaveBeenCalledWith(
+      [expect.objectContaining({
+        mediaId: uuid(406),
+        lineId: line.id,
+        anchor: { kind: "clip", videoItemId: item.id, offsetMs: 350 },
+        durationMs: 1700,
+      })],
+      { muteVideo: true },
+    );
+  });
+
+  it("offers restore dry TTS and model sync actions when audio_driven clip is muted with no voice overlay", async () => {
+    const projectId = uuid(411);
+    const item: ComicTimeline["video"][number] = {
+      id: uuid(412), takeId: uuid(413), sourceDurationMs: 4000, inMs: 0, outMs: 4000, volume: 0,
+      transitionIn: { kind: "cut", durationMs: 0 },
+    };
+    const line = { id: uuid(414), speaker: "阿澈", text: "台词", speed: 1, emotionKey: null };
+    vi.spyOn(comicEditApi, "lines").mockResolvedValue({
+      clipRevision: 2, presets: ["nova"], characters: [], lines: [line],
+    });
+    vi.spyOn(comicLibraryApi, "voiceChoices").mockResolvedValue({ entries: [], enabled: true });
+    const onSwitchTrackSource = vi.fn();
+
+    const host = await mount(createElement(ComicDialogueAudio, {
+      projectId,
+      revision: 1,
+      item,
+      audioMode: "audio_driven",
+      preTts: makePreTts(line.id, line.text),
+      onSwitchTrackSource,
+      voice: [],
+      subtitles: [],
+      change: vi.fn(),
+      changeSubtitles: vi.fn(),
+      disabled: false,
+    }), "zh");
+
+    expect(host.textContent).toContain("轨源隔离 · 原视频人声已静音（当前无叠加配音，可恢复对齐清晰干声或切回模型同步音轨）");
+    const restoreBtn = Array.from(host.querySelectorAll("button")).find(b => b.textContent === "恢复对齐清晰干声")!;
+    const modelSyncBtn = Array.from(host.querySelectorAll("button")).find(b => b.textContent === "切回模型同步音轨")!;
+    expect(restoreBtn.classList.contains("primary")).toBe(true);
+    act(() => { restoreBtn.click(); modelSyncBtn.click(); });
+    expect(onSwitchTrackSource).toHaveBeenNthCalledWith(1, "tts_dry");
+    expect(onSwitchTrackSource).toHaveBeenNthCalledWith(2, "model_sync");
+  });
+
+  it("keeps fallback synthesis controls expanded and mutes video when audio_driven clip has no preTts", async () => {
+    const projectId = uuid(421);
+    const item: ComicTimeline["video"][number] = {
+      id: uuid(422), takeId: uuid(423), sourceDurationMs: 4000, inMs: 0, outMs: 4000, volume: 1,
+      transitionIn: { kind: "cut", durationMs: 0 },
+    };
+    const line = { id: uuid(424), speaker: "阿澈", text: "无预合成台词", speed: 1, emotionKey: null };
+    const voice = { id: uuid(425), name: "探险家", kind: "design" as const };
+    vi.spyOn(comicEditApi, "lines").mockResolvedValue({
+      clipRevision: 2, presets: ["nova"], characters: [], lines: [line],
+    });
+    vi.spyOn(comicLibraryApi, "voiceChoices").mockResolvedValue({ entries: [voice], enabled: true });
+    vi.spyOn(comicEditApi, "speak").mockResolvedValue({ mediaId: uuid(426), durationMs: 1600, cached: true });
+    vi.spyOn(comicLibraryApi, "links").mockResolvedValue({ url: "https://example.com/voice.wav", thumbnailUrl: null });
+    const change = vi.fn();
+
+    const host = await mount(createElement(ComicDialogueAudio, {
+      projectId,
+      revision: 1,
+      item,
+      audioMode: "audio_driven",
+      preTts: null,
+      voice: [],
+      subtitles: [],
+      change,
+      changeSubtitles: vi.fn(),
+      disabled: false,
+    }), "zh");
+
+    expect(host.querySelector(".comic-dialogue-controls")).toBeTruthy();
+    const select = host.querySelector<HTMLSelectElement>(".comic-dialogue-controls select")!;
+    const synthBtn = Array.from(host.querySelectorAll("button")).find(b => b.textContent === "合成此句")!;
+    act(() => { select.value = voice.id; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await act(async () => { synthBtn.click(); });
+    const addBtn = Array.from(host.querySelectorAll("button")).find(b => b.textContent === "加入配音轨")!;
+    act(() => { addBtn.click(); });
+    expect(change).toHaveBeenCalledWith(
+      [expect.objectContaining({
+        mediaId: uuid(426),
+        lineId: line.id,
+        anchor: { kind: "clip", videoItemId: item.id, offsetMs: 0 },
+      })],
+      { muteVideo: true },
+    );
   });
 });

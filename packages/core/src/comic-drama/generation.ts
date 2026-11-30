@@ -13,15 +13,22 @@ import type { ComicDramaClip, ComicDramaSeries, ComicEpisodeCostSummary } from "
 const id = z.string().uuid().transform(value => value.toLowerCase());
 const revision = z.number().int().min(1).max(2_147_483_647);
 const videoMode = z.enum(["from_keyframe", "references", "edit", "extend"]);
+export const COMIC_KEYFRAME_MAX_COUNT = 3;
 export const comicGenerationModeSchema = z.enum(["keyframe", ...videoMode.options]);
-const targets = z.array(z.object({ clipId: id, expectedRevision: revision, replaceAdopted: z.boolean().optional() }).strict())
+const targets = z.array(z.object({
+  clipId: id,
+  expectedRevision: revision,
+  replaceAdopted: z.boolean().optional(),
+  shotIndex: z.number().int().min(0).max(2).optional(),
+}).strict())
   .min(1).max(10).refine(items => new Set(items.map(item => item.clipId)).size === items.length);
 
 export const comicGenerationPreviewSchema = z.object({
   expectedSeriesRevision: revision, mode: comicGenerationModeSchema, targets,
+  keyframeCount: z.number().int().min(1).max(COMIC_KEYFRAME_MAX_COUNT).optional(),
   visualReferences: z.array(z.object({ materialId: id, mediaId: id, kind: z.enum(["style", "scene", "prop"]) }).strict())
     .max(30).refine(items => new Set(items.map(item => item.mediaId)).size === items.length).optional(),
-}).strict();
+}).strict().refine(value => value.mode === "keyframe" || value.keyframeCount === undefined);
 export const comicGenerationConfirmSchema = z.object({ confirmationId: id }).strict();
 export type ComicGenerationPreviewRequest = z.infer<typeof comicGenerationPreviewSchema>;
 export type ComicGenerationMode = z.infer<typeof comicGenerationModeSchema>;
@@ -95,6 +102,8 @@ export const comicFrozenGenerationSchema = z.object({
   sourceDuration: z.literal(true).optional(),
   audioMode: z.enum(comicVideoAudioModes).optional(),
   preTts: comicClipPreTtsSchema.optional(),
+  frameIndex: z.number().int().min(1).max(COMIC_KEYFRAME_MAX_COUNT).optional(),
+  shotIndex: z.number().int().min(0).max(2).optional(),
 }).strict().refine(item => !!item.firstFrame === (item.mode === "from_keyframe"));
 
 export type ComicGenerationImage = z.infer<typeof image>;
@@ -195,6 +204,7 @@ export const comicFrameSaveSchema = z.object({
 export type ComicFrameSaveRequest = z.infer<typeof comicFrameSaveSchema>;
 export const comicVideoSearchSchema = z.object({
   seriesId: id.optional(), seriesQuery: z.string().trim().max(120).optional(), adopted: z.enum(["true", "false"]).optional(),
+  archived: z.enum(["true", "false"]).default("false"),
   characterId: id.optional(),
   after: z.string().datetime().optional(), before: z.string().datetime().optional(),
   cursor: z.string().max(100).optional(),
@@ -215,6 +225,8 @@ export type ComicTake = {
   cancelRequested: boolean;
   canRecover: boolean;
   creditCheck?: ComicVideoCreditCheck | null;
+  frameIndex?: number | null;
+  shotIndex?: number | null;
 };
 export type ComicGenerationRequest = {
   id: string; taskId: string; kind: "image" | "video"; active: boolean; takes: ComicTake[];
@@ -239,6 +251,7 @@ export type ComicVideoTake = ComicTake & {
   clipSelectionRevision?: number | null;
   audioMode?: ComicVideoAudioMode;
   preTts?: ComicClipPreTts | null;
+  archivedAt?: string | null;
 };
 export type ComicVideoHistory = { entries: ComicVideoTake[]; nextCursor: string | null };
 export type ComicVideoReceipt = {
@@ -273,6 +286,26 @@ function frozenImage({ mediaId, version, mime, sizeBytes, width, height }: Comic
   return { mediaId, version, mime, sizeBytes, width, height };
 }
 
+function styleRenderingPrompt(styleKey: string, fallbackStyle: string): string {
+  switch (styleKey) {
+    case "thick_painting":
+      return "Chinese painterly 2D animation film art style, rich brushwork and cinematic lighting";
+    case "cel_shading":
+      return "2D cel-shaded anime film style, crisp lineart and vibrant cinematic shading";
+    case "webtoon":
+      return "clean modern 2D digital anime illustration rendering style with luminous shading "
+        + "(single animation film frame, NOT a vertical webtoon strip or comic panels)";
+    case "stylized_3d":
+      return "stylized 3D animated film rendering style";
+    case "ink":
+      return "Chinese ink wash animated film art style";
+    case "pixel":
+      return "high-detail pixel art animation frame style";
+    default:
+      return `${fallbackStyle} (visual rendering style only, not a comic page layout)`;
+  }
+}
+
 type ResolvedInputs = {
   series: ComicDramaSeries;
   clip: ComicDramaClip;
@@ -288,6 +321,8 @@ type ResolvedInputs = {
   timedReferences?: ComicGenerationTimedMedia[];
   preTtsAudio?: ComicGenerationTimedMedia;
   keyframeAsReference?: ComicGenerationImage;
+  frameIndex?: 1 | 2 | 3;
+  shotIndex?: number;
 };
 
 export function buildComicGenerationInput(input: ResolvedInputs):
@@ -373,23 +408,52 @@ export function buildComicGenerationInput(input: ResolvedInputs):
     });
   }
   const style = input.styleDescription ?? comicSystemDictionary.style.find(item => item.key === series.styleKey)?.labels.en ?? series.styleKey;
+  const renderingStyle = styleRenderingPrompt(series.styleKey, style);
   const audioPromptLines = audioMode === "native_audio"
     ? ["Generate synchronized spoken dialogue and natural ambient audio matching the scene and lines."]
     : audioMode === "audio_driven"
       ? ["Synchronize facial expressions and lip movements tightly to the reference dialogue audio track."]
       : [];
+  const resolvedShotIndex = input.shotIndex !== undefined && input.shotIndex >= 0 && input.shotIndex < draft.shots.length
+    ? input.shotIndex
+    : 0;
+  const targetShot = draft.shots[resolvedShotIndex] ?? draft.shots[0];
+  const isAlternateAngle = !isVideo && (
+    (input.shotIndex !== undefined && input.shotIndex >= draft.shots.length)
+    || ((input.frameIndex ?? 1) > 1 && input.shotIndex === undefined)
+  );
+  const alternateAngleLine = isAlternateAngle
+    ? ["Compose a distinct alternate single-frame camera angle of this same moment while keeping characters and setting consistent."]
+    : [];
+  const keyframeShotLines = targetShot
+    ? [`Camera framing (${targetShot.framingKey}, ${targetShot.movementKey}): ${targetShot.description}`]
+    : [];
+  const videoShotLines = draft.shots.length > 1
+    ? [
+      "Play the following shots sequentially over time as full-screen cuts, never side by side or in panels:",
+      ...draft.shots.map((shot, idx) => `Cut ${idx + 1} (${shot.durationShare}%, ${shot.framingKey}, ${shot.movementKey}): ${shot.description}`),
+    ]
+    : draft.shots.map(shot => `Shot (${shot.durationShare}%, ${shot.framingKey}, ${shot.movementKey}): ${shot.description}`);
   const prompt = [
-    `Create a ${series.aspectRatio} comic drama ${isVideo ? "clip" : "opening frame"}. Visual style: ${style}.`,
+    isVideo
+      ? `Create a ${series.aspectRatio} animated drama video clip rendered as a continuous full-bleed single-screen video. Visual style: ${renderingStyle}.`
+      : `Create ONE single full-bleed ${series.aspectRatio} cinematic still frame filling the entire canvas edge to edge. Visual style: ${renderingStyle}.`,
+    isVideo
+      ? "Render every moment as ONE full-bleed cinematic screen — strictly NO multi-panel comic layout, "
+        + "NO split-screen, NO borders, NO gutters, NO speech bubbles, and NO on-screen text overlays."
+      : "Strictly render ONE unified single-frame scene and ONE camera angle. NEVER draw comic panels, "
+        + "multi-panel grids, storyboard sheets, split-screen layouts, inset boxes, borders, gutters, speech bubbles, captions, or any text.",
     ...(firstFrame || forecastFirstFrame ? ["Start from the supplied first frame and preserve its composition."] : []),
     ...(lastFrame ? ["End on the supplied last frame."] : []),
     ...(mode === "edit" ? ["Edit the supplied source video according to the following shots and dialogue."] : []),
     ...(mode === "extend" ? ["Continue the supplied source video according to the following shots and dialogue."] : []),
     ...audioPromptLines,
+    ...alternateAngleLine,
     "Keep each character's appearance and outfit consistent. Keep reference identities separate.",
     ...descriptions,
     ...(draft.scene ? [`Scene: ${draft.scene}.`] : []),
-    ...draft.shots.map(shot => `Shot (${shot.durationShare}%, ${shot.framingKey}, ${shot.movementKey}): ${shot.description}`),
-    ...draft.lines.filter(line => line.text).map(line => `Dialogue (${line.speaker ?? "Narrator"}): ${line.text}`),
+    ...(isVideo ? videoShotLines : keyframeShotLines),
+    ...(isVideo ? draft.lines.filter(line => line.text).map(line => `Dialogue (${line.speaker ?? "Narrator"}): ${line.text}`) : []),
   ].join("\n");
   const sourceDuration = mode === "edit" || mode === "extend" && draft.videoInputs?.sourceDuration;
   const source = timedReferences.find(ref => ref.kind === "video");
@@ -405,6 +469,8 @@ export function buildComicGenerationInput(input: ResolvedInputs):
     ...(sourceDuration ? { sourceDuration: true } : {}),
     ...(audioMode ? { audioMode } : {}),
     ...(isVideo && preTts && preTtsFresh ? { preTts } : {}),
+    ...(!isVideo && input.frameIndex ? { frameIndex: input.frameIndex } : {}),
+    ...(!isVideo && input.shotIndex !== undefined ? { shotIndex: resolvedShotIndex } : {}),
   };
   if (isVideo && profile) {
     const validated = validateComicVideoInput(frozen, profile, forecastFirstFrame);

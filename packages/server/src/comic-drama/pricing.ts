@@ -1,5 +1,5 @@
 import type { Pool } from "pg";
-import type { ComicFrozenGenerationInput, ComicQuoteLine } from "@lot-agent/core/comic-drama";
+import { COMIC_IMAGE_SIZES, type ComicFrozenGenerationInput, type ComicQuoteLine } from "@lot-agent/core/comic-drama";
 import { predictModelCost } from "../billing/model-estimate.js";
 import { lookupPricing, resolveProvider, type ModelCatalogConfig } from "../models/catalog.js";
 import type { TokenhubBillingLogs } from "../tokenhub/billing-logs.js";
@@ -35,6 +35,36 @@ export function quoteComicImageCatalogPrice(
     unit: "image",
     currency: comicQuoteCurrency(env),
   };
+}
+
+export async function quoteComicImageGatewayPrice(
+  tokenhub: Pick<TokenhubClient, "estimateModelCost">,
+  billing: Pick<TokenhubBillingLogs, "units">,
+  apiKey: string,
+  modelId: string,
+  options?: { size?: string; referenceCount?: number; signal?: AbortSignal },
+): Promise<ComicPrice | null> {
+  const signal = options?.signal;
+  const deadline = signal ? AbortSignal.any([signal, AbortSignal.timeout(12_000)]) : AbortSignal.timeout(12_000);
+  try {
+    const [estimate, { currency, exchangeRate }] = await Promise.all([
+      tokenhub.estimateModelCost(apiKey, {
+        model: modelId,
+        image: { size: options?.size ?? COMIC_IMAGE_SIZES["1:1"], count: 1, reference_count: options?.referenceCount ?? 0 },
+      }, deadline),
+      billing.units(deadline),
+    ]);
+    signal?.throwIfAborted();
+    if (!Number.isFinite(estimate.estimatedPoints) || estimate.estimatedPoints <= 0) return null;
+    const amountMicros = Math.round(estimate.estimatedPoints / 100 * exchangeRate * 1_000_000);
+    if (!Number.isSafeInteger(amountMicros) || amountMicros <= 0 || amountMicros > Math.floor(Number.MAX_SAFE_INTEGER / 10)) {
+      return null;
+    }
+    return { modelId, amountMicros, unit: "image", currency };
+  } catch {
+    signal?.throwIfAborted();
+    return null;
+  }
 }
 
 export async function quoteComicVideoPrices(

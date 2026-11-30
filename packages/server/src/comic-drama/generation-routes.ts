@@ -5,7 +5,7 @@ import { bodyLimit } from "hono/body-limit";
 import type { Pool } from "pg";
 import { MAX_IMAGE_EDIT_REFERENCES } from "@lot-agent/core";
 import {
-  buildComicGenerationInput, comicCharacterGenerateSchema, comicDramaIdSchema, comicDramaRevisionSchema,
+  COMIC_IMAGE_SIZES, buildComicGenerationInput, comicCharacterGenerateSchema, comicDramaIdSchema, comicDramaRevisionSchema,
   comicGenerationConfirmSchema, comicMaterialGenerateSchema, comicNewMaterialGenerateSchema,
   comicEpisodeBudgetSchema, comicGenerationPreviewSchema, comicKeyframeReviewSchema, comicKeyframeSelectSchema, comicTakeReleaseSchema,
   comicVideoProfile, isComicPreTtsFresh, validateComicVideoInput,
@@ -32,6 +32,9 @@ export type GenerationQueue = {
   canResumePersisted(id: string): Promise<boolean>;
   resumePersisted(id: string, type: string): Promise<void>;
 };
+export type QuoteImagePrice = (
+  owner: string, model?: string, options?: { size?: string; signal?: AbortSignal },
+) => Promise<ComicPrice | null>;
 type QuoteVideoPrice = (
   owner: string, model: string, inputs: ComicFrozenGenerationInput[], signal: AbortSignal,
 ) => Promise<ComicVideoPrices | null>;
@@ -39,7 +42,7 @@ export type ComicSeriesPreviewDeps = {
   pool: Pool;
   series: Pick<PgComicDramaRepository, "get">;
   media: Pick<ComicMediaLibrary, "assertAvailable" | "assertVideoReferenceOrigin" | "inspectVideoReference">;
-  quotePrice: (owner: string, model?: string) => Promise<ComicPrice | null>;
+  quotePrice: QuoteImagePrice;
   quoteVideoPrice?: QuoteVideoPrice;
   repo?: Pick<PgComicGeneration, "quote">;
   video?: Pick<PgComicVideo, "frames" | "inspectReferences" | "generationReferences">;
@@ -51,7 +54,7 @@ type Dependencies = {
   library: PgComicLibrary;
   series: PgComicDramaRepository;
   media: ComicMediaLibrary;
-  quotePrice: (owner: string, model?: string) => Promise<ComicPrice | null>;
+  quotePrice: QuoteImagePrice;
   quoteVideoPrice?: QuoteVideoPrice;
   queue: GenerationQueue;
   accepting?: () => void;
@@ -266,31 +269,61 @@ function createSeriesInputResolver(deps: ComicSeriesPreviewDeps) {
       }
       const keyframeAsReference = isVideo && !strictFirstFrame && clip.draft.videoInputs?.audioMode === "audio_driven"
         && versions?.frame ? versions.frame : undefined;
-      const built = buildComicGenerationInput({ series: detail.series, clip, cast: detail.cast,
-        modelId: model,
-        styleDescription, mode: body.mode, firstFrame: versions?.frame ?? undefined, visualReferences: clipRefs, lastFrame, timedReferences,
-        preTtsAudio, keyframeAsReference, forecastFirstFrame });
-      if (!built.ok) {
-        const reason = built.issues[0].code;
-        const profile = comicVideoProfile(model);
-        const referenceLimit = built.issues[0].field === "images" ? profile?.referenceImages.total : undefined;
-        const durationLimit = reason === "DURATION_UNSUPPORTED" ? profile?.shotMaxSeconds : undefined;
-        skipped.push({ clipId: clip.id, reason, ...(isVideo ? { issues: built.issues } : {}),
-          ...(referenceLimit ? { referenceLimit } : {}), ...(durationLimit ? { durationLimit } : {}) });
-      } else if (!isVideo && built.input.references.length > MAX_IMAGE_EDIT_REFERENCES) {
-        skipped.push({ clipId: clip.id, reason: "REFERENCE_LIMIT", referenceLimit: MAX_IMAGE_EDIT_REFERENCES });
-      }
-      else if (!isVideo && built.input.prompt.length > 24_000) skipped.push({ clipId: clip.id, reason: "PROMPT_TOO_LONG" });
-      else {
+      const targetSpec = body.targets.find(target => target.clipId === clip.id);
+      const keyframeCount = isVideo ? 1 : (body.keyframeCount ?? 1);
+      const baseShotIndex = targetSpec?.shotIndex;
+      const clipInputs: ComicFrozenGenerationInput[] = [];
+      let clipFailed = false;
+      for (let frameIdx = 0; frameIdx < keyframeCount; frameIdx += 1) {
+        const frameIndex = keyframeCount > 1 || baseShotIndex !== undefined
+          ? ((frameIdx + 1) as 1 | 2 | 3)
+          : undefined;
+        const shotIndex = baseShotIndex !== undefined
+          ? baseShotIndex + frameIdx
+          : (keyframeCount > 1 ? frameIdx : undefined);
+        const built = buildComicGenerationInput({
+          series: detail.series, clip, cast: detail.cast, modelId: model,
+          styleDescription, mode: body.mode, firstFrame: versions?.frame ?? undefined, visualReferences: clipRefs, lastFrame,
+          timedReferences, preTtsAudio, keyframeAsReference, forecastFirstFrame,
+          ...(frameIndex ? { frameIndex } : {}),
+          ...(shotIndex !== undefined ? { shotIndex } : {}),
+        });
+        if (!built.ok) {
+          const reason = built.issues[0].code;
+          const profile = comicVideoProfile(model);
+          const referenceLimit = built.issues[0].field === "images" ? profile?.referenceImages.total : undefined;
+          const durationLimit = reason === "DURATION_UNSUPPORTED" ? profile?.shotMaxSeconds : undefined;
+          skipped.push({ clipId: clip.id, reason, ...(isVideo ? { issues: built.issues } : {}),
+            ...(referenceLimit ? { referenceLimit } : {}), ...(durationLimit ? { durationLimit } : {}) });
+          clipFailed = true;
+          break;
+        }
+        if (!isVideo && built.input.references.length > MAX_IMAGE_EDIT_REFERENCES) {
+          skipped.push({ clipId: clip.id, reason: "REFERENCE_LIMIT", referenceLimit: MAX_IMAGE_EDIT_REFERENCES });
+          clipFailed = true;
+          break;
+        }
+        if (!isVideo && built.input.prompt.length > 24_000) {
+          skipped.push({ clipId: clip.id, reason: "PROMPT_TOO_LONG" });
+          clipFailed = true;
+          break;
+        }
         if (isVideo) {
           const invalid = (await Promise.all(videoReferences(built.input).map(async ref => await measureFrozenReference(measure, ref)
             ? null : referenceUnverified(ref)))).filter(issue => issue !== null);
-          if (invalid.length) { skipped.push({ clipId: clip.id, reason: "REFERENCE_UNVERIFIED", issues: invalid }); continue; }
+          if (invalid.length) {
+            skipped.push({ clipId: clip.id, reason: "REFERENCE_UNVERIFIED", issues: invalid });
+            clipFailed = true;
+            break;
+          }
         }
+        clipInputs.push(built.input);
+      }
+      if (!clipFailed) {
         for (const frozenRef of clipFrozen) {
           frozenVisualMap.set(`${frozenRef.styleKey ?? frozenRef.materialId}:${frozenRef.mediaId}:${!!frozenRef.pinned}`, frozenRef);
         }
-        inputs.push(built.input);
+        inputs.push(...clipInputs);
       }
     }
     return { inputs, skipped, replaceAdopted, visualReferences: [...frozenVisualMap.values()] };
@@ -307,7 +340,9 @@ export function createComicSeriesPreviewer(deps: ComicSeriesPreviewDeps) {
     if (detail.series.archivedAt) libraryMissing();
     const isVideo = body.mode !== "keyframe";
     const videoModel = detail.series.videoModel;
-    const imagePrice = isVideo ? null : await deps.quotePrice(owner);
+    const imagePrice = isVideo ? null : await deps.quotePrice(owner, undefined, {
+      size: COMIC_IMAGE_SIZES[detail.series.aspectRatio], signal,
+    });
     const model = isVideo ? videoModel ?? "" : imagePrice?.modelId ?? "unpriced";
     const { inputs, skipped, replaceAdopted, visualReferences } = await resolve(owner, detail, body, Promise.resolve(model), signal);
     const videoPrice = isVideo && videoModel && inputs.length ? await deps.quoteVideoPrice?.(owner, videoModel, inputs, signal) : null;
@@ -369,11 +404,11 @@ export function createComicGenerationRoutes(deps: Dependencies) {
         (preview, model, forecastFirstFrame) => resolveSeriesInputs(owner, detail, preview, Promise.resolve(model), signal, forecastFirstFrame), signal));
     });
   }
-  async function previewCharacter(owner: string, scope: ComicGenerationScope, req: ComicCharacterGenerateRequest) {
+  async function previewCharacter(owner: string, scope: ComicGenerationScope, req: ComicCharacterGenerateRequest, signal?: AbortSignal) {
     const target: ComicCharacterUpload = req.kind === "slot"
       ? { kind: "slot", key: req.key, outfitId: req.outfitId }
       : { kind: "expression", key: req.key };
-    const price = await quotePrice(owner);
+    const price = await quotePrice(owner, undefined, { size: COMIC_IMAGE_SIZES["1:1"], signal });
     const stylePreset = req.styleKey ? await settings.getStylePreset(owner, req.styleKey) : null;
     const { stamp, input } = await libraryTransaction(pool, async db => {
       const stamp = await repo.characterStamp(db, owner, scope.id);
@@ -416,13 +451,16 @@ export function createComicGenerationRoutes(deps: Dependencies) {
         }
       }
       if (asset) pushMedia(asset.media, asset.version);
+      const layoutRule = target.kind === "slot" && target.key === "turnaround"
+        ? "Use a plain background. Do not include text or watermarks."
+        : "Use a plain background. Single full-bleed illustration only; no multi-panel comic grid, no borders, no speech bubbles, no text or watermarks.";
       const prompt = [
-        target.kind === "slot" ? `Draw an original comic character design, ${label}.` : `Draw a comic facial expression close-up showing ${label}.`,
+        target.kind === "slot" ? `Draw an original character design, ${label}.` : `Draw a character facial expression close-up showing ${label}.`,
         ...(styleLabel ? [`Visual style: ${styleLabel}.`] : []),
         `Character: ${role.name}. Age: ${role.age}. Appearance: ${role.appearance}. Personality: ${role.personality}.`,
         ...(outfit ? [`Outfit: ${outfit.name}.`] : []),
         ...(references.length ? ["Use the supplied references for identity and visual style."] : []),
-        "Use a plain background. Do not include text or watermarks.",
+        layoutRule,
       ].join("\n");
       const input: ComicImageTakeInput = { schemaVersion: 1, promptVersion: 1, characterId: scope.id, target,
         aspectRatio: "1:1", modelId: price?.modelId ?? "unpriced", references, prompt };
@@ -431,7 +469,9 @@ export function createComicGenerationRoutes(deps: Dependencies) {
     return repo.quote(owner, scope, stamp, price, [input], []);
   }
 
-  async function previewMaterial(owner: string, req: ComicMaterialGenerateRequest | ComicNewMaterialGenerateRequest) {
+  async function previewMaterial(
+    owner: string, req: ComicMaterialGenerateRequest | ComicNewMaterialGenerateRequest, signal?: AbortSignal,
+  ) {
     const existing = "materialId" in req;
     const scope: ComicGenerationScope = { kind: "material", id: existing ? req.materialId : randomUUID() };
     const { material, stamp } = existing ? await libraryTransaction(pool, async db => ({
@@ -439,7 +479,8 @@ export function createComicGenerationRoutes(deps: Dependencies) {
     })) : { material: { name: req.name, kind: req.kind, tags: [] }, stamp: "" };
     if (material.kind !== req.kind) throw new ComicLibraryError("INVALID_INPUT", 400);
     const [price, stylePreset, styles, mediaItems] = await Promise.all([
-      quotePrice(owner), req.styleKey ? settings.getStylePreset(owner, req.styleKey) : null,
+      quotePrice(owner, undefined, { size: COMIC_IMAGE_SIZES["1:1"], signal }),
+      req.styleKey ? settings.getStylePreset(owner, req.styleKey) : null,
       req.styleKey ? readComicDictionary(pool, owner, "style") : [],
       Promise.all([...new Set(req.referenceMediaIds)].map(mediaId => library.materialImageReference(owner, mediaId))),
     ]);
@@ -454,13 +495,13 @@ export function createComicGenerationRoutes(deps: Dependencies) {
     }
     const references = [...unique.values()];
     const prompt = [
-      `Create an original comic ${req.kind} image named ${material.name}.`,
+      `Create an original ${req.kind} visual illustration named ${material.name}.`,
       material.tags.length ? `Tags: ${material.tags.join(", ")}.` : "",
       style ? `Visual style: ${style.labels.en}.` : "",
       `Description: ${req.prompt}`,
       ...(stylePreset ? ["Follow the supplied style reference."] : []),
       ...(references.length ? ["Use the supplied references for composition and visual consistency."] : []),
-      "Do not include text or watermarks.",
+      "Single full-bleed illustration only; no multi-panel comic grid, no borders, no speech bubbles, no text or watermarks.",
     ].filter(Boolean).join("\n");
     assertComicDramaCompliance([{ field: "material.prompt", text: prompt }]);
     return repo.quote(owner, scope, stamp, price, [{ schemaVersion: 1, promptVersion: 1, materialId: scope.id,
@@ -472,7 +513,7 @@ export function createComicGenerationRoutes(deps: Dependencies) {
     const body = comicNewMaterialGenerateSchema.safeParse(await c.req.json().catch(() => null));
     if (!body.success) return c.json({ code: "INVALID_INPUT" }, 400);
     media.assertAvailable();
-    return c.json(await previewMaterial(c.get("userId"), body.data));
+    return c.json(await previewMaterial(c.get("userId"), body.data, c.req.raw.signal));
   });
   app.get("/material-generations", async c => {
     c.header("Cache-Control", "private, no-store");
@@ -501,11 +542,11 @@ export function createComicGenerationRoutes(deps: Dependencies) {
       }
       if (kind === "character") {
         const body = comicCharacterGenerateSchema.safeParse(raw);
-        return body.success ? c.json(await previewCharacter(owner, scope, body.data)) : c.json({ code: "INVALID_INPUT" }, 400);
+        return body.success ? c.json(await previewCharacter(owner, scope, body.data, c.req.raw.signal)) : c.json({ code: "INVALID_INPUT" }, 400);
       }
       const body = comicMaterialGenerateSchema.safeParse(raw);
       return body.success && body.data.materialId === scope.id
-        ? c.json(await previewMaterial(owner, body.data)) : c.json({ code: "INVALID_INPUT" }, 400);
+        ? c.json(await previewMaterial(owner, body.data, c.req.raw.signal)) : c.json({ code: "INVALID_INPUT" }, 400);
     });
     app.post(`/${resource}/:id/generate`, limit, async c => {
       const owner = c.get("userId");
@@ -514,10 +555,12 @@ export function createComicGenerationRoutes(deps: Dependencies) {
       const { confirmationId } = body.data;
       const signal = c.req.raw.signal;
       const { taskId, type, created } = await repo.confirm(owner, { kind, id: pathId(c.req.param("id")) }, confirmationId,
-        async (model, mediaKind, inputs) => {
+        async (model, mediaKind, inputs, imageAspectRatio) => {
           deps.accepting?.();
           media.assertAvailable();
-          return mediaKind === "video" ? await deps.quoteVideoPrice?.(owner, model, inputs, signal) ?? null : quotePrice(owner, model);
+          return mediaKind === "video"
+            ? await deps.quoteVideoPrice?.(owner, model, inputs, signal) ?? null
+            : quotePrice(owner, model, { size: imageAspectRatio ? COMIC_IMAGE_SIZES[imageAspectRatio] : undefined, signal });
         }, async inputs => {
           const refs = inputs.flatMap(videoReferences);
           if (refs.length) media.assertVideoReferenceOrigin();

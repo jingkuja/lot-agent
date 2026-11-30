@@ -196,7 +196,11 @@ export class BullmqJobQueue implements JobQueue {
             this.running.delete(taskId);
           }
         },
-        { connection: bullConnection(this.connection), concurrency: this.queueConcurrency(name) }
+        {
+          connection: bullConnection(this.connection),
+          concurrency: this.queueConcurrency(name),
+          lockDuration: isIsolatedMediaQueue(name) ? 120_000 : 30_000,
+        }
       );
       this.workers.set(name, worker);
     }

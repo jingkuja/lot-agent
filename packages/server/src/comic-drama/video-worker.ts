@@ -17,6 +17,8 @@ const sizes = {
   "4k": { "9:16": "2160x3840", "16:9": "3840x2160", "1:1": "2160x2160" },
 };
 const DOWNLOAD_TIMEOUT_MS = 300_000;
+const DEFAULT_MAX_CONSECUTIVE_POLL_ERRORS = 6;
+const DEFAULT_TASK_HEARTBEAT_INTERVAL_MS = 30_000;
 type Job = { id: string; userId: string };
 type Dependencies = {
   pool: Pool;
@@ -24,8 +26,12 @@ type Dependencies = {
   provider: (owner: string, model: string) => Promise<VideoGenerationProvider>;
   checkCredits: ReturnType<typeof createComicVideoCreditCheck>;
   download?: typeof withPublicDownload;
+  heartbeat?: () => void;
   pollIntervalMs?: number;
   cancelIntervalMs?: number;
+  pollTimeoutMs?: number;
+  maxConsecutivePollErrors?: number;
+  taskHeartbeatIntervalMs?: number;
 };
 
 function vendorUrl(value: string | undefined) {
@@ -100,7 +106,15 @@ async function submit(
   return { vendorId: created.taskId };
 }
 
-async function takeWork(deps: Dependencies, repo: PgComicVideo, owner: string, take: ComicVideoWork, signal: AbortSignal) {
+function isNonRetryablePollError(error: unknown): boolean {
+  if (!(error instanceof ProviderError) || error.code !== "HTTP_ERROR") return false;
+  const status = error.httpStatus;
+  return status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 429;
+}
+
+async function takeWork(
+  deps: Dependencies, repo: PgComicVideo, owner: string, jobId: string, take: ComicVideoWork, signal: AbortSignal,
+) {
   const checkpoint = await repo.start(owner, take.id);
   if (!checkpoint) return;
   if (checkpoint.state === "unknown" || checkpoint.state === "submitting") {
@@ -114,34 +128,67 @@ async function takeWork(deps: Dependencies, repo: PgComicVideo, owner: string, t
   timer.unref();
   let provider: VideoGenerationProvider | undefined;
   const getProvider = async () => provider ??= await deps.provider(owner, take.input.modelId);
-  const lookup = async (vendor: string) => {
-    const pollSignal = AbortSignal.any([takeSignal, AbortSignal.timeout(8 * 60_000)]);
-    for (;;) {
-      pollSignal.throwIfAborted();
-      const result = await (await getProvider()).poll(vendor, { signal: pollSignal });
-      if (result.failureUnconfirmed) throw new Error("VIDEO_STATUS_UNCONFIRMED");
-      if (result.status === "failed") {
-        await repo.mark(owner, take.id, "failed", result.realPerson ? "REAL_PERSON_REJECTED" : "VIDEO_GENERATION_FAILED");
-        return;
-      }
-      if (result.status === "completed") {
-        const url = vendorUrl(result.url ?? result.urls?.[0]);
-        await repo.output(owner, take.id, url);
-        return url;
-      }
-      await repo.progress(owner, take.id, result.progress);
-      await delay(deps.pollIntervalMs ?? 5000, undefined, { signal: pollSignal });
+  const pollIntervalMs = deps.pollIntervalMs ?? 5000;
+  const heartbeatIntervalMs = deps.taskHeartbeatIntervalMs ?? DEFAULT_TASK_HEARTBEAT_INTERVAL_MS;
+  let lastTouchAt = 0;
+  const keepAlive = async (force = false) => {
+    deps.heartbeat?.();
+    const now = Date.now();
+    if (force || now - lastTouchAt >= heartbeatIntervalMs) {
+      lastTouchAt = now;
+      await repo.touchTask(jobId).catch(() => {});
     }
   };
-  const download = (url: string) => (deps.download ?? withPublicDownload)(
-    url, { maxBytes: COMIC_VIDEO_MAX_BYTES, timeoutMs: DOWNLOAD_TIMEOUT_MS, signal: takeSignal },
-    ({ body }) => {
-      const request = new Request("http://comic-drama.invalid/generated-video", {
-        method: "POST", body, signal: takeSignal, duplex: "half", headers: { "Content-Type": "video/mp4" },
-      } as RequestInit & { duplex: "half" });
-      return deps.media.upload(request, owner, "generated-video", media => repo.save(owner, take.id, media));
-    },
-  );
+  const lookup = async (vendor: string) => {
+    const pollSignal = deps.pollTimeoutMs
+      ? AbortSignal.any([takeSignal, AbortSignal.timeout(deps.pollTimeoutMs)])
+      : takeSignal;
+    const maxErrors = deps.maxConsecutivePollErrors ?? DEFAULT_MAX_CONSECUTIVE_POLL_ERRORS;
+    let consecutiveErrors = 0;
+    for (;;) {
+      pollSignal.throwIfAborted();
+      await keepAlive();
+      try {
+        const result = await (await getProvider()).poll(vendor, { signal: pollSignal });
+        if (result.failureUnconfirmed) throw new Error("VIDEO_STATUS_UNCONFIRMED");
+        consecutiveErrors = 0;
+        if (result.status === "failed") {
+          await repo.mark(owner, take.id, "failed", result.realPerson ? "REAL_PERSON_REJECTED" : "VIDEO_GENERATION_FAILED");
+          return;
+        }
+        if (result.status === "completed") {
+          const url = vendorUrl(result.url ?? result.urls?.[0]);
+          await repo.output(owner, take.id, url);
+          return url;
+        }
+        await repo.progress(owner, take.id, result.progress);
+        await delay(pollIntervalMs, undefined, { signal: pollSignal });
+      } catch (error) {
+        if (pollSignal.aborted || isNonRetryablePollError(error)) throw error;
+        consecutiveErrors += 1;
+        if (consecutiveErrors > maxErrors) throw error;
+        await delay(Math.min(30_000, pollIntervalMs * consecutiveErrors), undefined, { signal: pollSignal });
+      }
+    }
+  };
+  const download = async (url: string) => {
+    await keepAlive(true);
+    const downloadPulse = setInterval(() => void keepAlive().catch(() => {}), heartbeatIntervalMs);
+    downloadPulse.unref();
+    try {
+      return await (deps.download ?? withPublicDownload)(
+        url, { maxBytes: COMIC_VIDEO_MAX_BYTES, timeoutMs: DOWNLOAD_TIMEOUT_MS, signal: takeSignal },
+        ({ body }) => {
+          const request = new Request("http://comic-drama.invalid/generated-video", {
+            method: "POST", body, signal: takeSignal, duplex: "half", headers: { "Content-Type": "video/mp4" },
+          } as RequestInit & { duplex: "half" });
+          return deps.media.upload(request, owner, "generated-video", media => repo.save(owner, take.id, media));
+        },
+      );
+    } finally {
+      clearInterval(downloadPulse);
+    }
+  };
 
   try {
     await observe();
@@ -179,7 +226,7 @@ export async function runComicVideoGeneration(deps: Dependencies, job: Job, sign
     const takes = await repo.work(job.userId, job.id);
     for (const take of takes) {
       signal.throwIfAborted();
-      if (await takeWork(deps, repo, job.userId, take, signal) === "credit-paused") break;
+      if (await takeWork(deps, repo, job.userId, job.id, take, signal) === "credit-paused") break;
     }
     return { takeCount: takes.length };
   });

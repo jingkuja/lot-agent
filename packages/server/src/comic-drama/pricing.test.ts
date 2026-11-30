@@ -1,8 +1,12 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { Pool } from "pg";
 import type { ComicFrozenGenerationInput } from "@lot-agent/core/comic-drama";
 import { lookupPricing, resolvePricing, type ModelCatalogConfig } from "../models/catalog.js";
-import { comicQuoteCurrency, quoteComicImageCatalogPrice, quoteComicVideoPrices, readComicVideoEstimateDeviations } from "./pricing.js";
+import {
+  comicQuoteCurrency, quoteComicImageCatalogPrice, quoteComicImageGatewayPrice, quoteComicVideoPrices, readComicVideoEstimateDeviations,
+} from "./pricing.js";
 
 const baseCatalog: ModelCatalogConfig = {
   defaultProvider: { llm: "openai", image: "openai-images", video: "openai-video" },
@@ -51,6 +55,34 @@ describe("comic-drama pricing and catalog lookup", () => {
     expect(comicQuoteCurrency({ globle: "1", COMIC_DRAMA_QUOTE_CURRENCY: "CNY" })).toBe("CNY");
     expect(comicQuoteCurrency({ COMIC_DRAMA_QUOTE_CURRENCY: "USD" })).toBe("USD");
     expect(quoteComicImageCatalogPrice(baseCatalog, "gpt-image-2", { globle: "1" })?.currency).toBe("USD");
+  });
+
+  it("quotes live gateway image price around ~40 points and defaults catalog config to 0.4 CNY", async () => {
+    const tokenhub = {
+      estimateModelCost: vi.fn()
+        .mockResolvedValueOnce({ model: "gpt-image-2", pricingScheme: "per_image", estimatedPoints: 5.7143, estimatedQuota: 28_571 })
+        .mockResolvedValueOnce({ model: "gpt-image-2", pricingScheme: "per_image", estimatedPoints: 5.7143, estimatedQuota: 28_571 })
+        .mockResolvedValueOnce({ model: "gpt-image-2", pricingScheme: "per_image", estimatedPoints: 0, estimatedQuota: 0 })
+        .mockRejectedValueOnce(new Error("gateway down")),
+    };
+    const billing = {
+      units: vi.fn()
+        .mockResolvedValueOnce({ quotaPerUnit: 500_000, currency: "CNY" as const, exchangeRate: 7 })
+        .mockResolvedValueOnce({ quotaPerUnit: 500_000, currency: "USD" as const, exchangeRate: 1 })
+        .mockResolvedValueOnce({ quotaPerUnit: 500_000, currency: "CNY" as const, exchangeRate: 7 })
+        .mockResolvedValueOnce({ quotaPerUnit: 500_000, currency: "CNY" as const, exchangeRate: 7 }),
+    };
+    const cny = await quoteComicImageGatewayPrice(tokenhub, billing, "owner-key", "gpt-image-2", { size: "864x1536" });
+    expect(cny).toEqual({ modelId: "gpt-image-2", amountMicros: 400_001, unit: "image", currency: "CNY" });
+    const usd = await quoteComicImageGatewayPrice(tokenhub, billing, "owner-key", "gpt-image-2", { size: "1024x1024" });
+    expect(usd).toEqual({ modelId: "gpt-image-2", amountMicros: 57_143, unit: "image", currency: "USD" });
+    expect(await quoteComicImageGatewayPrice(tokenhub, billing, "owner-key", "gpt-image-2")).toBeNull();
+    expect(await quoteComicImageGatewayPrice(tokenhub, billing, "owner-key", "gpt-image-2")).toBeNull();
+
+    const rawConfig = JSON.parse(readFileSync(resolve(process.cwd(), "config/default.json"), "utf8")) as { modelCatalog: ModelCatalogConfig };
+    expect(quoteComicImageCatalogPrice(rawConfig.modelCatalog, "gpt-image-2", {})).toEqual({
+      modelId: "gpt-image-2", amountMicros: 400_000, unit: "image", currency: "CNY",
+    });
   });
 });
 

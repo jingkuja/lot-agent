@@ -48,7 +48,10 @@ function priceMatches(saved: GenerationPrice, current: GenerationPrice, inputs: 
   return "amountMicros" in saved && "amountMicros" in current && saved.amountMicros === current.amountMicros;
 }
 function targetKey(input: ComicTakeInput) {
-  if ("clipId" in input) return `${input.mode === "keyframe" ? "keyframe" : "video"}:${input.clipId}`;
+  if ("clipId" in input) {
+    if (input.mode !== "keyframe") return `video:${input.clipId}`;
+    return input.frameIndex && input.frameIndex > 1 ? `keyframe:${input.clipId}:${input.frameIndex}` : `keyframe:${input.clipId}`;
+  }
   if ("materialId" in input) return `material:${input.materialId}`;
   const { target, characterId } = input;
   return `${target.kind}:${characterId}:${target.kind === "slot" ? target.outfitId : ""}:${target.key}`;
@@ -71,6 +74,8 @@ export const takeColumns = `t.id,t.target_id AS "targetId",t.request_id AS "requ
   (${incomplete} AND NOT (${active}) AND (${canResumeReceipt})
     AND (${comicVideoCanRunDuringCreditPause} OR NOT ${comicBatchCreditPaused})) AS "canRecover",
   t.credit_check AS "creditCheck",
+  (t.input->>'frameIndex')::int AS "frameIndex",
+  (t.input->>'shotIndex')::int AS "shotIndex",
   (t.input->>'clipRevision')::int AS "clipRevision",t.created_at AS "createdAt",
   CASE WHEN ${incomplete} AND NOT (${active}) THEN
     CASE WHEN ${canResumeReceipt} THEN 'recoverable' WHEN receipt.state='failed' THEN 'failed' ELSE 'unknown' END
@@ -90,10 +95,20 @@ export class PgComicGeneration {
 
   async busy(owner: string, inputs: ComicTakeInput[]) {
     if (!inputs.length) return new Set<string>();
-    const { rows } = await this.pool.query<{ key: string }>(`SELECT target_key AS key FROM ${namespace}.cd_takes
-      WHERE owner_id=$1 AND target_key=ANY($2::text[]) AND status IN ('pending','running','recoverable','unknown')`, [owner, inputs.map(targetKey)]);
+    const keyframeClipIds = [...new Set(
+      inputs.filter((input): input is ComicFrozenGenerationInput => "clipId" in input && input.mode === "keyframe").map(input => input.clipId),
+    )];
+    const { rows } = await this.pool.query<{ key: string; targetId: string; isKeyframe: boolean }>(
+      `SELECT target_key AS key, target_id AS "targetId", (video_version IS NULL) AS "isKeyframe" FROM ${namespace}.cd_takes
+       WHERE owner_id=$1 AND status IN ('pending','running','recoverable','unknown')
+         AND (target_key=ANY($2::text[]) OR (video_version IS NULL AND target_id=ANY($3::uuid[])))`,
+      [owner, inputs.map(targetKey), keyframeClipIds],
+    );
     const keys = new Set(rows.map(row => row.key));
-    return new Set(inputs.filter(input => keys.has(targetKey(input))).map(targetId));
+    const activeKeyframes = new Set(rows.filter(row => row.isKeyframe).map(row => row.targetId));
+    return new Set(inputs.filter(input =>
+      keys.has(targetKey(input)) || ("clipId" in input && input.mode === "keyframe" && activeKeyframes.has(input.clipId)),
+    ).map(targetId));
   }
 
   async quote(owner: string, scope: ComicGenerationScope, stamp: string, price: GenerationPrice | null,
@@ -102,11 +117,16 @@ export class PgComicGeneration {
     newMaterial?: { kind: ComicMaterialImageKind; name: string }): Promise<ComicGenerationQuote> {
     const currency = price?.currency ?? defaultCurrency;
     const busy = await this.busy(owner, inputs);
+    const seenSkipped = new Set(skipped.map(item => item.clipId));
     inputs = inputs.filter(input => {
       const amount = price ? pricedAmount(price, input) : undefined;
       const validAmount = amount !== undefined && Number.isSafeInteger(amount) && amount >= 0 && amount <= Math.floor(Number.MAX_SAFE_INTEGER / 10);
-      const reason = busy.has(targetId(input)) ? "BUSY" : !validAmount ? "PRICE_UNAVAILABLE" : null;
-      if (reason) skipped.push({ clipId: targetId(input), reason });
+      const id = targetId(input);
+      const reason = busy.has(id) ? "BUSY" : !validAmount ? "PRICE_UNAVAILABLE" : null;
+      if (reason && !seenSkipped.has(id)) {
+        seenSkipped.add(id);
+        skipped.push({ clipId: id, reason });
+      }
       return !reason;
     });
     if (!inputs.length || !price) return { confirmationId: null, expiresAt: null, items: [], skipped, totalMicros: null, currency };
@@ -133,9 +153,18 @@ export class PgComicGeneration {
     const videoInputs = inputs.filter((input): input is ComicFrozenGenerationInput => "clipId" in input && input.mode !== "keyframe");
     const deviations = "clipAmounts" in storedPrice && storedPrice.videoTokenEstimate
       ? await readComicVideoEstimateDeviations(this.pool, owner, storedPrice, videoInputs).catch(() => null) : null;
-    const items = inputs.map(input => {
+    const groupedInputs = new Map<string, ComicTakeInput[]>();
+    for (const input of inputs) {
+      const id = targetId(input);
+      const group = groupedInputs.get(id) ?? [];
+      group.push(input);
+      groupedInputs.set(id, group);
+    }
+    const items = [...groupedInputs.values()].map(group => {
+      const input = group[0]!;
       const video = "clipId" in input && input.mode !== "keyframe" ? input : undefined;
-      const quantity = unit === "second" && video ? video.durationMs / 1000 : 1;
+      const quantity = unit === "second" && video ? video.durationMs / 1000 : group.length;
+      const amountMicros = group.reduce((sum, entry) => sum + (pricedAmount(storedPrice, entry) ?? 0), 0);
       const referenceVersions: NonNullable<ComicGenerationQuote["items"][number]["referenceVersions"]> = video
         ? video.references.map(({ mediaId, version, kind, characterId }) => ({
           mediaId, version, kind: kind === "appearance" || kind === "expression" ? kind : "image",
@@ -147,7 +176,7 @@ export class PgComicGeneration {
       const source = video?.timedReferences?.find(ref => ref.kind === "video");
       const deviation = video ? deviations?.get(video.clipId) : undefined;
       return { clipId: targetId(input), modelId: storedPrice.modelId, unit, quantity,
-        amountMicros: pricedAmount(storedPrice, input), referenceVersions,
+        amountMicros, referenceVersions,
         ...(deviation ? { videoEstimateDeviation: deviation } : {}),
         ...(video ? { advisories: comicVideoPromptNotices(video) } : {}),
         ...(source && (video?.mode === "edit" || video?.mode === "extend") ? {
@@ -179,7 +208,9 @@ export class PgComicGeneration {
   }
 
   async confirm(owner: string, scope: ComicGenerationScope, id: string,
-    currentPrice: (model: string, kind: "image" | "video", inputs: ComicFrozenGenerationInput[]) => Promise<GenerationPrice | null>,
+    currentPrice: (
+      model: string, kind: "image" | "video", inputs: ComicFrozenGenerationInput[], imageAspectRatio?: ComicTakeInput["aspectRatio"],
+    ) => Promise<GenerationPrice | null>,
     verifyVideoFiles: (inputs: ComicFrozenGenerationInput[]) => Promise<void>,
   ) {
     const first = await this.request(owner, id, scope);
@@ -187,7 +218,8 @@ export class PgComicGeneration {
     if (!first.valid) throw new ComicLibraryError("QUOTE_EXPIRED", 409);
     const isVideo = taskType(first.frozen.price) === COMIC_VIDEO_TASK;
     const videoInputs = first.frozen.inputs.filter((input): input is ComicFrozenGenerationInput => "clipId" in input && input.mode !== "keyframe");
-    const price = await currentPrice(first.frozen.price.modelId, isVideo ? "video" : "image", videoInputs);
+    const imageAspectRatio = !isVideo ? first.frozen.inputs[0]?.aspectRatio : undefined;
+    const price = await currentPrice(first.frozen.price.modelId, isVideo ? "video" : "image", videoInputs, imageAspectRatio);
     if (price && isVideo) await verifyVideoFiles(videoInputs);
     return libraryTransaction(this.pool, async db => {
       const row = await this.request(owner, id, scope, db, true);

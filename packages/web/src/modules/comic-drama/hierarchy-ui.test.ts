@@ -16,6 +16,8 @@ import { CharacterLibrary } from "./CharacterLibrary.js";
 import { ComicDramaWorkspace } from "./ComicDramaWorkspace.js";
 import { ComicEpisodeBudgetDialog } from "./ComicEpisodeBudgetDialog.js";
 import { ComicImageGeneration } from "./ComicImageGeneration.js";
+import { ComicVideoHistory } from "./ComicVideoHistory.js";
+import { VideoTakeCard } from "./ComicVideoTakes.js";
 import { GenerationQuoteDialog } from "./GenerationQuoteDialog.js";
 import { DramaDialog } from "./DramaDialog.js";
 import { DramaHub } from "./DramaHub.js";
@@ -97,6 +99,43 @@ const makeEpisodes = (dramaId: string): ComicDramaEpisodeBrief[] => [
     status: "in_progress",
   },
 ];
+
+it.each([
+  ["zh", "编辑", "编辑角色"],
+  ["en", "Edit", "Edit character"],
+] as const)("edits a character directly from its %s library card", async (locale, edit, title) => {
+  vi.spyOn(comicDramaApi, "listDramaOptions").mockResolvedValue([]);
+  vi.spyOn(comicLibraryApi, "dictionary").mockImplementation(async domain => [...comicSystemDictionary[domain]]);
+  const character = {
+    id: uuid(35), name: "Lily", gender: "female" as const, age: "22", aliases: [], tags: [], roleKey: "lead",
+    appearance: "Long hair", personality: "Reserved", archived: false, cover: null,
+  };
+  const archived = { ...character, id: uuid(36), name: "Archived", archived: true };
+  const list = vi.spyOn(comicLibraryApi, "characters")
+    .mockResolvedValueOnce({ entries: [character, archived], more: false })
+    .mockResolvedValue({ entries: [{ ...character, name: "Lilian" }, archived], more: false });
+  const save = vi.spyOn(comicLibraryApi, "editCharacter").mockResolvedValue({ ok: true });
+  const open = vi.fn();
+  const host = await mount(createElement(CharacterLibrary, { open }), locale);
+  const [activeCard, archivedCard] = host.querySelectorAll("article");
+  expect(archivedCard.querySelectorAll("button")).toHaveLength(1);
+  const editButton = [...activeCard.querySelectorAll("button")].find(button => button.textContent === edit)!;
+  await act(async () => { editButton.click(); });
+  const dialog = host.querySelector("dialog")!;
+  expect(dialog.getAttribute("aria-label")).toBe(title);
+  const name = dialog.querySelector<HTMLInputElement>('input[name="name"]')!;
+  expect(name.value).toBe(character.name);
+  name.value = "Lilian";
+  await act(async () => { dialog.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+  expect(save).toHaveBeenCalledWith(character.id, expect.objectContaining({ name: "Lilian", age: "22", personality: "Reserved" }));
+  expect(list).toHaveBeenCalledTimes(2);
+  expect(host.querySelector("dialog")).toBeNull();
+  expect(open).not.toHaveBeenCalled();
+  const updatedName = host.querySelector<HTMLButtonElement>(".comic-library-title")!;
+  expect(updatedName.textContent).toBe("Lilian");
+  await act(async () => { updatedName.click(); });
+  expect(open).toHaveBeenCalledWith(character.id);
+});
 
 it.each([
   ["zh", "编辑角色", "取消", "绑定角色音色", "AI 生成配音音色", "生成中…", "音色审核中", "可用于配音"],
@@ -1473,5 +1512,157 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("allows selecting 1-3 keyframes per clip and generating 1 extra keyframe from history", async () => {
+    const clipId = uuid(301);
+    const seriesId = uuid(300);
+    const detail: ComicDramaDetail = {
+      series: {
+        id: seriesId, dramaId: uuid(99), title: "第一夜", parentId: null, logline: "", seriesGroup: null, episodeNo: 1,
+        styleKey: "thick_painting", videoModel: "doubao-seedance-2-5", aspectRatio: "9:16", revision: 1, archivedAt: null,
+      },
+      clips: [{
+        id: clipId, ordinal: 1, revision: 2, selectionRevision: 1,
+        draft: {
+          schemaVersion: 1, durationMs: 8000, scene: "雨夜街口", lines: [],
+          shots: [{ id: uuid(302), framingKey: "wide", movementKey: "fixed", description: "全景开场", durationShare: 100 }],
+        },
+        progress: {
+          keyframeApproved: false, keyframeCandidateAvailable: true, keyframeMediaId: null, keyframeStale: false,
+          keyframeState: "ready", videoState: "none", latestVideoState: "none",
+          videoTakeCount: 0, adoptedVideoTakeId: null, adoptedVideoVersion: null,
+          adoptedVideoMediaId: null, adoptedStale: false, castSnapshotStale: false,
+        },
+      }],
+      script: null,
+      cast: [],
+    };
+    vi.spyOn(comicGenerationApi, "keyframes").mockResolvedValue({
+      approvedTakeId: null,
+      approvedMediaId: null,
+      selectionRevision: 1,
+      takes: [{
+        id: uuid(303), targetId: clipId, requestId: uuid(309), characterTarget: null, state: "ready", clipRevision: 2,
+        mediaId: uuid(304), error: null, mode: "keyframe", progress: 100, cancelRequested: false,
+        canRecover: false, creditCheck: null, frameIndex: 1, shotIndex: 0, createdAt: "2026-11-30T10:00:00.000Z",
+      }],
+    });
+    const preview = vi.spyOn(comicGenerationApi, "preview").mockResolvedValue({
+      confirmationId: null, expiresAt: null, items: [], skipped: [], totalMicros: null, currency: "CNY",
+    });
+
+    const host = await mount(createElement(ComicImageGeneration, {
+      detail,
+      selected: clipId,
+      select: vi.fn(),
+      getSaved: async () => detail,
+      disabled: false,
+      choose: vi.fn(),
+      editClip: vi.fn(),
+    }), "zh");
+
+    const countGroup = host.querySelector('[role="group"][aria-label="每分镜生成张数"]');
+    expect(countGroup).toBeTruthy();
+    const twoBtn = [...countGroup!.querySelectorAll("button")].find(b => b.textContent === "2 张")!;
+    expect(twoBtn).toBeTruthy();
+    await act(async () => {
+      twoBtn.click();
+      await Promise.resolve();
+    });
+    const previewBtn = [...host.querySelectorAll("button")].find(b => b.textContent === "预览首帧费用")!;
+    await act(async () => {
+      previewBtn.click();
+      await Promise.resolve();
+    });
+    expect(preview).toHaveBeenCalledWith(
+      { resource: "series", id: seriesId },
+      expect.objectContaining({ mode: "keyframe", keyframeCount: 2 }),
+    );
+
+    const extraBtn = [...host.querySelectorAll("button")].find(b => b.textContent === "再生成 1 张")!;
+    expect(extraBtn).toBeTruthy();
+    await act(async () => {
+      extraBtn.click();
+      await Promise.resolve();
+    });
+    expect(preview).toHaveBeenLastCalledWith(
+      { resource: "series", id: seriesId },
+      expect.objectContaining({ mode: "keyframe", targets: [expect.objectContaining({ clipId, shotIndex: 1 })] }),
+    );
+  });
+
+  it("renders cleaner VideoTakeCard footer, archive action, and Archived tab with restore and delete in ComicVideoHistory", async () => {
+    const activeTake = {
+      id: uuid(401), targetId: uuid(402), requestId: uuid(403), mediaId: uuid(404), posterMediaId: null,
+      characterTarget: null, mode: "from_keyframe" as const, progress: 100, cancelRequested: false,
+      canRecover: false, creditCheck: null, clipRevision: 1, createdAt: "2026-11-30T10:00:00.000Z",
+      archivedAt: null, state: "ready" as const, error: null, version: 2, adopted: true,
+      modelId: "doubao-seedance-2-5", durationMs: 7040, completedAt: "2026-11-30T10:02:00.000Z",
+      seriesId: uuid(405), seriesTitle: "第一集", ordinal: 1, scene: "街角", clipSelectionRevision: 1,
+    };
+    const archivedTake = { ...activeTake, id: uuid(406), version: 1, adopted: false, archivedAt: "2026-11-30T12:00:00.000Z" };
+
+    const historySpy = vi.spyOn(comicGenerationApi, "videoHistory").mockImplementation(async params => {
+      const isArchived = params?.get("archived") === "true";
+      return { entries: [isArchived ? archivedTake : activeTake], nextCursor: null };
+    });
+    vi.spyOn(comicLibraryApi, "characters").mockResolvedValue({
+      entries: [], page: 1, pageSize: 20, total: 0, totalPages: 0,
+    } as never);
+    const archiveSpy = vi.spyOn(comicGenerationApi, "archiveVideoTake").mockResolvedValue({ ...activeTake, adopted: false, archivedAt: "2026-11-30T12:00:00.000Z" });
+    const restoreSpy = vi.spyOn(comicGenerationApi, "restoreVideoTake").mockResolvedValue({ ...archivedTake, archivedAt: null });
+    const deleteSpy = vi.spyOn(comicGenerationApi, "deleteVideoTake").mockResolvedValue({ ok: true });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    const cardHost = await mount(createElement(VideoTakeCard, {
+      take: activeTake,
+      refresh: vi.fn(),
+      choose: vi.fn(),
+      togglePreview: vi.fn(),
+    }), "zh");
+    expect(cardHost.textContent).toContain("分镜 1 · 版本 2 · 已采用");
+    expect(cardHost.textContent).toContain("视频已入库");
+    expect(cardHost.querySelector(".comic-video-card-footer")).toBeTruthy();
+    const archiveBtn = [...cardHost.querySelectorAll("button")].find(b => b.textContent === "归档")!;
+    expect(archiveBtn).toBeTruthy();
+    await act(async () => {
+      archiveBtn.click();
+      await Promise.resolve();
+    });
+    expect(archiveSpy).toHaveBeenCalledWith(activeTake.id);
+
+    act(() => root?.unmount());
+    document.body.replaceChildren();
+
+    const histHost = await mount(createElement(ComicVideoHistory, {
+      open: vi.fn(),
+      choose: vi.fn(),
+    }), "zh");
+    expect(historySpy).toHaveBeenCalledWith(expect.any(URLSearchParams), expect.any(AbortSignal));
+    const archivedTabBtn = [...histHost.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b => b.textContent === "已归档")!;
+    expect(archivedTabBtn).toBeTruthy();
+    await act(async () => {
+      archivedTabBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(histHost.textContent).not.toContain("采用状态");
+    const restoreBtn = [...histHost.querySelectorAll("button")].find(b => b.textContent === "还原")!;
+    expect(restoreBtn).toBeTruthy();
+    await act(async () => {
+      restoreBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(restoreSpy).toHaveBeenCalledWith(archivedTake.id);
+    const deleteBtn = [...histHost.querySelectorAll("button")].find(b => b.textContent === "永久删除")!;
+    expect(deleteBtn).toBeTruthy();
+    await act(async () => {
+      deleteBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(deleteSpy).toHaveBeenCalledWith(archivedTake.id);
   });
 });
