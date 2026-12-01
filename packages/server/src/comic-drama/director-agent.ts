@@ -802,9 +802,10 @@ export class ComicDirector {
       let stepText = "";
       let done = false;
       const calls: Array<{ id: string; name: string; arguments: Record<string, unknown> }> = [];
-      const deadline = AbortSignal.any([signal, AbortSignal.timeout(150_000)]);
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(600_000)]);
+      const options = comicDirectorChatOptions(usedModelId, deadline, { maxTokens: 16_384 });
       try {
-        for await (const chunk of llm.chat(messages, toolbox.definitions, comicDirectorChatOptions(usedModelId, deadline, { maxTokens: 3200 }))) {
+        for await (const chunk of llm.chat(messages, toolbox.definitions, options)) {
           if (chunk.type === "text" && chunk.content) stepText += chunk.content;
           if (chunk.type === "tool_call" && chunk.toolCall) {
             const rawArgs = chunk.toolCall.arguments;
