@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   COMIC_DRAMA_OUTLINE_MAX_CHARS, COMIC_DRAMA_SCRIPT_MAX_CHARS, COMIC_SCRIPT_FILE_BYTES, comicVideoModel,
-  parseComicDramaMasterScript, type ComicCastChange, type ComicDrama, type ComicDramaEpisodeBrief,
-  type ComicDramaSeriesStatus, type ComicDramaView,
+  formatComicStyleSummary, parseComicDramaMasterScript, type ComicCastChange, type ComicDrama,
+  type ComicDramaEpisodeBrief, type ComicDramaSeriesStatus, type ComicDramaView,
 } from "@lot-agent/core/comic-drama";
 import { ApiClientError } from "../../api/client.js";
 import { useI18n } from "../../i18n/index.js";
@@ -254,7 +254,8 @@ export function DramaHub({
     () => parsedScriptEpisodes.filter(ep => !existingEpisodeNos.has(ep.episodeNo)),
     [parsedScriptEpisodes, existingEpisodeNos],
   );
-  const styleLabel = styles.find(item => item.key === drama.styleKey)?.labels[locale] ?? drama.styleKey;
+  const dictStyleLabel = styles.find(item => item.key === drama.styleKey)?.labels[locale];
+  const styleLabel = formatComicStyleSummary(drama.styleKey, drama.styleProfile, locale, { dictionaryLabel: dictStyleLabel });
   const videoLabel = comicVideoModel(drama.videoModel)?.label ?? drama.videoModel;
   const dramaSteps = [
     { key: "outline" as const, label: "大纲", Icon: ScriptIcon, badge: hasOutline ? t("已填") : t("待填"), ready: hasOutline },
@@ -270,7 +271,7 @@ export function DramaHub({
           <div className="comic-cut-badges">
             <span className="comic-hierarchy-level">{t("整部剧集")}</span>
             <span className="comic-ratio">
-              {drama.aspectRatio} · {styleLabel}
+              {drama.aspectRatio} · {styleLabel}{drama.styleReferenceMediaId ? ` · ${t("参考图")}` : ""}
             </span>
             {locked ? videoLabel && <span className="comic-ratio">{videoLabel}</span> : (
               <button type="button" className="comic-ratio comic-model-trigger" onClick={() => onEditDrama(drama, true)}>

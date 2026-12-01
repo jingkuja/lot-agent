@@ -3,7 +3,7 @@ import type { Response, ResponseInputItem, ResponseStreamEvent, ResponseCreatePa
 import type { ChatChunk, ChatOptions, LLMProvider, LLMTool, Message } from "../types/index.js";
 import { mediaPartPlaceholder } from "../types/index.js";
 import { LLMResponseError } from "./errors.js";
-import type { OpenAIProviderConfig } from "./openai.js";
+import { DEFAULT_LLM_HTTP_TIMEOUT_MS, type OpenAIProviderConfig } from "./openai.js";
 import { withGatewayRequestId } from "./gateway-request-id.js";
 import { requestTemperature } from "./model-params.js";
 
@@ -13,7 +13,8 @@ export class OpenAIResponsesProvider implements LLMProvider {
   private readonly client: OpenAI;
   constructor(private readonly config: OpenAIProviderConfig, transport: Pick<ClientOptions, "fetch"> = {}) {
     this.client = new OpenAI({
-      ...transport, apiKey: config.apiKey, baseURL: config.baseUrl?.replace(/\/+$/, ""), defaultHeaders: config.headers, maxRetries: 0,
+      ...transport, apiKey: config.apiKey, baseURL: config.baseUrl?.replace(/\/+$/, ""), defaultHeaders: config.headers,
+      timeout: config.timeoutMs ?? DEFAULT_LLM_HTTP_TIMEOUT_MS, maxRetries: 0,
       fetch: transport.fetch ?? config.fetch as ClientOptions["fetch"],
     });
   }

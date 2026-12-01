@@ -7,12 +7,13 @@ import { MAX_IMAGE_EDIT_REFERENCES } from "@lot-agent/core";
 import {
   COMIC_IMAGE_SIZES, buildComicGenerationInput, comicCharacterGenerateSchema, comicDramaIdSchema, comicDramaRevisionSchema,
   comicGenerationConfirmSchema, comicMaterialGenerateSchema, comicNewMaterialGenerateSchema,
-  comicEpisodeBudgetSchema, comicGenerationPreviewSchema, comicKeyframeReviewSchema, comicKeyframeSelectSchema, comicStylePrompt, comicTakeReleaseSchema,
-  comicVideoProfile, isComicPreTtsFresh, resolveComicClipAudioMode, validateComicVideoInput,
-  type ComicCharacterGenerateRequest, type ComicCharacterUpload, type ComicDramaDetail, type ComicGenerationPreviewRequest, type ComicGenerationImage,
-  type ComicFrozenGenerationInput, type ComicGenerationIssue, type ComicGenerationTimedMedia, type ComicMaterialGenerateRequest,
-  type ComicGenerationQuote, type ComicGenerationReference, type ComicImageTakeInput, type ComicSkippedInvalidReference,
-  type ComicNewMaterialGenerateRequest,
+  comicEpisodeBudgetSchema, comicGenerationPreviewSchema, comicKeyframeReviewSchema, comicKeyframeSelectSchema,
+  comicTakeReleaseSchema, comicVideoProfile, compileComicStylePrompt, isComicPreTtsFresh, resolveComicClipAudioMode,
+  validateComicVideoInput,
+  type ComicCharacterGenerateRequest, type ComicCharacterUpload, type ComicDramaDetail, type ComicGenerationPreviewRequest,
+  type ComicGenerationImage, type ComicFrozenGenerationInput, type ComicGenerationIssue, type ComicGenerationTimedMedia,
+  type ComicMaterialGenerateRequest, type ComicGenerationQuote, type ComicGenerationReference, type ComicImageTakeInput,
+  type ComicSkippedInvalidReference, type ComicNewMaterialGenerateRequest,
 } from "@lot-agent/core/comic-drama";
 import { COMIC_IMAGE_TASK } from "../jobs/task-queues.js";
 import { assertComicDramaCompliance } from "./compliance.js";
@@ -24,6 +25,7 @@ import type { PgComicLibrary } from "./library-repository.js";
 import type { ComicMediaLibrary, MeasuredComicReference } from "./media-library.js";
 import { ComicDramaError, type PgComicDramaRepository } from "./repository.js";
 import { PgComicSettings } from "./settings-repository.js";
+import { resolveEffectiveComicStyle } from "./style-resolver.js";
 import { PgComicVideo, visualReferenceKey } from "./video-repository.js";
 import { createComicVideoRoutes } from "./video-routes.js";
 
@@ -156,22 +158,38 @@ function createSeriesInputResolver(deps: ComicSeriesPreviewDeps) {
       return (clip.draft.videoInputs?.references ?? []).filter(ref => ref.kind !== "image" || !hiddenExtras.has(ref.mediaId));
     }) : [];
     const measure = createReferenceMeasurements(deps.media, owner, signal);
-    const [model, styles, frames, persistedInspection, stylePreset, generationRefs] = await Promise.all([
+    const skipStyleRef = strictFirstFrame || explicitRefs.some(ref => ref.kind === "style");
+    const effectiveStyleRefId = detail.series.styleReferenceMediaId !== undefined
+      ? detail.series.styleReferenceMediaId
+      : (detail.drama?.styleReferenceMediaId ?? null);
+    const effectiveStyleProfileInput = detail.series.styleProfile !== undefined
+      ? detail.series.styleProfile
+      : (detail.drama?.styleProfile ?? null);
+    const [model, styles, frames, persistedInspection, generationRefs] = await Promise.all([
       modelId,
       readStyles(owner),
       isVideo ? video.frames(owner, detail.series.id, clips.map(clip => clip.id)) : null,
       video.inspectReferences(owner, uniquePersisted),
-      strictFirstFrame || explicitRefs.some(ref => ref.kind === "style") ? null : settings.getStylePreset(owner, detail.series.styleKey),
       specs.length ? video.generationReferences(owner, specs) : [],
     ]);
+    const resolvedStyle = await resolveEffectiveComicStyle(deps.pool, owner, {
+      styleKey: detail.series.styleKey,
+      styleProfile: effectiveStyleProfileInput,
+      styleReferenceMediaId: skipStyleRef ? null : effectiveStyleRefId,
+      seriesId: detail.series.id,
+      dramaId: detail.drama?.id ?? detail.series.dramaId,
+      skipPresetFallback: skipStyleRef,
+      dictionary: styles,
+      readStylePreset: key => settings.getStylePreset(owner, key),
+    });
     const generationsById = new Map(generationRefs.map(ref => [ref.materialId, ref]));
-    const style = styles.find(entry => entry.key === detail.series.styleKey);
-    const styleRef: (ComicGenerationReference & { kind: "style" }) | null = stylePreset
-      && (stylePreset.media.mime === "image/jpeg" || stylePreset.media.mime === "image/png" || stylePreset.media.mime === "image/webp")
-      && stylePreset.media.width && stylePreset.media.height
+    const resolvedRef = skipStyleRef ? null : resolvedStyle.reference;
+    const styleRef: (ComicGenerationReference & { kind: "style" }) | null = resolvedRef
+      && (resolvedRef.media.mime === "image/jpeg" || resolvedRef.media.mime === "image/png" || resolvedRef.media.mime === "image/webp")
+      && resolvedRef.media.width && resolvedRef.media.height
       ? {
-        mediaId: stylePreset.media.id, version: 1, mime: stylePreset.media.mime, sizeBytes: stylePreset.media.sizeBytes,
-        width: stylePreset.media.width, height: stylePreset.media.height, kind: "style", label: style?.labels.en ?? detail.series.styleKey,
+        mediaId: resolvedRef.media.id, version: 1, mime: resolvedRef.media.mime, sizeBytes: resolvedRef.media.sizeBytes,
+        width: resolvedRef.media.width, height: resolvedRef.media.height, kind: "style", label: resolvedRef.label,
       } : null;
     const inputs: ComicFrozenGenerationInput[] = [];
     const skipped: ComicGenerationQuote["skipped"] = [];
@@ -264,9 +282,16 @@ function createSeriesInputResolver(deps: ComicSeriesPreviewDeps) {
         skipped.push({ clipId: clip.id, reason: refIssues[0].code, issues: refIssues });
         continue;
       }
-      if (styleRef && stylePreset && !isStyleFolded(clip) && !seenMedia.has(styleRef.mediaId)) {
+      if (styleRef && resolvedRef && !isStyleFolded(clip) && !seenMedia.has(styleRef.mediaId)) {
         clipRefs.push(styleRef);
-        clipFrozen.push({ materialId: null, mediaId: styleRef.mediaId, version: 1, styleKey: stylePreset.styleKey });
+        clipFrozen.push({
+          materialId: null,
+          mediaId: styleRef.mediaId,
+          version: 1,
+          styleSource: resolvedRef.source,
+          ...(resolvedRef.sourceId ? { styleSourceId: resolvedRef.sourceId } : {}),
+          ...(resolvedRef.styleKey ? { styleKey: resolvedRef.styleKey } : {}),
+        });
       }
       const keyframeAsReference = useAudioDrivenReferences ? versions?.frame ?? undefined : undefined;
       const targetSpec = body.targets.find(target => target.clipId === clip.id);
@@ -283,7 +308,9 @@ function createSeriesInputResolver(deps: ComicSeriesPreviewDeps) {
           : (keyframeCount > 1 ? frameIdx : undefined);
         const built = buildComicGenerationInput({
           series: detail.series, clip, cast: detail.cast, modelId: model,
-          customStyleLabel: style?.system === false ? style.labels.en : undefined,
+          styleProfile: resolvedStyle.effectiveProfile,
+          customStyleLabel: resolvedStyle.customStyleLabel,
+          customStyleDescription: resolvedStyle.customStyleDescription,
           mode: body.mode, firstFrame: versions?.frame ?? undefined, visualReferences: clipRefs, lastFrame,
           timedReferences, preTtsAudio, keyframeAsReference, forecastFirstFrame,
           ...(frameIndex ? { frameIndex } : {}),
@@ -410,17 +437,27 @@ export function createComicGenerationRoutes(deps: Dependencies) {
       ? { kind: "slot", key: req.key, outfitId: req.outfitId }
       : { kind: "expression", key: req.key };
     const price = await quotePrice(owner, undefined, { size: COMIC_IMAGE_SIZES["1:1"], signal });
-    const stylePreset = req.styleKey ? await settings.getStylePreset(owner, req.styleKey) : null;
+    const hasStyleIntent = Boolean(req.styleKey || req.styleProfile || req.customStyleId || req.styleReferenceMediaId);
     const { stamp, input } = await libraryTransaction(pool, async db => {
       const stamp = await repo.characterStamp(db, owner, scope.id);
       await library.validateCharacterAsset(owner, scope.id, target, db);
       const role = await library.getCharacter(owner, scope.id, db);
       const [choices, styles] = await Promise.all([
         readComicDictionary(db, owner, target.kind),
-        req.styleKey ? readComicDictionary(db, owner, "style") : Promise.resolve([]),
+        req.styleKey && req.styleKey !== "custom" ? readComicDictionary(db, owner, "style") : Promise.resolve([]),
       ]);
+      const resolvedStyle = hasStyleIntent
+        ? await resolveEffectiveComicStyle(db, owner, {
+          styleKey: req.styleKey,
+          styleProfile: req.styleProfile,
+          styleReferenceMediaId: req.styleReferenceMediaId,
+          customStyleId: req.customStyleId,
+          strictOwnership: true,
+          dictionary: styles,
+          readStylePreset: key => settings.getStylePreset(owner, key, db),
+        })
+        : null;
       const label = choices.find(item => item.key === target.key)?.labels.en ?? target.key;
-      const style = styles.find(item => item.key === req.styleKey);
       const outfit = target.kind === "slot" ? role.outfits.find(item => item.id === target.outfitId) : undefined;
       assertComicDramaCompliance([
         { field: "character.name", text: role.name },
@@ -439,7 +476,7 @@ export function createComicGenerationRoutes(deps: Dependencies) {
           references.push({ mediaId: item.id, mime: item.mime, sizeBytes: item.sizeBytes, width: item.width, height: item.height, version });
         }
       };
-      if (stylePreset) pushMedia(stylePreset.media, 1);
+      if (resolvedStyle?.reference) pushMedia(resolvedStyle.reference.media, 1);
       if (req.referenceMediaIds?.length) {
         const { rows: extraMedia } = await db.query<{ id: string; mime: string; sizeBytes: number; width: number | null; height: number | null }>(
           `SELECT id, mime, size_bytes AS "sizeBytes", width, height FROM lot_comic_drama.cd_media WHERE owner_id=$1 AND id=ANY($2::uuid[])`,
@@ -452,18 +489,29 @@ export function createComicGenerationRoutes(deps: Dependencies) {
         }
       }
       if (asset) pushMedia(asset.media, asset.version);
-      const hasStyleReference = !!stylePreset && references[0]?.mediaId === stylePreset.media.id;
+      const hasStyleReference = !!resolvedStyle?.reference && references[0]?.mediaId === resolvedStyle.reference.media.id;
       const layoutRule = target.kind === "slot" && target.key === "turnaround"
         ? "Use a plain background. Do not include text or watermarks."
         : "Use a plain background and a single full-bleed image. No multi-panel comic grid, borders, speech bubbles, text, or watermarks.";
+      const stylePromptLine = resolvedStyle
+        ? compileComicStylePrompt(
+          {
+            styleKey: resolvedStyle.styleKey,
+            styleProfile: resolvedStyle.effectiveProfile,
+            customStyleLabel: resolvedStyle.customStyleLabel,
+            customStyleDescription: resolvedStyle.customStyleDescription,
+          },
+          "character",
+        )
+        : null;
       const prompt = [
         target.kind === "slot" ? `Create an original character image, ${label}.` : `Create a character close-up showing ${label}.`,
-        ...(req.styleKey ? [comicStylePrompt(req.styleKey, "image", style?.system === false ? style.labels.en : undefined)] : []),
+        ...(stylePromptLine ? [stylePromptLine] : []),
         `Character: ${role.name}. Age: ${role.age}. Appearance: ${role.appearance}. Personality: ${role.personality}.`,
         ...(outfit ? [`Outfit: ${outfit.name}.`] : []),
         ...(hasStyleReference ? ["Use the first reference image for rendering, palette, and lighting only."] : []),
         ...(references.length > Number(hasStyleReference) ? [
-          req.styleKey ? "Use the character reference images for identity and outfit details."
+          hasStyleIntent ? "Use the character reference images for identity and outfit details."
             : "Use the supplied references for identity and visual style.",
         ] : []),
         layoutRule,
@@ -484,29 +532,52 @@ export function createComicGenerationRoutes(deps: Dependencies) {
       stamp: await repo.materialStamp(db, owner, scope.id), material: await library.materialInput(owner, scope.id, db),
     })) : { material: { name: req.name, kind: req.kind, tags: [] }, stamp: "" };
     if (material.kind !== req.kind) throw new ComicLibraryError("INVALID_INPUT", 400);
-    const [price, stylePreset, styles, mediaItems] = await Promise.all([
+    const hasStyleIntent = Boolean(req.styleKey || req.styleProfile || req.customStyleId || req.styleReferenceMediaId);
+    const [price, styles, mediaItems] = await Promise.all([
       quotePrice(owner, undefined, { size: COMIC_IMAGE_SIZES["1:1"], signal }),
-      req.styleKey ? settings.getStylePreset(owner, req.styleKey) : null,
-      req.styleKey ? readComicDictionary(pool, owner, "style") : [],
+      req.styleKey && req.styleKey !== "custom" ? readComicDictionary(pool, owner, "style") : [],
       Promise.all([...new Set(req.referenceMediaIds)].map(mediaId => library.materialImageReference(owner, mediaId))),
     ]);
-    const style = req.styleKey && styles.find(item => item.key === req.styleKey);
-    if (req.styleKey && !style) throw new ComicLibraryError("INVALID_REFERENCE", 400);
+    const style = req.styleKey && req.styleKey !== "custom" ? styles.find(item => item.key === req.styleKey) : undefined;
+    if (req.styleKey && req.styleKey !== "custom" && !style) throw new ComicLibraryError("INVALID_REFERENCE", 400);
+    const resolvedStyle = hasStyleIntent
+      ? await resolveEffectiveComicStyle(pool, owner, {
+        styleKey: req.styleKey,
+        styleProfile: req.styleProfile,
+        styleReferenceMediaId: req.styleReferenceMediaId,
+        customStyleId: req.customStyleId,
+        strictOwnership: true,
+        dictionary: styles,
+        readStylePreset: key => settings.getStylePreset(owner, key),
+      })
+      : null;
+    const styleRefMedia = resolvedStyle?.reference?.media;
     const unique = new Map<string, ComicGenerationImage>();
-    for (const item of [...(stylePreset ? [{ ...stylePreset.media, version: 1 }] : []), ...mediaItems]) {
+    for (const item of [...(styleRefMedia ? [{ ...styleRefMedia, version: 1 }] : []), ...mediaItems]) {
       if (!item?.width || !item.height || (item.mime !== "image/jpeg" && item.mime !== "image/png" && item.mime !== "image/webp")) {
         throw new ComicLibraryError("INVALID_REFERENCE", 400);
       }
       unique.set(item.id, { mediaId: item.id, mime: item.mime, sizeBytes: item.sizeBytes, width: item.width, height: item.height, version: item.version });
     }
     const references = [...unique.values()];
+    const stylePromptLine = resolvedStyle
+      ? compileComicStylePrompt(
+        {
+          styleKey: resolvedStyle.styleKey,
+          styleProfile: resolvedStyle.effectiveProfile,
+          customStyleLabel: resolvedStyle.customStyleLabel,
+          customStyleDescription: resolvedStyle.customStyleDescription,
+        },
+        "material",
+      )
+      : "";
     const prompt = [
       `Create an original ${req.kind} image named ${material.name}.`,
       material.tags.length ? `Tags: ${material.tags.join(", ")}.` : "",
-      style ? comicStylePrompt(style.key, "image", style.system ? undefined : style.labels.en) : "",
+      stylePromptLine,
       `Description: ${req.prompt}`,
-      ...(stylePreset ? ["Use the first reference image for rendering, palette, and lighting only."] : []),
-      ...(references.length > Number(!!stylePreset) ? ["Use the supplied content references for composition and subject details."] : []),
+      ...(styleRefMedia ? ["Use the first reference image for rendering, palette, and lighting only."] : []),
+      ...(references.length > Number(!!styleRefMedia) ? ["Use the supplied content references for composition and subject details."] : []),
       "Use a single full-bleed image. No multi-panel comic grid, borders, speech bubbles, text, or watermarks.",
     ].filter(Boolean).join("\n");
     assertComicDramaCompliance([{ field: "material.prompt", text: prompt }]);

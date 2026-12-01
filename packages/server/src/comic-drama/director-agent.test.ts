@@ -1067,7 +1067,7 @@ describe("comic director AI enhancement (script & storyboard clips)", () => {
 
     expect(proposal.status).toBe("ready");
     expect(concurrentClaim).toMatchObject({ code: "DIRECTOR_BUSY" });
-    expect(maxTokens).toBe(16_384);
+    expect(maxTokens).toBeUndefined();
     expect(capturedPayload.series?.shotMaxSeconds).toBe(30);
     expect(capturedPayload.cast?.map(c => c.name)).toEqual(["林夏"]);
     const clip = proposal.proposal?.clips?.[0];

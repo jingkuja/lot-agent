@@ -386,6 +386,12 @@ export class PgComicLibrary implements ComicLibraryRepository {
          WHERE v.owner_id=$1 AND v.material_id=$2 AND (
            EXISTS (SELECT 1 FROM ${tables}.cd_edit_media em WHERE em.owner_id=$1 AND em.media_id=v.media_id)
            OR EXISTS (SELECT 1 FROM ${tables}.cd_style_presets sp WHERE sp.owner_id=$1 AND sp.media_id=v.media_id)
+           OR EXISTS (SELECT 1 FROM ${tables}.cd_dramas d
+             WHERE d.owner_id=$1 AND d.style_reference_media_id=v.media_id AND d.deleted_at IS NULL)
+           OR EXISTS (SELECT 1 FROM ${tables}.cd_series s
+             WHERE s.owner_id=$1 AND s.style_reference_media_id=v.media_id AND s.deleted_at IS NULL)
+           OR EXISTS (SELECT 1 FROM ${tables}.cd_custom_styles cs
+             WHERE cs.owner_id=$1 AND cs.reference_media_id=v.media_id)
          ) LIMIT 1`,
         [owner, id],
       );

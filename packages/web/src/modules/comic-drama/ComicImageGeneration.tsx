@@ -53,6 +53,13 @@ function KeyframeCountPicker({ count, onChange, disabled }: {
   </div>;
 }
 
+function videoModeFor(target?: ComicDramaClip): ComicGenerationMode {
+  return target?.progress?.keyframeApproved
+    && !target.progress.keyframeStale
+    && resolveComicClipAudioMode(target.draft.videoInputs) !== "audio_driven"
+    ? "from_keyframe" : "references";
+}
+
 function clipTargetBadge(clip: ComicDramaClip, mode: ComicGenerationMode): { label: string; tone: string } | null {
   const p = clip.progress;
   if (mode === "keyframe" || mode === "from_keyframe") {
@@ -73,10 +80,11 @@ function clipTargetBadge(clip: ComicDramaClip, mode: ComicGenerationMode): { lab
 }
 
 export function ComicImageGeneration({
-  detail, selected, select, getSaved, disabled, choose, editClip, initialMode = "keyframe", quickAction, onQuickActionHandled, onSeriesChanged,
+  detail, selected, select, getSaved, disabled, choose, editClip, initialMode, quickAction, onQuickActionHandled, onSeriesChanged,
   onSwitchVideoModel,
 }: Props) {
   const { t } = useI18n();
+  const clip = detail.clips.find(item => item.id === selected) ?? detail.clips[0];
   const [checked, setChecked] = useState<string[]>([]);
   const [lastPreviewIds, setLastPreviewIds] = useState<string[]>([]);
   const [quoting, setQuoting] = useState(false);
@@ -85,7 +93,7 @@ export function ComicImageGeneration({
   const [batchNotice, setBatchNotice] = useState("");
   const [batch, setBatch] = useState<ComicImageRequest | null>(null);
   const [refresh, setRefresh] = useState(0);
-  const [mode, setMode] = useState(initialMode);
+  const [mode, setMode] = useState<ComicGenerationMode>(() => initialMode ?? videoModeFor(clip));
   const [keyframeCount, setKeyframeCount] = useState<KeyframeCount>(1);
   const [replaceAdopted, setReplaceAdopted] = useState(false);
   const [visual, setVisual] = useState<ChosenVideoReference[]>([]);
@@ -109,7 +117,6 @@ export function ComicImageGeneration({
     ...(videoModel?.profile.operations.some(value => value === "extend") ? [["extend", "延长源视频"]] as const : []),
   ];
   const pending = useRef(false);
-  const clip = detail.clips.find(item => item.id === selected) ?? detail.clips[0];
   const usesAudioDrivenLipSync = !!clip && resolveComicClipAudioMode(clip.draft.videoInputs) === "audio_driven";
   const selection = detail.clips.filter(item => checked.includes(item.id)).map(item => item.id);
   const batchPlan = useMemo(() => computeComicBatchPlan(detail.clips, mode), [detail.clips, mode]);
@@ -200,9 +207,6 @@ export function ComicImageGeneration({
     focusResults();
   };
   const changeMode = (value: ComicGenerationMode) => { setMode(value); setBatchNotice(""); };
-  const videoModeFor = (target?: ComicDramaClip) =>
-    target?.progress?.keyframeApproved && !target.progress.keyframeStale && resolveComicClipAudioMode(target.draft.videoInputs) !== "audio_driven"
-      ? "from_keyframe" : "references";
   const videoRevision = detail.clips.map(({ id, progress }) =>
     [id, progress?.videoTakeCount, progress?.latestVideoState ?? progress?.videoState, progress?.adoptedVideoTakeId].join("/")
   ).join(",");

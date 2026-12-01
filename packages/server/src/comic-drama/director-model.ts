@@ -13,8 +13,8 @@ export interface ComicDirectorLlmPorts {
 }
 
 export const COMIC_DIRECTOR_LLM_UNAVAILABLE = "COMIC_DIRECTOR_LLM_UNAVAILABLE";
-export const COMIC_DRAMA_TEXT_TIMEOUT_MS = 360_000;
-export const COMIC_DIRECTOR_PROPOSAL_TIMEOUT_MS = 600_000;
+export const COMIC_DRAMA_TEXT_TIMEOUT_MS = 1_800_000;
+export const COMIC_DIRECTOR_PROPOSAL_TIMEOUT_MS = 1_800_000;
 
 export type ComicDirectorLlm = ResolvedLlm & { failed?: () => void };
 
@@ -46,12 +46,14 @@ export function createComicDirectorLlmResolver(ports: ComicDirectorLlmPorts, sel
   };
 }
 
-export function comicDirectorChatOptions(model: string, signal: AbortSignal, params: ChatOptions["params"]): ChatOptions {
+export function comicDirectorChatOptions(model: string, signal: AbortSignal, params?: ChatOptions["params"]): ChatOptions {
   const effort = MARKETING_COPY_REASONING_EFFORT[model];
+  const merged = { ...params, ...(effort ? { reasoningEffort: effort } : {}) };
   let attempted = false;
   let lastError: unknown;
   return {
-    signal, params: { ...params, ...(effort ? { reasoningEffort: effort } : {}) },
+    signal,
+    ...(Object.keys(merged).length ? { params: merged } : {}),
     onAttempt: () => {
       if (attempted) throw lastError ?? new Error("DIRECTOR_DUPLICATE_ATTEMPT");
       attempted = true;

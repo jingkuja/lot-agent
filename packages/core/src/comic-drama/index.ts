@@ -3,7 +3,8 @@ import {
   comicClipPreTtsSchema, comicVideoAudioModes, comicVideoResolutions,
 } from "./models.js";
 import { comicClipCastingSchema, type ComicCastChange, type ComicSeriesCast } from "./cast.js";
-import { comicStyleKeySchema } from "./library.js";
+import { comicMediaSchema, comicStyleKeySchema } from "./library.js";
+import { comicStyleProfileSchema } from "./styles.js";
 
 export const COMIC_DRAMA_ROOT = "/comic-drama";
 export const COMIC_DRAMA_API_ROOT = "/api/comic-drama";
@@ -24,6 +25,8 @@ export const comicDramaFieldsSchema = z.object({
   title,
   synopsis: z.string().trim().max(2000),
   styleKey: comicStyleKeySchema,
+  styleProfile: comicStyleProfileSchema.nullable().optional(),
+  styleReferenceMediaId: id.nullable().optional(),
   aspectRatio,
   videoModel: z.string().trim().min(1).max(128).nullable(),
 }).strict();
@@ -42,6 +45,7 @@ export const createComicDramaSchema = comicDramaFieldsSchema.partial({
 export const updateComicDramaSchema = comicDramaFieldsSchema.extend({
   outline: z.string().max(COMIC_DRAMA_OUTLINE_MAX_CHARS).optional(),
   scriptContent: z.string().max(COMIC_DRAMA_SCRIPT_MAX_CHARS).optional(),
+  syncStyleToEpisodes: z.boolean().optional(),
   expectedRevision: revision,
 }).strict();
 
@@ -74,6 +78,7 @@ export const comicDramaSchema = comicDramaFieldsSchema.extend({
   id,
   outline: z.string().default(""),
   scriptContent: z.string().default(""),
+  styleReferenceMedia: comicMediaSchema.nullable().optional(),
   revision,
   archivedAt: z.string().datetime().nullable(),
   createdAt: z.string().datetime().optional(),
@@ -86,6 +91,8 @@ export const comicDramaSeriesFieldsSchema = z.object({
   seriesGroup: title.nullable(),
   episodeNo: z.number().int().min(1).max(2_147_483_647).nullable(),
   styleKey: comicStyleKeySchema,
+  styleProfile: comicStyleProfileSchema.nullable().optional(),
+  styleReferenceMediaId: id.nullable().optional(),
   aspectRatio,
   // The API must verify the model against the deployment's eligible user catalog.
   videoModel: z.string().trim().min(1).max(128).nullable(),
@@ -108,6 +115,8 @@ export const createComicEpisodeSchema = comicDramaSeriesFieldsSchema.partial({
   seriesGroup: true,
   episodeNo: true,
   styleKey: true,
+  styleProfile: true,
+  styleReferenceMediaId: true,
   aspectRatio: true,
   videoModel: true,
 }).extend({
@@ -125,6 +134,7 @@ export const comicDramaSeriesSchema = comicDramaSeriesFieldsSchema.extend({
   id,
   dramaId: id,
   parentId: id.nullable(),
+  styleReferenceMedia: comicMediaSchema.nullable().optional(),
   revision,
   archivedAt: z.string().datetime().nullable(),
 }).strict();

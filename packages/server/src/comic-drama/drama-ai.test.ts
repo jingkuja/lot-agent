@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 import { describe, expect, it, vi } from "vitest";
-import type { LLMProvider } from "@lot-agent/core";
+import type { ChatParams, LLMProvider } from "@lot-agent/core";
 import { ComicDramaAi } from "./drama-ai.js";
 import { ComicLibraryError } from "./library-db.js";
 import { PgComicLibrary } from "./library-repository.js";
@@ -82,6 +82,145 @@ describe("ComicDramaAi outline polish & master script generation", () => {
     await expect(archivedAi.polishOutline(ownerId, dramaId, {
       outline: "test", language: "zh",
     }, AbortSignal.timeout(5000))).rejects.toMatchObject({ code: "DIRECTOR_ARCHIVED" });
+  });
+
+  it("polishes custom style description, forwards composed style summary to outline AI, and checks compliance", async () => {
+    const capturedMessages: Array<{ role: string; content: string }> = [];
+    const llm: LLMProvider = {
+      async *chat(messages) {
+        capturedMessages.push(...messages.map(m => ({ role: m.role, content: String(m.content) })));
+        yield { type: "text", content: "```text\n35mm胶片质感，低饱和青橙冷调与柔和逆光，自然肤质与浅景深镜头。\n```" };
+        yield { type: "done", finishReason: "stop" };
+      },
+    };
+    const ai = new ComicDramaAi({
+      repo: {
+        getDrama: vi.fn(async () => ({
+          drama: {
+            id: dramaId,
+            title: "都市奇谈",
+            synopsis: "都市悬疑",
+            outline: "",
+            scriptContent: "",
+            styleKey: "semi_realistic",
+            styleProfile: {
+              mode: "composed" as const,
+              baseStyle: "semi_realistic" as const,
+              artStyle: "korean" as const,
+              renderingTechnique: "impasto" as const,
+              genre: "urban" as const,
+              colorMood: "dark" as const,
+            },
+            aspectRatio: "9:16" as const,
+            videoModel: null,
+            revision: 1,
+            archivedAt: null,
+          },
+          episodes: [],
+          cast: [],
+        })),
+      },
+      resolveModel: vi.fn(async () => ({ usedModelId: "deepseek-v4.1-flash", modelIds: ["deepseek-v4.1-flash"], llm })),
+    });
+
+    const polished = await ai.polishStyleDescription(ownerId, {
+      description: "电影感，暗一点，冷色调",
+      styleProfile: { mode: "custom", baseStyle: "live_action", colorMood: "dark" },
+      language: "zh",
+    }, AbortSignal.timeout(5000));
+    expect(polished.description).toBe("35mm胶片质感，低饱和青橙冷调与柔和逆光，自然肤质与浅景深镜头。");
+
+    await expect(ai.polishStyleDescription(ownerId, {
+      description: "血腥虐杀风",
+      language: "zh",
+    }, AbortSignal.timeout(5000))).rejects.toMatchObject({ code: "CONTENT_COMPLIANCE_REJECTED" });
+
+    await ai.polishOutline(ownerId, dramaId, { outline: "主角夜晚调查", language: "zh" }, AbortSignal.timeout(5000));
+    const userPayload = capturedMessages.find(m => m.role === "user" && m.content.includes("都市奇谈"))?.content ?? "";
+    expect(userPayload).toContain("韩系");
+    expect(userPayload).toContain("都市");
+    expect(userPayload).toContain("暗黑");
+  });
+
+  it("omits maxTokens caps while preserving kimi-k3.1-pro medium reasoningEffort across outline, script, and style AI calls", async () => {
+    const capturedParams: Array<ChatParams | undefined> = [];
+    const llm: LLMProvider = {
+      async *chat(_messages, _tools, options) {
+        capturedParams.push(options?.params);
+        yield { type: "text", content: "【第 1 集：序幕】\n镜头切入便利店。" };
+        yield { type: "done", finishReason: "stop" };
+      },
+    };
+    const ai = new ComicDramaAi({
+      repo: {
+        getDrama: vi.fn(async () => ({
+          drama: {
+            id: dramaId, title: "雨夜便利店", synopsis: "", outline: "共 5 集。", scriptContent: "",
+            styleKey: "thick_painting", aspectRatio: "9:16" as const, videoModel: null, revision: 1, archivedAt: null,
+          },
+          episodes: [],
+          cast: [],
+        })),
+      },
+      resolveModel: vi.fn(async () => ({ usedModelId: "kimi-k3.1-pro", modelIds: ["kimi-k3.1-pro"], llm })),
+    });
+
+    await ai.polishOutline(ownerId, dramaId, { outline: "初稿", language: "zh" }, AbortSignal.timeout(5000));
+    await ai.generateScript(ownerId, dramaId, { episodeCount: 5, notes: "", language: "zh" }, AbortSignal.timeout(5000));
+    await ai.polishStyleDescription(ownerId, { description: "厚涂夜景", language: "zh" }, AbortSignal.timeout(5000));
+
+    expect(capturedParams).toHaveLength(3);
+    for (const params of capturedParams) {
+      expect(params?.maxTokens).toBeUndefined();
+      expect(params?.reasoningEffort).toBe("medium");
+    }
+  });
+
+  it("returns partial script on length truncation without downgrading model, and fails on empty or content_filter", async () => {
+    const baseDrama = {
+      id: dramaId, title: "雨夜便利店", synopsis: "", outline: "共 5 集。", scriptContent: "",
+      styleKey: "thick_painting", aspectRatio: "9:16" as const, videoModel: null, revision: 1, archivedAt: null,
+    };
+    const makeAi = (chunks: Array<{ type: "text"; content: string } | { type: "done"; finishReason: string }>, failed: () => void) =>
+      new ComicDramaAi({
+        repo: { getDrama: vi.fn(async () => ({ drama: baseDrama, episodes: [], cast: [] })) },
+        resolveModel: vi.fn(async () => ({
+          usedModelId: "kimi-k3.1-pro",
+          modelIds: ["kimi-k3.1-pro"],
+          failed,
+          llm: {
+            async *chat() {
+              for (const chunk of chunks) yield chunk;
+            },
+          },
+        })),
+      });
+
+    const partialFailed = vi.fn();
+    const partialRes = await makeAi([
+      { type: "text", content: "【第 1 集：风铃】\n雨夜推门。" },
+      { type: "done", finishReason: "length" },
+    ], partialFailed).generateScript(ownerId, dramaId, { episodeCount: 5, notes: "", language: "zh" }, AbortSignal.timeout(5000));
+    expect(partialRes.script).toBe("【第 1 集：风铃】\n雨夜推门。");
+    expect(partialFailed).not.toHaveBeenCalled();
+
+    const emptyFailed = vi.fn();
+    await expect(makeAi([
+      { type: "text", content: "   " },
+      { type: "done", finishReason: "length" },
+    ], emptyFailed).generateScript(
+      ownerId, dramaId, { episodeCount: 5, notes: "", language: "zh" }, AbortSignal.timeout(5000),
+    )).rejects.toMatchObject({ code: "DRAMA_AI_FAILED" });
+    expect(emptyFailed).toHaveBeenCalledTimes(1);
+
+    const filteredFailed = vi.fn();
+    await expect(makeAi([
+      { type: "text", content: "【第 1 集：风铃】\n雨夜推门。" },
+      { type: "done", finishReason: "content_filter" },
+    ], filteredFailed).generateScript(
+      ownerId, dramaId, { episodeCount: 5, notes: "", language: "zh" }, AbortSignal.timeout(5000),
+    )).rejects.toMatchObject({ code: "DRAMA_AI_FAILED" });
+    expect(filteredFailed).toHaveBeenCalledTimes(1);
   });
 });
 

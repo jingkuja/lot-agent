@@ -6,8 +6,8 @@ import {
   isComicPreTtsFresh, rebalanceShotDurationShares, resolveComicClipAudioMode,
   type ComicClipCheckIssue, type ComicClipCasting, type ComicDirectorProposal, type ComicDramaClip,
   type ComicDramaClipDraft, type ComicDramaSeries, type ComicLibraryPage, type ComicMaterial, type ComicMaterialImageKind,
-  type ComicMaterialKind, type ComicMaterialRef, type ComicMedia, type ComicSeriesCast, type ComicShotSfxPosition, type ComicShotSfxRef,
-  type ComicVideoAudioMode, type ComicVideoMaterialRef, type ComicVideoProfile,
+  type ComicMaterialKind, type ComicMaterialRef, type ComicMedia, type ComicSeriesCast, type ComicShotSfxPosition,
+  type ComicShotSfxRef, type ComicStyleProfile, type ComicVideoAudioMode, type ComicVideoMaterialRef, type ComicVideoProfile,
 } from "@lot-agent/core/comic-drama";
 import { useI18n } from "../../i18n/index.js";
 import { describeComicClipCheckIssue } from "./clip-check-copy.js";
@@ -23,7 +23,10 @@ const videoInputLabels = { image: "参考图", audio: "参考音频", video: "�
 
 type Props = {
   dramaTitle?: string;
-  series?: Pick<ComicDramaSeries, "videoModel"> & Partial<Pick<ComicDramaSeries, "styleKey" | "title" | "seriesGroup" | "episodeNo">>;
+  series?: Pick<ComicDramaSeries, "videoModel"> & Partial<Pick<
+    ComicDramaSeries,
+    "styleKey" | "styleProfile" | "styleReferenceMediaId" | "styleReferenceMedia" | "title" | "seriesGroup" | "episodeNo"
+  >>;
   clips: readonly ComicDramaClip[];
   cast: readonly ComicSeriesCast[];
   drafts: Readonly<Record<string, { draft: ComicDramaClipDraft }>>;
@@ -362,7 +365,10 @@ export function Storyboard({
               }} />}
             <ClipFields key={clip.id} clipId={clip.id} draft={activeDraft} disabled={locked} cast={cast}
               profile={comicVideoProfile(series?.videoModel ?? null)} generateDisabled={disabled}
-              styleKey={series?.styleKey} onPreTts={onPreTtsClip} preTtsBusy={preTtsBusyClipId === clip.id}
+              styleKey={series?.styleKey} styleProfile={series?.styleProfile}
+              styleReferenceMediaId={series?.styleReferenceMediaId}
+              styleReferenceMedia={series?.styleReferenceMedia}
+              onPreTts={onPreTtsClip} preTtsBusy={preTtsBusyClipId === clip.id}
               change={draft => edit(clip.id, draft)} />
           </section>}
         </>
@@ -483,10 +489,15 @@ function ClipIssueBanner({ issues, cast, disabled, addCast, onAdapt }: {
   </div>;
 }
 
-function ClipFields({ clipId, draft, disabled, generateDisabled, cast, profile, styleKey, onPreTts, preTtsBusy, change }: {
+function ClipFields({
+  clipId, draft, disabled, generateDisabled, cast, profile, styleKey, styleProfile,
+  styleReferenceMediaId, styleReferenceMedia, onPreTts, preTtsBusy, change,
+}: {
   clipId: string; draft: ComicDramaClipDraft; disabled: boolean; cast: readonly ComicSeriesCast[];
   change: (draft: ComicDramaClipDraft) => void; generateDisabled: boolean; profile?: ComicVideoProfile;
-  styleKey?: string; onPreTts?: (clipId: string) => Promise<void>; preTtsBusy?: boolean;
+  styleKey?: string; styleProfile?: ComicStyleProfile | null;
+  styleReferenceMediaId?: string | null; styleReferenceMedia?: ComicMedia | null;
+  onPreTts?: (clipId: string) => Promise<void>; preTtsBusy?: boolean;
 }) {
   const { t } = useI18n();
   const framing = useComicChoices("framing");
@@ -669,6 +680,7 @@ function ClipFields({ clipId, draft, disabled, generateDisabled, cast, profile, 
       <MaterialRefPicker kind={picker.kind} choose={mat => pickMaterial(picker, mat)} close={() => setPicker(null)} />
     )}
     {generating && !generateDisabled && <MaterialImageGeneration kind={generating} styleKey={styleKey}
+      styleProfile={styleProfile} styleReferenceMediaId={styleReferenceMediaId} styleReferenceMedia={styleReferenceMedia}
       initialDescription={generating === "scene" ? draft.scene : undefined} close={() => setGenerating(null)}
       submitted={(result, name) => setImageTask({ kind: generating, name, id: result.id })} />}
     {imageTask && <StoryboardMaterialResult key={imageTask.id} task={imageTask}

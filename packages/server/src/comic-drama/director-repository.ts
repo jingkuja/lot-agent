@@ -2,13 +2,14 @@ import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import {
   applyComicScriptEnhancements, COMIC_DIRECTOR_AGENT_ID, COMIC_SCRIPT_MAX_CHARS, comicDramaClipDraftSchema, comicDramaClipSchema,
-  comicVideoDurationSupported, comicVideoProfile, extractComicScriptExcerptSegments, matchComicCharacters, normalizeShotDurationShares,
-  splitComicScriptSegments, type ComicClipCasting, type ComicClipEnhancementSegment, type ComicDictionaryEntry, type ComicDirectorApplyInput,
-  type ComicDirectorBreakdown, type ComicDirectorChatMessage, type ComicDirectorClipEnhanceModel, type ComicDirectorDecision,
-  type ComicDirectorInput, type ComicDirectorModel, type ComicDirectorProposal, type ComicDirectorRole, type ComicDirectorRoleDecision,
-  type ComicDirectorRoleOutcome, type ComicDirectorScriptEnhanceModel, type ComicDirectorState, type ComicDirectorToolCallSummary,
-  type ComicDramaClip, type ComicDramaClipDraft, type ComicGenerationQuote, type ComicScriptEnhancementSegment,
-  type ComicScriptSegmentSlice, type ComicSeriesCast,
+  comicVideoDurationSupported, comicVideoProfile, extractComicScriptExcerptSegments, formatComicStyleSummary, matchComicCharacters,
+  normalizeShotDurationShares, splitComicScriptSegments, type ComicClipCasting, type ComicClipEnhancementSegment,
+  type ComicDictionaryEntry, type ComicDirectorApplyInput, type ComicDirectorBreakdown, type ComicDirectorChatMessage,
+  type ComicDirectorClipEnhanceModel, type ComicDirectorDecision, type ComicDirectorInput, type ComicDirectorModel,
+  type ComicDirectorProposal, type ComicDirectorRole, type ComicDirectorRoleDecision, type ComicDirectorRoleOutcome,
+  type ComicDirectorScriptEnhanceModel, type ComicDirectorState, type ComicDirectorToolCallSummary, type ComicDramaClip,
+  type ComicDramaClipDraft, type ComicGenerationQuote, type ComicScriptEnhancementSegment, type ComicScriptSegmentSlice,
+  type ComicSeriesCast, type ComicStyleProfile,
 } from "@lot-agent/core/comic-drama";
 import { editSeriesCast, readSeriesCast } from "./cast-store.js";
 import { readComicDictionary } from "./dictionary.js";
@@ -122,10 +123,11 @@ export class PgComicDirector {
   async episode(owner: string, series: string, db: ComicQuery = this.pool, lock = false) {
     const { rows: [row] } = await db.query<{
       dramaId?: string | null; title: string; logline: string; seriesGroup?: string | null; episodeNo?: number | null;
-      styleKey: string; aspectRatio: string; videoModel: string | null; revision: number; archived: boolean;
+      styleKey: string; styleProfile?: ComicStyleProfile | null; aspectRatio: string; videoModel: string | null;
+      revision: number; archived: boolean;
     }>(
       `SELECT drama_id AS "dramaId",title,logline,series_group AS "seriesGroup",episode_no AS "episodeNo",
-         style_key AS "styleKey",aspect_ratio AS "aspectRatio",video_model AS "videoModel",
+         style_key AS "styleKey",style_profile AS "styleProfile",aspect_ratio AS "aspectRatio",video_model AS "videoModel",
          revision,archived_at IS NOT NULL AS archived
        FROM ${cd}.cd_series WHERE owner_id=$1 AND id=$2 AND deleted_at IS NULL ${lock ? "FOR UPDATE" : ""}`,
       [owner, series],
@@ -277,7 +279,7 @@ export class PgComicDirector {
     series: string,
     episode: {
       title: string; logline: string; seriesGroup?: string | null; episodeNo?: number | null;
-      styleKey: string; aspectRatio: string; videoModel: string | null;
+      styleKey: string; styleProfile?: ComicStyleProfile | null; aspectRatio: string; videoModel: string | null;
     },
     language: ComicDirectorInput["language"],
   ): Promise<DirectorBreakdownContext> {
@@ -288,7 +290,8 @@ export class PgComicDirector {
       readComicDictionary(db, owner, "movement"),
       readComicDictionary(db, owner, "emotion"),
     ]);
-    const styleLabel = styles.find(entry => entry.key === episode.styleKey)?.labels[language] ?? episode.styleKey;
+    const dictLabel = styles.find(entry => entry.key === episode.styleKey)?.labels[language];
+    const styleLabel = formatComicStyleSummary(episode.styleKey, episode.styleProfile, language, { dictionaryLabel: dictLabel });
     return {
       seriesMeta: {
         dramaTitle: episode.seriesGroup ?? episode.title,
@@ -315,7 +318,7 @@ export class PgComicDirector {
     series: string,
     episode: {
       title: string; logline: string; seriesGroup?: string | null; episodeNo?: number | null;
-      styleKey: string; aspectRatio: string; videoModel: string | null;
+      styleKey: string; styleProfile?: ComicStyleProfile | null; aspectRatio: string; videoModel: string | null;
     },
     fullScript: string,
     input: ComicDirectorInput,
@@ -323,7 +326,8 @@ export class PgComicDirector {
     const enhance = input.enhance!;
     const cast = await readSeriesCast(db, series);
     const styles = await readComicDictionary(db, owner, "style");
-    const styleLabel = styles.find(entry => entry.key === episode.styleKey)?.labels[input.language] ?? episode.styleKey;
+    const dictLabel = styles.find(entry => entry.key === episode.styleKey)?.labels[input.language];
+    const styleLabel = formatComicStyleSummary(episode.styleKey, episode.styleProfile, input.language, { dictionaryLabel: dictLabel });
     const seriesMeta: DirectorEnhanceSeriesMeta = {
       dramaTitle: episode.seriesGroup ?? episode.title,
       episodeNo: episode.episodeNo ?? 1,

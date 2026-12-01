@@ -16,6 +16,7 @@ import type {
 } from "@anthropic-ai/sdk/resources/messages";
 import { LLMResponseError } from "./errors.js";
 import { withGatewayRequestId } from "./gateway-request-id.js";
+import { DEFAULT_LLM_HTTP_TIMEOUT_MS } from "./openai.js";
 import type {
   ContentPart,
   Message,
@@ -34,6 +35,7 @@ export interface AnthropicProviderConfig {
   baseUrl?: string;
   headers?: Record<string, string>;
   fetch?: typeof fetch;
+  timeoutMs?: number;
 }
 
 const ANTHROPIC_MODEL_KEYWORDS = ["claude", "fable", "opus", "sonnet"];
@@ -106,6 +108,7 @@ export class AnthropicProvider implements LLMProvider {
       baseURL: config.baseUrl?.replace(/\/+$/, "").replace(/\/v1$/, ""),
       defaultHeaders: config.headers,
       fetch: config.fetch,
+      timeout: config.timeoutMs ?? DEFAULT_LLM_HTTP_TIMEOUT_MS,
       maxRetries: 0,
     });
     this.model = config.model;

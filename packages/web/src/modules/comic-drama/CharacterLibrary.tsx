@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   ComicCharacterAsset, ComicCharacterDetail, ComicCharacterGenerateRequest, ComicCharacterUpload,
   ComicGenerationQuote,
 } from "@lot-agent/core/comic-drama";
 import { useI18n } from "../../i18n/index.js";
+import { comicDramaApi } from "./api.js";
+import { ComicStylePicker, type ComicStyleSelection } from "./ComicStylePicker.js";
 import { comicLibraryApi } from "./library-api.js";
 import { comicGenerationApi } from "./generation-api.js";
 import { CharacterFormDialog, comicCharacterGenderLabels, useComicDramaOptions } from "./CharacterFormDialog.js";
@@ -131,6 +133,28 @@ function CharacterAssets({ character, roleName, changed, onArchive }: {
   const [saveMaterial, setSaveMaterial] = useState<{ mediaId: string; name: string } | null>(null);
   const [fee, setFee] = useState<{ quote: ComicGenerationQuote; label: string } | null>(null);
   const [generationRefs, setGenerationRefs] = useState<string[]>([]);
+  const emptyStyleSelection: ComicStyleSelection = {
+    styleKey: "",
+    styleProfile: null,
+    styleReferenceMediaId: null,
+    styleReferenceMedia: null,
+  };
+  const [styleSelection, setStyleSelection] = useState<ComicStyleSelection>(emptyStyleSelection);
+  const styleTouched = useRef(false);
+  useEffect(() => {
+    if (dialog !== "generate" || !character.dramaId) return;
+    const controller = new AbortController();
+    void comicDramaApi.getDrama(character.dramaId, controller.signal).then(({ drama }) => {
+      if (controller.signal.aborted || styleTouched.current) return;
+      setStyleSelection({
+        styleKey: drama.styleKey,
+        styleProfile: drama.styleProfile ?? null,
+        styleReferenceMediaId: drama.styleReferenceMediaId ?? null,
+        styleReferenceMedia: drama.styleReferenceMedia ?? null,
+      });
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [dialog, character.dramaId]);
   const [error, setError] = useState("");
   const slots = useComicChoices("slot");
   const expressions = useComicChoices("expression");
@@ -240,7 +264,12 @@ function CharacterAssets({ character, roleName, changed, onArchive }: {
       {!character.archived && <button className="primary" disabled={kind === "slot" && !outfit}
         onClick={() => setDialog("upload")}>＋ {t("上传角色图片")}</button>}
       {!character.archived && <button disabled={kind === "slot" && !outfit}
-        onClick={() => { setGenerationRefs([]); setDialog("generate"); }}>{t(kind === "slot" ? "生成造型" : "生成表情")}</button>}
+        onClick={() => {
+          setGenerationRefs([]);
+          styleTouched.current = false;
+          setStyleSelection(emptyStyleSelection);
+          setDialog("generate");
+        }}>{t(kind === "slot" ? "生成造型" : "生成表情")}</button>}
     </div>
     {(needsAttention.length > 0 || generation.failed) && <section className="comic-edit-card comic-character-jobs">
       <header><h2>{t("角色图片任务")}</h2>
@@ -300,14 +329,16 @@ function CharacterAssets({ character, roleName, changed, onArchive }: {
       <label>{t("选择文件")}<input name="file" type="file" accept={images} required /></label>
       <small>{t("JPG、PNG 或 WebP，最多 20 MB。同一槽位上传新版会保留历史。")}</small>
     </LibraryDialog>}
-    {dialog === "generate" && <LibraryDialog title={t(kind === "slot" ? "生成造型" : "生成表情")} submitLabel={t("预览费用")}
+    {dialog === "generate" && <LibraryDialog title={t(kind === "slot" ? "生成造型" : "生成表情")} submitLabel={t("预览费用")} wide
       close={() => setDialog(null)} save={async (form, signal) => {
         const key = String(form.get("key") ?? "");
-        const styleKey = String(form.get("styleKey") ?? "") || undefined;
+        const styleKey = styleSelection.styleKey || undefined;
         const target: ComicCharacterUpload = kind === "slot" && outfit ? { kind, key, outfitId: outfit.id } : { kind: "expression", key };
         const req: ComicCharacterGenerateRequest = {
           ...target,
           ...(styleKey ? { styleKey } : {}),
+          ...(styleKey && styleSelection.styleProfile ? { styleProfile: styleSelection.styleProfile } : {}),
+          ...(styleKey && styleSelection.styleReferenceMediaId ? { styleReferenceMediaId: styleSelection.styleReferenceMediaId } : {}),
           ...(generationRefs.length ? { referenceMediaIds: generationRefs } : {}),
         };
         const quote = await comicGenerationApi.preview(generationScope, req, signal);
@@ -316,9 +347,20 @@ function CharacterAssets({ character, roleName, changed, onArchive }: {
       <label>{t(kind === "slot" ? "造型槽位" : "表情")}
         <ChoiceSelect name="key" domain={kind} aria-label={t(kind === "slot" ? "造型槽位" : "表情")} required empty={t("请选择")} autoFocus />
       </label>
-      <label>{t("画风")}
-        <ChoiceSelect name="styleKey" domain="style" empty={t("不指定画风")} />
-      </label>
+      <div className="comic-style-field">
+        <span className="comic-field-label">{t("画风")}</span>
+        <ComicStylePicker
+          compact
+          allowEmpty
+          emptyLabel="不指定画风"
+          refHeading="风格参考图"
+          value={styleSelection}
+          onChange={next => {
+            styleTouched.current = true;
+            setStyleSelection(next);
+          }}
+        />
+      </div>
       {character.assets.length > 0 && <fieldset>
         <legend className="comic-legend">{t("参考图（最多选 4 张）")}</legend>
         <div className="comic-ref-checklist">

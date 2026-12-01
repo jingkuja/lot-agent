@@ -1,20 +1,25 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
-  analyzeComicModelSwitch, COMIC_SCRIPT_MAX_CHARS, comicVideoModel, comicVideoOptions, resolveComicEpisodeMasterScript,
-  selectComicVideoModel, type ComicDramaClip, type ComicDramaEpisodeBrief, type ComicDramaEpisodeCreateInput,
-  type ComicDramaSeries, type ComicDramaSeriesInput, type ComicDramaTreeEntry, type ComicModelSwitchIssue,
-  type ComicSeriesCast, type ResolvedComicEpisodeScript,
+  analyzeComicModelSwitch, COMIC_SCRIPT_MAX_CHARS, comicVideoModel, comicVideoOptions, formatComicStyleSummary,
+  resolveComicEpisodeMasterScript, selectComicVideoModel, type ComicDramaClip, type ComicDramaEpisodeBrief,
+  type ComicDramaEpisodeCreateInput, type ComicDramaSeries, type ComicDramaSeriesInput, type ComicDramaTreeEntry,
+  type ComicMedia, type ComicModelSwitchIssue, type ComicSeriesCast, type ComicStyleProfile,
+  type ResolvedComicEpisodeScript,
 } from "@lot-agent/core/comic-drama";
 import { useI18n } from "../../i18n/index.js";
 import { comicDramaApi } from "./api.js";
+import { ComicStylePicker, type ComicStyleSelection } from "./ComicStylePicker.js";
 import { comicLibraryApi } from "./library-api.js";
-import { ChoiceSelect, useComicChoices } from "./LibraryParts.js";
+import { useComicChoices } from "./LibraryParts.js";
 
 export type ComicDramaModel = { id: string; name?: string };
 export type PresetDramaTarget = {
   id: string;
   title: string;
   styleKey: string;
+  styleProfile?: ComicStyleProfile | null;
+  styleReferenceMediaId?: string | null;
+  styleReferenceMedia?: ComicMedia | null;
   aspectRatio: ComicDramaSeriesInput["aspectRatio"];
   videoModel: string | null;
   nextEpisodeNo: number;
@@ -61,7 +66,12 @@ export function SeriesDialog({ series, clips, cast, presetDrama, models, close, 
   ));
   const titleTouched = useRef(false);
   const scriptTouched = useRef(false);
-  const [styleKey, setStyleKey] = useState(series?.styleKey ?? presetDrama?.styleKey ?? "thick_painting");
+  const [styleSelection, setStyleSelection] = useState<ComicStyleSelection>({
+    styleKey: series?.styleKey ?? presetDrama?.styleKey ?? "thick_painting",
+    styleProfile: series?.styleProfile ?? presetDrama?.styleProfile ?? null,
+    styleReferenceMediaId: series?.styleReferenceMediaId ?? presetDrama?.styleReferenceMediaId ?? null,
+    styleReferenceMedia: series?.styleReferenceMedia ?? presetDrama?.styleReferenceMedia ?? null,
+  });
   const [aspectRatio, setAspectRatio] = useState<ComicDramaSeriesInput["aspectRatio"]>(
     series?.aspectRatio ?? presetDrama?.aspectRatio ?? "9:16",
   );
@@ -134,7 +144,10 @@ export function SeriesDialog({ series, clips, cast, presetDrama, models, close, 
   const dramaCastCount = presetDrama?.castCount ?? selectedDrama?.castCount ?? 0;
   const resolvedDramaTitle = presetDrama?.title ?? selectedDrama?.title ?? series?.seriesGroup ?? "";
   const masterScript = presetDrama?.scriptContent ?? selectedDrama?.scriptContent ?? "";
-  const styleLabel = styles.find(style => style.key === styleKey)?.labels[locale] ?? styleKey;
+  const styleDictLabel = styles.find(style => style.key === styleSelection.styleKey)?.labels[locale];
+  const styleLabel = formatComicStyleSummary(styleSelection.styleKey, styleSelection.styleProfile, locale, {
+    dictionaryLabel: styleDictLabel,
+  });
   const videoLabel = comicVideoModel(videoModel)?.label ?? (videoModel || t("沿用默认视频模型"));
   const parsedEpNo = Math.max(1, Number(episodeNo) || 1);
   const resolvedMaster = useMemo(
@@ -182,7 +195,9 @@ export function SeriesDialog({ series, clips, cast, presetDrama, models, close, 
         ...(selectedDramaId ? { dramaId: selectedDramaId } : {}),
         seriesGroup: resolvedDramaTitle || null,
         episodeNo: parsedEpNo,
-        styleKey,
+        styleKey: styleSelection.styleKey,
+        styleProfile: styleSelection.styleProfile,
+        styleReferenceMediaId: styleSelection.styleReferenceMediaId,
         aspectRatio,
         videoModel: videoModel || null,
         ...(!series ? {
@@ -194,7 +209,8 @@ export function SeriesDialog({ series, clips, cast, presetDrama, models, close, 
     } finally { setBusy(false); }
   }
 
-  const wideDialog = !series && (resolvedMaster.matched !== "none" || initialScript.length > 0);
+  const wideDialog = (!series && (resolvedMaster.matched !== "none" || initialScript.length > 0))
+    || (!!series && !focusVideoModel);
 
   return (
     <dialog ref={dialog} className={`comic-dialog${wideDialog ? " comic-dialog--wide" : ""}`} aria-labelledby="comic-dialog-title"
@@ -308,50 +324,52 @@ export function SeriesDialog({ series, clips, cast, presetDrama, models, close, 
                 <summary>
                   {t("画风与模型（默认沿用整部剧：{0} · {1} · {2}）", [styleLabel, aspectRatio, videoLabel])}
                 </summary>
+                <div className="comic-style-field">
+                  <span className="comic-field-label">{t("画风（可按本集单独微调）")}</span>
+                  <ComicStylePicker value={styleSelection} onChange={setStyleSelection} refHeading="本集美术参考图" />
+                </div>
                 <div className="comic-fields">
-                  <label>{t("画风")}
-                    <ChoiceSelect domain="style" name="styleKey" existing={presetDrama?.styleKey}
-                      value={styleKey} onChange={event => setStyleKey(event.target.value)} required />
-                  </label>
                   <label>{t("画幅")}
                     <select name="aspectRatio" value={aspectRatio}
                       onChange={event => setAspectRatio(event.target.value as ComicDramaSeriesInput["aspectRatio"])}>
                       <option>9:16</option><option>16:9</option><option>1:1</option>
                     </select>
                   </label>
+                  <label>{t("视频模型")}
+                    <select name="videoModel" value={videoModel} onChange={event => chooseVideoModel(event.target.value)}>
+                      {!available.length && <option value="">{t("沿用默认视频模型")}</option>}
+                      {available.map(model => <option key={model.id} value={model.id}>{t(model.label)}</option>)}
+                    </select>
+                  </label>
                 </div>
-                <label>{t("视频模型")}
-                  <select name="videoModel" value={videoModel} onChange={event => chooseVideoModel(event.target.value)}>
-                    {!available.length && <option value="">{t("沿用默认视频模型")}</option>}
-                    {available.map(model => <option key={model.id} value={model.id}>{t(model.label)}</option>)}
-                  </select>
-                </label>
               </details>
             </>
           )}
           {series && (
             <>
+              {!focusVideoModel && (
+                <div className="comic-style-field">
+                  <span className="comic-field-label">{t("画风（本集设置）")}</span>
+                  <ComicStylePicker value={styleSelection} onChange={setStyleSelection} refHeading="本集美术参考图" />
+                </div>
+              )}
               <div className="comic-fields">
-                <label>{t("画风")}
-                  <ChoiceSelect domain="style" name="styleKey" existing={series.styleKey}
-                    value={styleKey} onChange={event => setStyleKey(event.target.value)} required />
-                </label>
                 <label>{t("画幅")}
                   <select name="aspectRatio" value={aspectRatio}
                     onChange={event => setAspectRatio(event.target.value as ComicDramaSeriesInput["aspectRatio"])}>
                     <option>9:16</option><option>16:9</option><option>1:1</option>
                   </select>
                 </label>
+                <label>{t("视频模型")}
+                  <select name="videoModel" value={videoModel} onChange={event => chooseVideoModel(event.target.value)}>
+                    {!series.videoModel && <option value="">{t("稍后选择")}</option>}
+                    {series.videoModel && !available.some(model => model.id === series.videoModel) && (
+                      <option value={series.videoModel}>{series.videoModel}</option>
+                    )}
+                    {available.map(model => <option key={model.id} value={model.id}>{t(model.label)}</option>)}
+                  </select>
+                </label>
               </div>
-              <label>{t("视频模型")}
-                <select name="videoModel" value={videoModel} onChange={event => chooseVideoModel(event.target.value)}>
-                  {!series.videoModel && <option value="">{t("稍后选择")}</option>}
-                  {series.videoModel && !available.some(model => model.id === series.videoModel) && (
-                    <option value={series.videoModel}>{series.videoModel}</option>
-                  )}
-                  {available.map(model => <option key={model.id} value={model.id}>{t(model.label)}</option>)}
-                </select>
-              </label>
               {(focusVideoModel || modelChanged) && <p className="comic-compat-box" role="status">{t("更换视频模型后，画面风格可能不连贯。")}</p>}
               {focusVideoModel && !available.some(model => model.id !== series.videoModel) && (
                 <p className="comic-safe-hint">{t("当前账号没有其他可用的视频模型。")}</p>

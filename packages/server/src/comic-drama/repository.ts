@@ -18,6 +18,7 @@ import { readComicDictionary, requireComicChoice } from "./dictionary.js";
 import { comicBatchCreditPaused } from "./generation-repository.js";
 import type { ComicQuery } from "./library-db.js";
 import { comicQuoteCurrency } from "./pricing.js";
+import { validateStyleInputs } from "./style-resolver.js";
 
 export type ComicEpisodeCostEstimate = {
   imageMicros: number | null;
@@ -31,12 +32,33 @@ export type ComicEpisodeCostEstimator = (
   db?: ComicQuery,
 ) => Promise<ComicEpisodeCostEstimate>;
 
+const styleRefMediaExpr = (prefix: string) =>
+  `(SELECT jsonb_build_object('id',m.id,'mime',m.mime,'sizeBytes',m.size_bytes,'width',m.width,'height',m.height,` +
+  `'durationMs',m.duration_ms,'hasThumbnail',m.thumbnail_key IS NOT NULL) ` +
+  `FROM lot_comic_drama.cd_media m WHERE (m.owner_id,m.id)=(${prefix}.owner_id,${prefix}.style_reference_media_id))`;
 const dramaFields = `id, title, synopsis, outline, script_content AS "scriptContent",
-  style_key AS "styleKey", aspect_ratio AS "aspectRatio", video_model AS "videoModel",
+  style_key AS "styleKey", style_profile AS "styleProfile", style_reference_media_id AS "styleReferenceMediaId",
+  ${styleRefMediaExpr("lot_comic_drama.cd_dramas")} AS "styleReferenceMedia",
+  aspect_ratio AS "aspectRatio", video_model AS "videoModel",
   revision, archived_at AS "archivedAt", created_at AS "createdAt", updated_at AS "updatedAt"`;
+const dramaSelectFields = (alias: string) =>
+  `${alias}.id, ${alias}.title, ${alias}.synopsis, ${alias}.outline, ${alias}.script_content AS "scriptContent", ` +
+  `${alias}.style_key AS "styleKey", ${alias}.style_profile AS "styleProfile", ` +
+  `${alias}.style_reference_media_id AS "styleReferenceMediaId", ${styleRefMediaExpr(alias)} AS "styleReferenceMedia", ` +
+  `${alias}.aspect_ratio AS "aspectRatio", ${alias}.video_model AS "videoModel", ` +
+  `${alias}.revision, ${alias}.archived_at AS "archivedAt", ${alias}.created_at AS "createdAt", ${alias}.updated_at AS "updatedAt"`;
 const seriesFields = `id, drama_id AS "dramaId", parent_id AS "parentId", title, logline, series_group AS "seriesGroup",
-  episode_no AS "episodeNo", style_key AS "styleKey", aspect_ratio AS "aspectRatio", video_model AS "videoModel",
+  episode_no AS "episodeNo", style_key AS "styleKey", style_profile AS "styleProfile",
+  style_reference_media_id AS "styleReferenceMediaId",
+  ${styleRefMediaExpr("lot_comic_drama.cd_series")} AS "styleReferenceMedia",
+  aspect_ratio AS "aspectRatio", video_model AS "videoModel",
   revision, archived_at AS "archivedAt"`;
+const seriesSelectFields = (alias: string) =>
+  `${alias}.id, ${alias}.drama_id AS "dramaId", ${alias}.parent_id AS "parentId", ${alias}.title, ${alias}.logline, ` +
+  `${alias}.series_group AS "seriesGroup", ${alias}.episode_no AS "episodeNo", ${alias}.style_key AS "styleKey", ` +
+  `${alias}.style_profile AS "styleProfile", ${alias}.style_reference_media_id AS "styleReferenceMediaId", ` +
+  `${styleRefMediaExpr(alias)} AS "styleReferenceMedia", ${alias}.aspect_ratio AS "aspectRatio", ` +
+  `${alias}.video_model AS "videoModel", ${alias}.revision, ${alias}.archived_at AS "archivedAt"`;
 const clipFields = 'id, series_id AS "episodeId", revision, selection_revision AS "selectionRevision", ordinal, draft';
 type DramaRow = Omit<ComicDrama, "archivedAt" | "createdAt" | "updatedAt"> & {
   archivedAt: Date | null;
@@ -478,6 +500,9 @@ export class PgComicDramaRepository implements ComicDramaRepository {
       outline: "",
       scriptContent: "",
       styleKey: series.styleKey,
+      styleProfile: series.styleProfile ?? null,
+      styleReferenceMediaId: series.styleReferenceMediaId ?? null,
+      styleReferenceMedia: series.styleReferenceMedia ?? null,
       aspectRatio: series.aspectRatio,
       videoModel: series.videoModel,
       revision: 1,
@@ -740,7 +765,7 @@ export class PgComicDramaRepository implements ComicDramaRepository {
          WHERE s.owner_id=$1 AND s.deleted_at IS NULL AND ($2::boolean OR s.archived_at IS NULL)
        ),
        base AS (
-         SELECT ${dramaFields},
+         SELECT ${dramaSelectFields("d")},
            (SELECT count(*)::int FROM ep_stats es WHERE es.drama_id=d.id) AS "episodeCount",
            (SELECT count(*)::int FROM ep_stats es WHERE es.drama_id=d.id AND es.has_render) AS "exportedEpisodeCount",
            EXISTS (SELECT 1 FROM ep_stats es WHERE es.drama_id=d.id AND NOT es.has_render AND es.in_progress) AS "hasInProgressEpisode",
@@ -933,12 +958,18 @@ export class PgComicDramaRepository implements ComicDramaRepository {
 
   createDrama(owner: string, input: ComicDramaCreateInput): Promise<{ drama: ComicDrama; detail: ComicDramaDetail | null }> {
     return this.transaction(async client => {
-      await requireComicChoice(client, owner, "style", input.styleKey);
+      await validateStyleInputs(client, owner, {
+        styleKey: input.styleKey,
+        styleProfile: input.styleProfile,
+        styleReferenceMediaId: input.styleReferenceMediaId,
+      });
       const { rows: [dRow] } = await client.query<DramaRow>(
-        `INSERT INTO lot_comic_drama.cd_dramas(owner_id,title,synopsis,outline,script_content,style_key,aspect_ratio,video_model)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING ${dramaFields}`,
+        `INSERT INTO lot_comic_drama.cd_dramas
+           (owner_id,title,synopsis,outline,script_content,style_key,aspect_ratio,video_model,style_profile,style_reference_media_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING ${dramaFields}`,
         [owner, input.title, input.synopsis ?? "", input.outline ?? "", input.scriptContent ?? "",
-          input.styleKey, input.aspectRatio, input.videoModel ?? null],
+          input.styleKey, input.aspectRatio, input.videoModel ?? null,
+          input.styleProfile ?? null, input.styleReferenceMediaId ?? null],
       );
       const drama = asDrama(dRow);
       if (input.createFirstEpisode === false) {
@@ -955,6 +986,8 @@ export class PgComicDramaRepository implements ComicDramaRepository {
         seriesGroup: drama.title,
         episodeNo: 1,
         styleKey: drama.styleKey,
+        styleProfile: drama.styleProfile ?? null,
+        styleReferenceMediaId: drama.styleReferenceMediaId ?? null,
         aspectRatio: drama.aspectRatio,
         videoModel: drama.videoModel,
       });
@@ -969,21 +1002,46 @@ export class PgComicDramaRepository implements ComicDramaRepository {
     return this.transaction(async client => {
       const current = await this.dramaRow(client, owner, dramaId, true);
       requireRevision(current.revision, input.expectedRevision);
-      if (current.styleKey !== input.styleKey) await requireComicChoice(client, owner, "style", input.styleKey);
+      const styleChanged = current.styleKey !== input.styleKey
+        || input.styleProfile !== undefined
+        || input.styleReferenceMediaId !== undefined;
+      const nextStyleProfile = input.styleProfile === undefined
+        ? (current.styleKey === input.styleKey ? current.styleProfile ?? null : null)
+        : input.styleProfile;
+      const nextStyleRefId = input.styleReferenceMediaId === undefined
+        ? (current.styleKey === input.styleKey ? current.styleReferenceMediaId ?? null : null)
+        : input.styleReferenceMediaId;
+      if (styleChanged) {
+        await validateStyleInputs(client, owner, {
+          styleKey: input.styleKey,
+          styleProfile: nextStyleProfile,
+          styleReferenceMediaId: nextStyleRefId,
+        });
+      }
       const outline = input.outline ?? current.outline;
       const scriptContent = input.scriptContent ?? current.scriptContent;
       const { rows: [dRow] } = await client.query<DramaRow>(
         `UPDATE lot_comic_drama.cd_dramas
          SET title=$2,synopsis=$3,outline=$4,script_content=$5,style_key=$6,aspect_ratio=$7,video_model=$8,
-           revision=revision+1,updated_at=clock_timestamp()
+           style_profile=$9,style_reference_media_id=$10,revision=revision+1,updated_at=clock_timestamp()
          WHERE id=$1 RETURNING ${dramaFields}`,
-        [dramaId, input.title, input.synopsis, outline, scriptContent, input.styleKey, input.aspectRatio, input.videoModel],
+        [dramaId, input.title, input.synopsis, outline, scriptContent, input.styleKey,
+          input.aspectRatio, input.videoModel, nextStyleProfile, nextStyleRefId],
       );
       if (current.title !== input.title) {
         await client.query(
           `UPDATE lot_comic_drama.cd_series SET series_group=$3, updated_at=clock_timestamp()
            WHERE owner_id=$1 AND drama_id=$2 AND deleted_at IS NULL`,
           [owner, dramaId, input.title],
+        );
+      }
+      if (input.syncStyleToEpisodes) {
+        await client.query(
+          `UPDATE lot_comic_drama.cd_series
+           SET style_key=$3, style_profile=$4, style_reference_media_id=$5,
+             revision=revision+1, updated_at=clock_timestamp()
+           WHERE owner_id=$1 AND drama_id=$2 AND archived_at IS NULL AND deleted_at IS NULL`,
+          [owner, dramaId, input.styleKey, nextStyleProfile, nextStyleRefId],
         );
       }
       return asDrama(dRow);
@@ -1057,6 +1115,12 @@ export class PgComicDramaRepository implements ComicDramaRepository {
       const inherit = input.inheritCastAndStyle !== false;
       let parentId: string | null = null;
       let styleKey = input.styleKey ?? drama.styleKey;
+      let styleProfile = input.styleProfile !== undefined
+        ? input.styleProfile
+        : (input.styleKey && input.styleKey !== drama.styleKey ? null : drama.styleProfile ?? null);
+      let styleReferenceMediaId = input.styleReferenceMediaId !== undefined
+        ? input.styleReferenceMediaId
+        : (input.styleKey && input.styleKey !== drama.styleKey ? null : drama.styleReferenceMediaId ?? null);
       let aspectRatio = input.aspectRatio ?? drama.aspectRatio;
       let videoModel = input.videoModel !== undefined ? input.videoModel : drama.videoModel;
       if (input.sourceSeriesId) {
@@ -1064,11 +1128,18 @@ export class PgComicDramaRepository implements ComicDramaRepository {
         parentId = source.id;
         if (inherit) {
           styleKey = input.styleKey ?? source.styleKey;
+          if (input.styleProfile === undefined) {
+            styleProfile = input.styleKey && input.styleKey !== source.styleKey ? null : source.styleProfile ?? null;
+          }
+          if (input.styleReferenceMediaId === undefined) {
+            styleReferenceMediaId = input.styleKey && input.styleKey !== source.styleKey
+              ? null : source.styleReferenceMediaId ?? null;
+          }
           aspectRatio = input.aspectRatio ?? source.aspectRatio;
           if (input.videoModel === undefined) videoModel = source.videoModel;
         }
       }
-      await requireComicChoice(client, owner, "style", styleKey);
+      await validateStyleInputs(client, owner, { styleKey, styleProfile, styleReferenceMediaId });
       const episodeNo = input.episodeNo ?? await this.nextEpisodeNo(client, owner, drama.id);
       const series = await this.insert(client, owner, {
         dramaId: drama.id,
@@ -1077,6 +1148,8 @@ export class PgComicDramaRepository implements ComicDramaRepository {
         seriesGroup: drama.title,
         episodeNo,
         styleKey,
+        styleProfile,
+        styleReferenceMediaId,
         aspectRatio,
         videoModel,
       }, parentId);
@@ -1153,7 +1226,7 @@ export class PgComicDramaRepository implements ComicDramaRepository {
     };
     const { rows } = await this.pool.query<ListRow>(
       `WITH base AS (
-        SELECT ${seriesFields.replace(/\b(id|drama_id|parent_id|title|logline|series_group|episode_no|style_key|aspect_ratio|video_model|revision|archived_at)\b/g, "series.$1")},
+        SELECT ${seriesSelectFields("series")},
           d.title AS "dramaTitle", series.updated_at AS "updatedAt",
           (SELECT count(*)::int FROM lot_comic_drama.cd_clips WHERE series_id=series.id) AS "clipCount",
           EXISTS (SELECT 1 FROM lot_comic_drama.cd_renders r WHERE (r.owner_id,r.series_id)=(series.owner_id,series.id)
@@ -1269,11 +1342,15 @@ export class PgComicDramaRepository implements ComicDramaRepository {
     fields: ComicDramaSeriesInput & { dramaId: string; episodeNo: number },
     parentId: string | null = null,
   ) {
-    const { dramaId, title, logline = "", seriesGroup = null, episodeNo, styleKey, aspectRatio, videoModel } = fields;
+    const {
+      dramaId, title, logline = "", seriesGroup = null, episodeNo, styleKey,
+      styleProfile = null, styleReferenceMediaId = null, aspectRatio, videoModel,
+    } = fields;
     const { rows } = await client.query<SeriesRow>(`INSERT INTO lot_comic_drama.cd_series
-      (owner_id,drama_id,parent_id,title,logline,series_group,episode_no,style_key,aspect_ratio,video_model)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING ${seriesFields}`,
-      [owner, dramaId, parentId, title, logline, seriesGroup, episodeNo, styleKey, aspectRatio, videoModel]);
+      (owner_id,drama_id,parent_id,title,logline,series_group,episode_no,style_key,aspect_ratio,video_model,style_profile,style_reference_media_id)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING ${seriesFields}`,
+      [owner, dramaId, parentId, title, logline, seriesGroup, episodeNo,
+        styleKey, aspectRatio, videoModel, styleProfile, styleReferenceMediaId]);
     return asSeries(rows[0]);
   }
 
@@ -1288,6 +1365,8 @@ export class PgComicDramaRepository implements ComicDramaRepository {
       title: string;
       logline?: string;
       styleKey: string;
+      styleProfile?: ComicDramaSeriesInput["styleProfile"];
+      styleReferenceMediaId?: string | null;
       aspectRatio: ComicDramaSeries["aspectRatio"];
       videoModel: string | null;
     },
@@ -1305,9 +1384,12 @@ export class PgComicDramaRepository implements ComicDramaRepository {
       );
       if (rows[0]) return { drama: asDrama(rows[0]), created: false };
       const { rows: [inserted] } = await client.query<DramaRow>(
-        `INSERT INTO lot_comic_drama.cd_dramas(owner_id,title,synopsis,style_key,aspect_ratio,video_model)
-         VALUES ($1,$2,$3,$4,$5,$6) RETURNING ${dramaFields}`,
-        [owner, groupTitle, fields.dramaSynopsis ?? "", fields.styleKey, fields.aspectRatio, fields.videoModel ?? null],
+        `INSERT INTO lot_comic_drama.cd_dramas
+           (owner_id,title,synopsis,style_key,aspect_ratio,video_model,style_profile,style_reference_media_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING ${dramaFields}`,
+        [owner, groupTitle, fields.dramaSynopsis ?? "", fields.styleKey,
+          fields.aspectRatio, fields.videoModel ?? null,
+          fields.styleProfile ?? null, fields.styleReferenceMediaId ?? null],
       );
       await this.ensureDramaEditTask(client, owner, inserted.id);
       return { drama: asDrama(inserted), created: true };
@@ -1315,9 +1397,12 @@ export class PgComicDramaRepository implements ComicDramaRepository {
     const dramaTitle = fields.dramaTitle?.trim() || fields.title;
     const dramaSynopsis = fields.dramaSynopsis ?? fields.logline ?? "";
     const { rows: [inserted] } = await client.query<DramaRow>(
-      `INSERT INTO lot_comic_drama.cd_dramas(owner_id,title,synopsis,style_key,aspect_ratio,video_model)
-       VALUES ($1,$2,$3,$4,$5,$6) RETURNING ${dramaFields}`,
-      [owner, dramaTitle, dramaSynopsis, fields.styleKey, fields.aspectRatio, fields.videoModel ?? null],
+      `INSERT INTO lot_comic_drama.cd_dramas
+         (owner_id,title,synopsis,style_key,aspect_ratio,video_model,style_profile,style_reference_media_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING ${dramaFields}`,
+      [owner, dramaTitle, dramaSynopsis, fields.styleKey,
+        fields.aspectRatio, fields.videoModel ?? null,
+        fields.styleProfile ?? null, fields.styleReferenceMediaId ?? null],
     );
     await this.ensureDramaEditTask(client, owner, inserted.id);
     return { drama: asDrama(inserted), created: true };
@@ -1326,6 +1411,8 @@ export class PgComicDramaRepository implements ComicDramaRepository {
   create(owner: string, fields: ComicDramaSeriesInput): Promise<ComicDramaDetail> {
     return this.transaction(async client => {
       let styleKey = fields.styleKey;
+      let styleProfile = fields.styleProfile ?? null;
+      let styleReferenceMediaId = fields.styleReferenceMediaId ?? null;
       let parentId: string | null = null;
       let sourceDramaId = fields.dramaId;
       const inherit = fields.inheritCastAndStyle !== false;
@@ -1333,13 +1420,19 @@ export class PgComicDramaRepository implements ComicDramaRepository {
         const source = await this.series(client, owner, fields.sourceSeriesId);
         parentId = source.id;
         sourceDramaId ??= source.dramaId;
-        if (inherit) styleKey = source.styleKey;
+        if (inherit) {
+          styleKey = source.styleKey;
+          styleProfile = source.styleProfile ?? null;
+          styleReferenceMediaId = source.styleReferenceMediaId ?? null;
+        }
       }
-      await requireComicChoice(client, owner, "style", styleKey);
+      await validateStyleInputs(client, owner, { styleKey, styleProfile, styleReferenceMediaId });
       const { drama, created } = await this.resolveOrCreateDrama(client, owner, {
         ...fields,
         dramaId: sourceDramaId,
         styleKey,
+        styleProfile,
+        styleReferenceMediaId,
       });
       const episodeNo = fields.episodeNo ?? (created ? 1 : await this.nextEpisodeNo(client, owner, drama.id));
       const series = await this.insert(client, owner, {
@@ -1348,6 +1441,8 @@ export class PgComicDramaRepository implements ComicDramaRepository {
         seriesGroup: drama.title,
         episodeNo,
         styleKey,
+        styleProfile,
+        styleReferenceMediaId,
       }, parentId);
       if (parentId && inherit) {
         await client.query(`INSERT INTO lot_comic_drama.cd_series_cast(owner_id,series_id,character_id,outfit_id,snapshot)
@@ -1389,10 +1484,14 @@ export class PgComicDramaRepository implements ComicDramaRepository {
     const inherit = !sequel || inheritCastAndStyle;
     const styleKey = inherit ? source.styleKey :
       (await readComicDictionary(client, owner, "style", "thick_painting")).find(style => !style.inactive)?.key ?? "thick_painting";
+    const styleProfile = inherit ? (source.styleProfile ?? null) : null;
+    const styleReferenceMediaId = inherit ? (source.styleReferenceMediaId ?? null) : null;
     const series = await this.insert(client, owner, {
       ...source,
       dramaId: drama.id,
       styleKey,
+      styleProfile,
+      styleReferenceMediaId,
       title,
       episodeNo,
       seriesGroup: drama.title,
@@ -1436,7 +1535,22 @@ export class PgComicDramaRepository implements ComicDramaRepository {
     return this.transaction(async client => {
       const current = await this.series(client, owner, id, true);
       requireRevision(current.revision, fields.expectedRevision);
-      if (current.styleKey !== fields.styleKey) await requireComicChoice(client, owner, "style", fields.styleKey);
+      const styleChanged = current.styleKey !== fields.styleKey
+        || fields.styleProfile !== undefined
+        || fields.styleReferenceMediaId !== undefined;
+      const nextStyleProfile = fields.styleProfile === undefined
+        ? (current.styleKey === fields.styleKey ? current.styleProfile ?? null : null)
+        : fields.styleProfile;
+      const nextStyleRefId = fields.styleReferenceMediaId === undefined
+        ? (current.styleKey === fields.styleKey ? current.styleReferenceMediaId ?? null : null)
+        : fields.styleReferenceMediaId;
+      if (styleChanged) {
+        await validateStyleInputs(client, owner, {
+          styleKey: fields.styleKey,
+          styleProfile: nextStyleProfile,
+          styleReferenceMediaId: nextStyleRefId,
+        });
+      }
       let targetDrama = await this.dramaRow(client, owner, current.dramaId, true);
       if (fields.dramaId && fields.dramaId !== current.dramaId) {
         targetDrama = await this.dramaRow(client, owner, fields.dramaId, true);
@@ -1459,6 +1573,8 @@ export class PgComicDramaRepository implements ComicDramaRepository {
             title: fields.title,
             logline: fields.logline,
             styleKey: fields.styleKey,
+            styleProfile: nextStyleProfile,
+            styleReferenceMediaId: nextStyleRefId,
             aspectRatio: fields.aspectRatio,
             videoModel: fields.videoModel,
           })).drama;
@@ -1469,9 +1585,11 @@ export class PgComicDramaRepository implements ComicDramaRepository {
       const { rows } = await client.query<SeriesRow>(
         `UPDATE lot_comic_drama.cd_series
          SET drama_id=$2,title=$3,logline=$4,series_group=$5,episode_no=$6,
-           style_key=$7,aspect_ratio=$8,video_model=$9,revision=revision+1,updated_at=clock_timestamp()
+           style_key=$7,aspect_ratio=$8,video_model=$9,style_profile=$10,
+           style_reference_media_id=$11,revision=revision+1,updated_at=clock_timestamp()
          WHERE id=$1 RETURNING ${seriesFields}`,
-        [id, targetDrama.id, title, logline, targetDrama.title, episodeNo, styleKey, aspectRatio, videoModel],
+        [id, targetDrama.id, title, logline, targetDrama.title, episodeNo,
+          styleKey, aspectRatio, videoModel, nextStyleProfile, nextStyleRefId],
       );
       if (targetDrama.id !== current.dramaId) {
         if (current.dramaId) {

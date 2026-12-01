@@ -26,6 +26,8 @@ import { requestTemperature } from "./model-params.js";
 
 const log = logger.child({ mod: "llm.openai" });
 
+export const DEFAULT_LLM_HTTP_TIMEOUT_MS = 1_800_000;
+
 export interface OpenAIProviderConfig {
   apiKey: string;
   baseUrl?: string;
@@ -33,6 +35,7 @@ export interface OpenAIProviderConfig {
   protocol?: "chat-completions" | "responses";
   headers?: Record<string, string>;
   fetch?: typeof fetch;
+  timeoutMs?: number;
 }
 
 export class OpenAIProvider implements LLMProvider {
@@ -46,6 +49,7 @@ export class OpenAIProvider implements LLMProvider {
       baseURL: config.baseUrl,
       defaultHeaders: config.headers,
       fetch: config.fetch as ClientOptions["fetch"],
+      timeout: config.timeoutMs ?? DEFAULT_LLM_HTTP_TIMEOUT_MS,
       maxRetries: 0, // withLLMRetry owns transport retries
     });
     this.model = config.model;

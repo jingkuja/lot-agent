@@ -8,7 +8,7 @@ import { comicCastAsset, comicCastReferenceAsset, type ComicSeriesCast } from ".
 import { resolveComicReferenceCast } from "./checks.js";
 import { comicCharacterUpload, comicMaterialInput, comicStyleKeySchema } from "./library.js";
 import type { ComicCharacterUpload } from "./library.js";
-import { comicStylePrompt } from "./styles.js";
+import { comicStyleProfileSchema, compileComicStylePrompt, type ComicStyleProfile } from "./styles.js";
 import type { ComicDramaClip, ComicDramaSeries, ComicEpisodeCostSummary } from "./index.js";
 
 const id = z.string().uuid().transform(value => value.toLowerCase());
@@ -96,7 +96,8 @@ export type ComicGenerationTimedMedia = z.infer<typeof timedMedia>;
 export const comicFrozenGenerationSchema = z.object({
   schemaVersion: z.literal(1), promptVersion: z.literal(1), seriesId: id, seriesRevision: revision, clipId: id, clipRevision: revision,
   mode: comicGenerationModeSchema, modelId: z.string().min(1), aspectRatio: z.enum(["9:16", "16:9", "1:1"]), durationMs: z.number().int().min(1).max(60_000),
-  styleKey: z.string().min(1), firstFrame: image.extend({ takeId: id.nullable() }).nullable(), references: z.array(reference), prompt: z.string().min(1),
+  styleKey: z.string().min(1), styleProfile: comicStyleProfileSchema.optional(),
+  firstFrame: image.extend({ takeId: id.nullable() }).nullable(), references: z.array(reference), prompt: z.string().min(1),
   resolution: z.enum(comicVideoResolutions).optional(),
   lastFrame: image.optional(),
   timedReferences: z.array(timedMedia).max(20).optional(),
@@ -139,11 +140,17 @@ export const comicCharacterGenerateSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("slot"), key: assetKey, outfitId: id,
     styleKey: comicStyleKeySchema.optional(),
+    styleProfile: comicStyleProfileSchema.optional(),
+    styleReferenceMediaId: id.nullable().optional(),
+    customStyleId: id.optional(),
     referenceMediaIds: z.array(id).max(4).optional(),
   }).strict(),
   z.object({
     kind: z.literal("expression"), key: assetKey,
     styleKey: comicStyleKeySchema.optional(),
+    styleProfile: comicStyleProfileSchema.optional(),
+    styleReferenceMediaId: id.nullable().optional(),
+    customStyleId: id.optional(),
     referenceMediaIds: z.array(id).max(4).optional(),
   }).strict(),
 ]);
@@ -151,6 +158,9 @@ export type ComicCharacterGenerateRequest = z.infer<typeof comicCharacterGenerat
 const comicMaterialImageKind = z.enum(["scene", "prop"]);
 const comicMaterialImageSchema = z.object({
   kind: comicMaterialImageKind, styleKey: comicStyleKeySchema.optional(),
+  styleProfile: comicStyleProfileSchema.optional(),
+  styleReferenceMediaId: id.nullable().optional(),
+  customStyleId: id.optional(),
   prompt: z.string().trim().min(1).max(4000), referenceMediaIds: z.array(id).max(4).optional(),
 }).strict();
 export const comicMaterialGenerateSchema = comicMaterialImageSchema.extend({ materialId: id });
@@ -293,7 +303,9 @@ type ResolvedInputs = {
   cast: readonly ComicSeriesCast[];
   mode: ComicGenerationMode;
   modelId: string;
+  styleProfile?: ComicStyleProfile | null;
   customStyleLabel?: string;
+  customStyleDescription?: string;
   // The server resolves ownership, versions and bytes before providing these inputs.
   firstFrame?: NonNullable<ComicFrozenGenerationInput["firstFrame"]>;
   forecastFirstFrame?: boolean;
@@ -413,11 +425,20 @@ export function buildComicGenerationInput(input: ResolvedInputs):
       ...draft.shots.map((shot, idx) => `Cut ${idx + 1} (${shot.durationShare}%, ${shot.framingKey}, ${shot.movementKey}): ${shot.description}`),
     ]
     : draft.shots.map(shot => `Shot (${shot.durationShare}%, ${shot.framingKey}, ${shot.movementKey}): ${shot.description}`);
+  const effectiveStyleProfile = input.styleProfile !== undefined ? input.styleProfile : series.styleProfile;
   const prompt = [
     isVideo
       ? `Create a ${series.aspectRatio} drama clip rendered as a continuous full-bleed single-screen video.`
       : `Create ONE single full-bleed ${series.aspectRatio} cinematic still frame filling the entire canvas edge to edge.`,
-    comicStylePrompt(series.styleKey, isVideo ? "video" : "image", input.customStyleLabel),
+    compileComicStylePrompt(
+      {
+        styleKey: series.styleKey,
+        styleProfile: effectiveStyleProfile,
+        customStyleLabel: input.customStyleLabel,
+        customStyleDescription: input.customStyleDescription,
+      },
+      isVideo ? "video" : "keyframe",
+    ),
     isVideo
       ? "Render every moment as ONE full-bleed cinematic screen — strictly NO multi-panel comic layout, "
         + "NO split-screen, NO borders, NO gutters, NO speech bubbles, and NO on-screen text overlays."
@@ -443,7 +464,9 @@ export function buildComicGenerationInput(input: ResolvedInputs):
     mode, modelId, aspectRatio: series.aspectRatio,
     durationMs: mode === "edit" && source ? Math.round(source.durationMs)
       : sourceDuration && profile ? profile.shotMaxSeconds * 1000 : draft.durationMs,
-    styleKey: series.styleKey, firstFrame, references, prompt,
+    styleKey: series.styleKey,
+    ...(effectiveStyleProfile ? { styleProfile: effectiveStyleProfile } : {}),
+    firstFrame, references, prompt,
     ...(isVideo && profile ? { resolution: draft.videoInputs?.resolution ?? profile.resolution } : {}),
     ...(lastFrame ? { lastFrame } : {}),
     ...(timedReferences.length ? { timedReferences } : {}),

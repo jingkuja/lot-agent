@@ -6,11 +6,12 @@ import {
   comicDirectorDismissSchema, comicDirectorInputSchema, comicDramaClipDraftSchema, comicDramaOutlinePolishSchema,
   comicDramaSchema, comicDramaScriptGenerateSchema, comicDramaSeriesSchema, comicFrozenGenerationSchema,
   comicGenerationPreviewSchema, comicImageOptions, comicNewMaterialGenerateSchema, comicPreTtsFitsDuration, comicRenderDurationToleranceMs,
-  comicRenderIssue, comicStyleDefinitions, comicSystemDictionary,
+  comicRenderIssue, comicStyleComboPresets, comicStyleDefinitions, comicStyleProfileSchema, comicSystemDictionary,
   comicSpeechReleaseSchema, comicTimelineSchema, comicUserPreferencesSchema, comicVideoOptions,
-  comicVideoProfile, comicVideoPromptNotices, comicVideoSearchSchema, comicVoiceAuditionReleaseSchema, comicVoiceAuditionSchema, computeComicPreTtsTiming,
+  comicVideoProfile, comicVideoPromptNotices, comicVideoSearchSchema, comicVoiceAuditionReleaseSchema, comicVoiceAuditionSchema,
+  compileComicStylePrompt, computeComicPreTtsTiming,
   countComicClipFoldedReferences, countComicClipReferences, createComicDramaSchema, estimateComicDialogueMs,
-  extractComicScriptExcerptSegments, isComicPreTtsFresh, layoutComicTimeline, mapComicVideoResolution, matchComicCharacters,
+  extractComicScriptExcerptSegments, isComicPreTtsFresh, isCompatibleComicStyle, layoutComicTimeline, mapComicVideoResolution, matchComicCharacters,
   normalizeShotDurationShares, planClipPreTtsPlacements, planClipSfxPlacements, rebalanceShotDurationShares, resolveComicClipAudioMode,
   resolveComicRenderFps,
   resolveComicVideoAudioMode, selectComicImageModel, selectComicVideoModel, splitComicScriptSegments, validateComicVideoInput,
@@ -1016,5 +1017,45 @@ describe("P1 audio modes, 24fps export policy, real-time checks, and one-click m
 
     expect(comicVideoSearchSchema.parse({})).toEqual({ archived: "false" });
     expect(comicVideoSearchSchema.parse({ archived: "true" })).toEqual({ archived: "true" });
+  });
+
+  it("supports 6-dimension style profiles, 4 commercial combos, compatibility checks, and layered prompt compilation", () => {
+    expect(comicStyleComboPresets).toHaveLength(4);
+    for (const combo of comicStyleComboPresets) {
+      expect(comicStyleProfileSchema.safeParse(combo.profile).success).toBe(true);
+      const videoPrompt = compileComicStylePrompt({ styleKey: combo.styleKey, styleProfile: combo.profile }, "video");
+      expect(videoPrompt).toContain("Visual style:");
+      expect(videoPrompt).toContain("Motion and continuity:");
+      if (combo.profile.baseStyle === "live_action") {
+        expect(videoPrompt).not.toMatch(/animat/i);
+      }
+    }
+
+    expect(isCompatibleComicStyle("live_action", "cel_shading")).toBe(false);
+    expect(isCompatibleComicStyle("animation_3d", "pixel_grid")).toBe(false);
+    expect(isCompatibleComicStyle("animation_3d", "ink_wash")).toBe(true);
+    expect(comicStyleProfileSchema.safeParse({
+      mode: "composed", baseStyle: "live_action", renderingTechnique: "cel_shading",
+    }).success).toBe(false);
+
+    const nprProfile = comicStyleProfileSchema.parse({
+      mode: "composed", baseStyle: "animation_3d", artStyle: "chinese", renderingTechnique: "ink_wash",
+      genre: "xianxia", colorMood: "ethereal",
+    });
+    const keyframePrompt = compileComicStylePrompt({ styleKey: "3d_realistic", styleProfile: nprProfile }, "keyframe");
+    expect(keyframePrompt).toContain("3D NPR ink-wash rendering");
+    expect(keyframePrompt).toContain("celestial mountain peaks");
+    expect(keyframePrompt).not.toContain("Motion and continuity:");
+
+    const charPrompt = compileComicStylePrompt({ styleKey: "3d_realistic", styleProfile: nprProfile }, "character");
+    expect(charPrompt).toContain("cultivation robes");
+    expect(charPrompt).not.toContain("celestial mountain peaks");
+
+    const customPrompt = compileComicStylePrompt({
+      styleKey: "custom",
+      styleProfile: { mode: "custom", baseStyle: "semi_realistic", colorMood: "dark", customDescription: "35mm Kodak film look" },
+    }, "video");
+    expect(customPrompt).toContain("35mm Kodak film look (apply strictly to visual rendering, palette, lighting, and texture)");
+    expect(customPrompt).toContain("Motion and continuity:");
   });
 });

@@ -1,8 +1,10 @@
 import type {
-  ComicCharacter, ComicCharacterDetail, ComicCharacterInput, ComicCharacterUpload, ComicDictionaryDomain, ComicDictionaryEntry,
-  ComicDictionaryUpdate, ComicLabels, ComicLibraryPage, ComicMaterial, ComicMaterialInput, ComicMaterialUpdate, ComicMediaLinks,
-  ComicMediaVersion, ComicOutfit, ComicStylePreset, ComicUserPreferences, ComicUserSettings,
-  ComicCharacterDesignVoice, ComicCharacterVoiceDesignInput, ComicLibraryVoice, ComicLibraryVoiceChoices,
+  ComicCharacter, ComicCharacterDetail, ComicCharacterInput, ComicCharacterUpload, ComicCustomStyle,
+  ComicCustomStyleInput, ComicCustomStyleUpdate, ComicDictionaryDomain, ComicDictionaryEntry,
+  ComicDictionaryUpdate, ComicLabels, ComicLibraryPage, ComicMaterial, ComicMaterialInput,
+  ComicMaterialUpdate, ComicMedia, ComicMediaLinks, ComicMediaVersion, ComicOutfit, ComicStylePreset,
+  ComicUserPreferences, ComicUserSettings, ComicCharacterDesignVoice, ComicCharacterVoiceDesignInput,
+  ComicLibraryVoice, ComicLibraryVoiceChoices,
 } from "@lot-agent/core/comic-drama";
 import { request } from "../../api/client.js";
 
@@ -125,4 +127,22 @@ export const comicLibraryApi = {
     upload<ComicStylePreset>(`/settings/styles/${encodeURIComponent(styleKey)}/reference/upload`, file, signal),
   removeStyleReference: (styleKey: string) =>
     write<{ ok: true }>(`/settings/styles/${encodeURIComponent(styleKey)}/reference`, "DELETE"),
+  uploadStyleReferenceMedia: (file: File, signal: AbortSignal) =>
+    upload<ComicMedia>("/style-references/upload", file, signal),
+  customStyles: (archived = false, signal?: AbortSignal) =>
+    get<ComicCustomStyle[]>(`/custom-styles${archived ? "?archived=true" : ""}`, signal),
+  createCustomStyle: (data: ComicCustomStyleInput) =>
+    write<ComicCustomStyle>("/custom-styles", "POST", data),
+  updateCustomStyle: (id: string, data: ComicCustomStyleUpdate) =>
+    write<ComicCustomStyle>(`/custom-styles/${encodeURIComponent(id)}`, "PATCH", data),
+  uploadCustomStyleReference: (id: string, file: File, signal: AbortSignal) =>
+    upload<ComicCustomStyle>(`/custom-styles/${encodeURIComponent(id)}/reference/upload`, file, signal),
+  removeCustomStyleReference: (id: string) =>
+    write<ComicCustomStyle>(`/custom-styles/${encodeURIComponent(id)}/reference`, "DELETE"),
+  archiveCustomStyle: (id: string) =>
+    write<{ ok: true }>(`/custom-styles/${encodeURIComponent(id)}/archive`, "POST"),
+  unarchiveCustomStyle: (id: string) =>
+    write<{ ok: true }>(`/custom-styles/${encodeURIComponent(id)}/unarchive`, "POST"),
+  deleteCustomStyle: (id: string) =>
+    write<{ ok: true }>(`/custom-styles/${encodeURIComponent(id)}`, "DELETE"),
 };

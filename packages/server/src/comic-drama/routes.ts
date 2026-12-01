@@ -5,9 +5,9 @@ import {
   comicCastOutfitSchema, comicDramaIdSchema, comicDramaListSchema, comicDramaMasterScriptWriteSchema,
   comicDramaOutlinePolishSchema, comicDramaOutlineWriteSchema, comicDramaRevisionSchema, comicDramaScriptGenerateSchema,
   comicDramaScriptWriteSchema, comicDramaSeriesListSchema, comicDramaSetCurrentDramaSchema, comicDramaSetCurrentSchema,
-  comicSequelOptionsSchema, comicVideoProfile, createComicDramaSchema, createComicDramaSeriesSchema, createComicEpisodeSchema,
-  reorderComicDramaClipsSchema, updateComicDramaClipSchema, updateComicDramaSchema, updateComicDramaSeriesSchema,
-  type ComicDramaRepository,
+  comicSequelOptionsSchema, comicStylePolishInputSchema, comicVideoProfile, createComicDramaSchema,
+  createComicDramaSeriesSchema, createComicEpisodeSchema, reorderComicDramaClipsSchema, updateComicDramaClipSchema,
+  updateComicDramaSchema, updateComicDramaSeriesSchema, type ComicDramaRepository,
 } from "@lot-agent/core/comic-drama";
 import { parseIsolated } from "../knowledge/ingestion/parser-process.js";
 import type { ComicDramaAi } from "./drama-ai.js";
@@ -21,12 +21,13 @@ export function createComicDramaRoutes(
   canSelectModel: (owner: string, model: string) => Promise<boolean>,
   resolveDefaultVideoModel?: (owner: string) => Promise<string | null>,
   parser?: string,
-  dramaAi?: Pick<ComicDramaAi, "polishOutline" | "generateScript">,
+  dramaAi?: Pick<ComicDramaAi, "polishOutline" | "generateScript"> & Partial<Pick<ComicDramaAi, "polishStyleDescription">>,
 ) {
   const app = new Hono<{ Variables: Variables }>();
   const jsonLimit = bodyLimit({ maxSize: 256 * 1024, onError: c => c.json({ code: "BODY_TOO_LARGE" }, 413) });
   const fileLimit = bodyLimit({ maxSize: COMIC_SCRIPT_FILE_BYTES, onError: c => c.json({ code: "DIRECTOR_FILE_TOO_LARGE" }, 413) });
   app.use("/series/*", jsonLimit);
+  app.use("/styles/*", jsonLimit);
   app.use("/dramas", jsonLimit);
   app.use("/dramas/*", async (c, next) => {
     if (c.req.path.endsWith("/import")) return next();
@@ -142,6 +143,12 @@ export function createComicDramaRoutes(
     return c.json(await dramaAi.generateScript(
       c.get("userId"), seriesId(c.req.param("dramaId")), input.data, c.req.raw.signal,
     ));
+  });
+  app.post("/styles/polish", async c => {
+    if (!dramaAi?.polishStyleDescription) return c.json({ code: "NOT_FOUND" }, 404);
+    const input = comicStylePolishInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return c.json({ code: "INVALID_INPUT" }, 400);
+    return c.json(await dramaAi.polishStyleDescription(c.get("userId"), input.data, c.req.raw.signal));
   });
   app.post("/dramas/:dramaId/import", fileLimit, async c => {
     if (!repo.getDrama || !parser) return c.json({ code: "NOT_FOUND" }, 404);

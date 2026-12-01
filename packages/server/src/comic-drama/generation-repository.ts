@@ -18,7 +18,15 @@ export type ComicVideoPrices = {
   modelId: string; unit: "second"; currency: "CNY" | "USD"; clipAmounts: Record<string, number>; videoTokenEstimate?: true;
 };
 type GenerationPrice = ComicPrice | ComicVideoPrices;
-export type FrozenVisualReference = { materialId: string | null; mediaId: string; version: number; styleKey?: string; pinned?: true };
+export type FrozenVisualReference = {
+  materialId: string | null;
+  mediaId: string;
+  version: number;
+  styleKey?: string;
+  styleSource?: "series" | "drama" | "custom_style" | "preset" | "media";
+  styleSourceId?: string;
+  pinned?: true;
+};
 type FrozenQuote = {
   stamp: string; price: GenerationPrice; inputs: ComicTakeInput[]; replaceAdopted?: string[];
   visualReferences?: FrozenVisualReference[]; newMaterial?: true;
@@ -419,17 +427,50 @@ export class PgComicGeneration {
       "clipId" in input ? input.references.filter(ref => ref.kind === "style" || ref.kind === "scene" || ref.kind === "prop")
         .map(ref => ({ materialId: null as string | null, mediaId: ref.mediaId, version: ref.version })) : []);
     if (!refs.length) return;
-    const styleRefs = refs.filter(ref => ref.styleKey);
-    const materialRefs = refs.filter(ref => !ref.styleKey);
+    const styleRefs = refs.filter(ref => ref.styleKey || ref.styleSource);
+    const materialRefs = refs.filter(ref => !ref.styleKey && !ref.styleSource);
     if (styleRefs.length) {
-      const { rows } = await db.query<{ styleKey: string; mediaId: string }>(
-        `SELECT style_key AS "styleKey", media_id AS "mediaId" FROM ${namespace}.cd_style_presets WHERE owner_id=$1 AND style_key=ANY($2::text[]) ORDER BY style_key FOR SHARE`,
-        [owner, [...new Set(styleRefs.map(ref => ref.styleKey!))]],
-      );
-      for (const ref of styleRefs) {
-        if (!rows.some(row => row.styleKey === ref.styleKey && row.mediaId === ref.mediaId)) {
-          throw new ComicLibraryError("QUOTE_STALE", 409);
+      const presetRefs = styleRefs.filter(ref => !ref.styleSource || ref.styleSource === "preset");
+      if (presetRefs.length) {
+        const { rows } = await db.query<{ styleKey: string; mediaId: string }>(
+          `SELECT style_key AS "styleKey", media_id AS "mediaId"
+           FROM ${namespace}.cd_style_presets
+           WHERE owner_id=$1 AND style_key=ANY($2::text[])
+           ORDER BY style_key FOR SHARE`,
+          [owner, [...new Set(presetRefs.map(ref => ref.styleKey!))]],
+        );
+        for (const ref of presetRefs) {
+          if (!rows.some(row => row.styleKey === ref.styleKey && row.mediaId === ref.mediaId)) {
+            throw new ComicLibraryError("QUOTE_STALE", 409);
+          }
         }
+      }
+      for (const ref of styleRefs.filter(item => item.styleSource === "series" && item.styleSourceId)) {
+        const { rows } = await db.query<{ mediaId: string | null }>(
+          `SELECT style_reference_media_id AS "mediaId"
+           FROM ${namespace}.cd_series
+           WHERE owner_id=$1 AND id=$2 AND deleted_at IS NULL FOR SHARE`,
+          [owner, ref.styleSourceId],
+        );
+        if (rows[0]?.mediaId !== ref.mediaId) throw new ComicLibraryError("QUOTE_STALE", 409);
+      }
+      for (const ref of styleRefs.filter(item => item.styleSource === "drama" && item.styleSourceId)) {
+        const { rows } = await db.query<{ mediaId: string | null }>(
+          `SELECT style_reference_media_id AS "mediaId"
+           FROM ${namespace}.cd_dramas
+           WHERE owner_id=$1 AND id=$2 AND deleted_at IS NULL FOR SHARE`,
+          [owner, ref.styleSourceId],
+        );
+        if (rows[0]?.mediaId !== ref.mediaId) throw new ComicLibraryError("QUOTE_STALE", 409);
+      }
+      for (const ref of styleRefs.filter(item => item.styleSource === "custom_style" && item.styleSourceId)) {
+        const { rows } = await db.query<{ mediaId: string | null }>(
+          `SELECT reference_media_id AS "mediaId"
+           FROM ${namespace}.cd_custom_styles
+           WHERE owner_id=$1 AND id=$2 AND archived_at IS NULL FOR SHARE`,
+          [owner, ref.styleSourceId],
+        );
+        if (rows[0]?.mediaId !== ref.mediaId) throw new ComicLibraryError("QUOTE_STALE", 409);
       }
     }
     if (!materialRefs.length) return;

@@ -18,7 +18,7 @@ import type { PgComicSettings } from "./settings-repository.js";
 export type ComicDirectorToolsDeps = {
   episodes: Pick<ComicDramaRepository, "get" | "saveClip" | "reorder">;
   library: Pick<ComicLibraryRepository, "listCharacters" | "listMaterials">;
-  settings?: Pick<PgComicSettings, "getStylePreset">;
+  settings?: Pick<PgComicSettings, "getStylePreset"> & Partial<Pick<PgComicSettings, "getCustomStyle">>;
   previewGeneration?: (owner: string, seriesId: string, body: ComicGenerationPreviewRequest) => Promise<ComicGenerationQuote>;
 };
 
@@ -481,7 +481,16 @@ export function createComicDirectorTools(
       }
       if (name === "check_series") {
         const detail = await deps.episodes.get(owner, seriesId);
-        const hasStyleRef = deps.settings ? !!(await deps.settings.getStylePreset(owner, detail.series.styleKey).catch(() => null)) : false;
+        const customStyleId = detail.series.styleProfile?.customStyleId;
+        const hasSeriesRef = Boolean(detail.series.styleReferenceMediaId || detail.series.styleReferenceMedia);
+        const customStyle = !hasSeriesRef && customStyleId && deps.settings?.getCustomStyle
+          ? await deps.settings.getCustomStyle(owner, customStyleId).catch(() => null)
+          : null;
+        const hasCustomRef = Boolean(customStyle?.referenceMediaId || customStyle?.referenceMedia);
+        const hasPresetRef = !hasSeriesRef && !hasCustomRef && deps.settings && detail.series.styleKey !== "custom"
+          ? !!(await deps.settings.getStylePreset(owner, detail.series.styleKey).catch(() => null))
+          : false;
+        const hasStyleRef = hasSeriesRef || hasCustomRef || hasPresetRef;
         const issues = checkComicSeriesIssues(detail, { hasStyleRef });
         return {
           name, ok: true, summary: issues.length ? `查漏发现 ${issues.length} 处待处理问题` : "整集检查通过，未发现问题",
@@ -802,8 +811,8 @@ export class ComicDirector {
       let stepText = "";
       let done = false;
       const calls: Array<{ id: string; name: string; arguments: Record<string, unknown> }> = [];
-      const deadline = AbortSignal.any([signal, AbortSignal.timeout(600_000)]);
-      const options = comicDirectorChatOptions(usedModelId, deadline, { maxTokens: 16_384 });
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(COMIC_DIRECTOR_PROPOSAL_TIMEOUT_MS)]);
+      const options = comicDirectorChatOptions(usedModelId, deadline);
       try {
         for await (const chunk of llm.chat(messages, toolbox.definitions, options)) {
           if (chunk.type === "text" && chunk.content) stepText += chunk.content;
@@ -1074,10 +1083,7 @@ export class ComicDirector {
         }) },
       ];
       // A structured breakdown shares the completion budget with the model's reasoning.
-      const options = comicDirectorChatOptions(usedModelId, deadline, {
-        maxTokens: breakdown ? 16_384 : 6_500,
-        ...(tool ? {} : { responseFormat: "json_object" }),
-      });
+      const options = comicDirectorChatOptions(usedModelId, deadline, tool ? undefined : { responseFormat: "json_object" });
       let text: string;
       try { text = tool ? await collectProposal(llm, messages, options, tool) : await complete(llm, messages, options); }
       catch (error) {
@@ -1100,8 +1106,10 @@ export class ComicDirector {
       result = invoked && !incomplete ? "unknown" : "failed";
       failureReason = incomplete ? error.finishReason : timeout.aborted ? "timeout" : invoked ? "model_error" : "setup_error";
     }
-    if (breakdown && failureReason && !signal.aborted) {
-      console.warn("[comic-director] storyboard generation failed", { proposalId: proposal.id, model, reason: failureReason });
+    if (failureReason && !signal.aborted) {
+      console.warn("[comic-director] proposal generation failed", {
+        action: input.action ?? "script", proposalId: proposal.id, model, reason: failureReason,
+      });
     }
     return this.repo.finish(owner, series, proposal.id, result, model, previousScenes);
   }

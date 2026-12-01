@@ -336,6 +336,12 @@ export class PgComicVideo {
          WHERE m.owner_id=$1 AND m.id=$2 AND m.mime='video/mp4' AND m.storage_key=m.id::text||'.mp4'
            AND NOT EXISTS (SELECT 1 FROM ${tables}.cd_clips c WHERE c.keyframe_media_id=m.id)
            AND NOT EXISTS (SELECT 1 FROM ${tables}.cd_style_presets s WHERE (s.owner_id,s.media_id)=(m.owner_id,m.id))
+           AND NOT EXISTS (SELECT 1 FROM ${tables}.cd_dramas d
+             WHERE d.owner_id=m.owner_id AND d.style_reference_media_id=m.id AND d.deleted_at IS NULL)
+           AND NOT EXISTS (SELECT 1 FROM ${tables}.cd_series sr
+             WHERE sr.owner_id=m.owner_id AND sr.style_reference_media_id=m.id AND sr.deleted_at IS NULL)
+           AND NOT EXISTS (SELECT 1 FROM ${tables}.cd_custom_styles cs
+             WHERE cs.owner_id=m.owner_id AND cs.reference_media_id=m.id)
            AND NOT EXISTS (SELECT 1 FROM ${tables}.cd_speech_attempts a WHERE a.media_id=m.id)
          RETURNING m.storage_key AS key`,
         [owner, row.mediaId],

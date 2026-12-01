@@ -1,42 +1,76 @@
 import { useEffect, useState } from "react";
 import type {
-  ComicGenerationQuote, ComicImageRequest, ComicMaterial, ComicMaterialImageKind, ComicNewMaterialGenerateRequest,
+  ComicGenerationQuote, ComicImageRequest, ComicMaterial, ComicMaterialImageKind, ComicMedia,
+  ComicNewMaterialGenerateRequest, ComicStyleProfile,
 } from "@lot-agent/core/comic-drama";
 import { useI18n } from "../../i18n/index.js";
+import { ComicStylePicker, type ComicStyleSelection } from "./ComicStylePicker.js";
 import { comicGenerationApi } from "./generation-api.js";
 import { comicGenerationError, GenerationQuoteDialog } from "./GenerationQuoteDialog.js";
 import { comicLibraryApi } from "./library-api.js";
-import { ChoiceSelect, LibraryDialog, LibraryPagination, MediaPreview } from "./LibraryParts.js";
+import { LibraryDialog, LibraryPagination, MediaPreview } from "./LibraryParts.js";
 
-export function MaterialImageGeneration({ kind, material, styleKey, initialDescription, close, submitted }: {
-  kind: ComicMaterialImageKind; material?: ComicMaterial; styleKey?: string; initialDescription?: string;
-  close: () => void; submitted: (result: ComicImageRequest, name: string) => void;
+export function MaterialImageGeneration({
+  kind, material, styleKey, styleProfile, styleReferenceMediaId, styleReferenceMedia,
+  initialDescription, close, submitted,
+}: {
+  kind: ComicMaterialImageKind;
+  material?: ComicMaterial;
+  styleKey?: string;
+  styleProfile?: ComicStyleProfile | null;
+  styleReferenceMediaId?: string | null;
+  styleReferenceMedia?: ComicMedia | null;
+  initialDescription?: string;
+  close: () => void;
+  submitted: (result: ComicImageRequest, name: string) => void;
 }) {
   const { t } = useI18n();
   const [fee, setFee] = useState<{ quote: ComicGenerationQuote; name: string } | null>(null);
   const [references, setReferences] = useState<ComicMaterial[]>([]);
+  const [styleSelection, setStyleSelection] = useState<ComicStyleSelection>({
+    styleKey: styleKey ?? "",
+    styleProfile: styleProfile ?? null,
+    styleReferenceMediaId: styleReferenceMediaId ?? null,
+    styleReferenceMedia: styleReferenceMedia ?? null,
+  });
   if (fee) return <GenerationQuoteDialog quote={fee.quote} label={() => fee.name} close={close}
     confirm={id => comicGenerationApi.confirm({ resource: "materials", id: fee.quote.items[0]!.clipId }, id)}
     submitted={result => submitted(result, fee.name)} />;
 
-  return <LibraryDialog title={t("生成素材图片")} submitLabel={t("预览费用")} close={close} closeOnSave={false}
+  return <LibraryDialog title={t("生成素材图片")} submitLabel={t("预览费用")} close={close} closeOnSave={false} wide
     describeError={comicGenerationError} save={async (form, signal) => {
       const name = material?.name ?? String(form.get("name") ?? "").trim();
+      const chosenKey = styleSelection.styleKey || undefined;
       const request: ComicNewMaterialGenerateRequest = {
-        kind, name, prompt: String(form.get("prompt") ?? "").trim(), styleKey: String(form.get("style") ?? "") || undefined,
+        kind, name, prompt: String(form.get("prompt") ?? "").trim(),
+        ...(chosenKey ? { styleKey: chosenKey } : {}),
+        ...(chosenKey && styleSelection.styleProfile ? { styleProfile: styleSelection.styleProfile } : {}),
+        ...(chosenKey && styleSelection.styleReferenceMediaId ? { styleReferenceMediaId: styleSelection.styleReferenceMediaId } : {}),
         referenceMediaIds: references.map(item => item.media.id),
       };
       const quote = material ? await comicGenerationApi.materialPreview(material.id, {
-        kind, materialId: material.id, prompt: request.prompt, styleKey: request.styleKey, referenceMediaIds: request.referenceMediaIds,
+        kind, materialId: material.id, prompt: request.prompt,
+        ...(request.styleKey ? { styleKey: request.styleKey } : {}),
+        ...(request.styleProfile ? { styleProfile: request.styleProfile } : {}),
+        ...(request.styleReferenceMediaId ? { styleReferenceMediaId: request.styleReferenceMediaId } : {}),
+        referenceMediaIds: request.referenceMediaIds,
       }, signal) : await comicGenerationApi.newMaterialPreview(request, signal);
       if (!signal.aborted) setFee({ quote, name });
     }}>
     {material ? <strong>{material.name}</strong> : <label>{t("素材名称")}<input name="name" required maxLength={120} autoFocus /></label>}
     <label>{t("画面描述")}<textarea name="prompt" required maxLength={4000} rows={5} defaultValue={initialDescription}
       placeholder={t("描述场景、背景或道具的构图、光线和细节")} /></label>
-    <label>{t("画风")}
-      <ChoiceSelect name="style" domain="style" existing={styleKey} defaultValue={styleKey ?? ""} empty={t("不指定画风")} />
-    </label>
+    <div className="comic-style-field">
+      <span className="comic-field-label">{t("画风")}</span>
+      <ComicStylePicker
+        compact
+        allowEmpty
+        emptyLabel="不指定画风"
+        refHeading="风格参考图"
+        value={styleSelection}
+        onChange={setStyleSelection}
+      />
+    </div>
     <MaterialImageReferences chosen={references} change={setReferences} />
   </LibraryDialog>;
 }

@@ -598,10 +598,13 @@ async function main() {
       `${COMIC_DRAMA_API_ROOT}/series/:id/director/chat`,
       `${COMIC_DRAMA_API_ROOT}/dramas/:dramaId/outline/polish`,
       `${COMIC_DRAMA_API_ROOT}/dramas/:dramaId/script/generate`,
+      `${COMIC_DRAMA_API_ROOT}/styles/polish`,
     ], generationRateLimit);
     app.on("POST", [
       `${COMIC_DRAMA_API_ROOT}/series/:id/director/import`,
       `${COMIC_DRAMA_API_ROOT}/dramas/:dramaId/import`,
+      `${COMIC_DRAMA_API_ROOT}/style-references/upload`,
+      `${COMIC_DRAMA_API_ROOT}/custom-styles/:id/reference/upload`,
     ], uploadRateLimit);
     const parser = fileURLToPath(new URL(`./workers/knowledge-parser.${import.meta.url.endsWith(".ts") ? "ts" : "js"}`, import.meta.url));
     const previewSeriesForDirector = service.jobQueue instanceof BullmqJobQueue

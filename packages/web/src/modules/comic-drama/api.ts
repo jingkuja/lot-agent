@@ -4,7 +4,7 @@ import type {
   ComicDramaEpisodeSummary, ComicDramaListing, ComicDramaOption, ComicDramaOutlinePolishInput,
   ComicDramaOutlinePolishResult, ComicDramaScriptGenerateInput, ComicDramaScriptGenerateResult,
   ComicDramaScriptVersion, ComicDramaSeries, ComicDramaSeriesInput, ComicDramaTreeListing, ComicDramaUpdateInput,
-  ComicDramaView, ComicScriptImport, ComicSeriesCast,
+  ComicDramaView, ComicScriptImport, ComicSeriesCast, ComicStylePolishInput, ComicStylePolishResult,
 } from "@lot-agent/core/comic-drama";
 import { COMIC_SCRIPT_DOCX } from "@lot-agent/core/comic-drama";
 import { request } from "../../api/client.js";
@@ -35,6 +35,10 @@ export const comicDramaApi = {
     write<ComicDrama>(`${dramaPath(id)}/script`, "PUT", { content, expectedRevision }),
   generateDramaScript: (id: string, input: ComicDramaScriptGenerateInput, signal?: AbortSignal) =>
     request<ComicDramaScriptGenerateResult>(`${dramaPath(id)}/script/generate`, {
+      method: "POST", body: JSON.stringify(input), signal,
+    }),
+  polishStyleDescription: (input: ComicStylePolishInput, signal?: AbortSignal) =>
+    request<ComicStylePolishResult>("/comic-drama/styles/polish", {
       method: "POST", body: JSON.stringify(input), signal,
     }),
   importDramaScript: (id: string, file: File, signal?: AbortSignal) => request<ComicScriptImport>(

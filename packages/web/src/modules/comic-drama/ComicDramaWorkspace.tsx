@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  adaptComicClipDraftForModel, checkComicClipIssues, COMIC_DRAMA_ROOT, comicVideoModel, isComicClipDraftBlank,
-  resolveComicClipAudioMode, resolveComicEpisodeMasterScript,
+  adaptComicClipDraftForModel, checkComicClipIssues, COMIC_DRAMA_ROOT, comicVideoModel, formatComicStyleSummary,
+  isComicClipDraftBlank, resolveComicClipAudioMode, resolveComicEpisodeMasterScript,
   type ComicCurrencyAmount, type ComicDirectorApplyInput, type ComicDirectorDecision, type ComicDirectorProposal,
   type ComicDirectorRoleOutcome, type ComicDrama, type ComicDramaContent, type ComicDramaCreateInput,
   type ComicDramaCurrentState, type ComicDramaDetail, type ComicDramaEpisodeBrief, type ComicDramaEpisodeSummary,
@@ -147,7 +147,7 @@ export function ComicDramaWorkspace({
   const [budgetSeriesId, setBudgetSeriesId] = useState<string | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
   const [stage, setStage] = useState<"剧本" | "选角" | "分镜" | "生成">("分镜");
-  const [openVideos, setOpenVideos] = useState(false);
+  const [openKeyframes, setOpenKeyframes] = useState(false);
   const [quickAction, setQuickAction] = useState<{ mode: ComicGenerationMode; token: number; autoPreview?: boolean } | null>(null);
   const editStoryboardClip = (clipId: string) => { setSelected(clipId); setStage("分镜"); };
   const [selected, setSelected] = useState<string | null>(null);
@@ -446,6 +446,8 @@ export function ComicDramaWorkspace({
         logline: fields.logline,
         episodeNo: fields.episodeNo,
         styleKey: fields.styleKey,
+        styleProfile: fields.styleProfile,
+        styleReferenceMediaId: fields.styleReferenceMediaId,
         aspectRatio: fields.aspectRatio,
         videoModel: fields.videoModel,
         sourceSeriesId: fields.sourceSeriesId,
@@ -501,6 +503,8 @@ export function ComicDramaWorkspace({
       const updated = await comicDramaApi.update(current.series.id, {
         title: trimmed, logline: current.series.logline, seriesGroup: current.series.seriesGroup,
         episodeNo: current.series.episodeNo, styleKey: current.series.styleKey,
+        styleProfile: current.series.styleProfile ?? null,
+        styleReferenceMediaId: current.series.styleReferenceMediaId ?? null,
         aspectRatio: current.series.aspectRatio, videoModel: current.series.videoModel,
       }, current.series.revision);
       load({ ...current, series: updated });
@@ -608,7 +612,7 @@ export function ComicDramaWorkspace({
 
   const openVideo = (id: string, clipId: string) => void leave(() => {
     setSelected(clipId);
-    setOpenVideos(true);
+    setOpenKeyframes(false);
     setStage("生成");
     setQuickAction({ mode: "from_keyframe", token: Date.now(), autoPreview: false });
     navigate(seriesPath(id));
@@ -625,6 +629,9 @@ export function ComicDramaWorkspace({
         id: fresh.drama.id,
         title: fresh.drama.title,
         styleKey: fresh.drama.styleKey,
+        styleProfile: fresh.drama.styleProfile ?? null,
+        styleReferenceMediaId: fresh.drama.styleReferenceMediaId ?? null,
+        styleReferenceMedia: fresh.drama.styleReferenceMedia ?? null,
         aspectRatio: fresh.drama.aspectRatio,
         videoModel: fresh.drama.videoModel,
         nextEpisodeNo: Math.max(0, ...fresh.episodes.map(ep => ep.episodeNo)) + 1,
@@ -795,6 +802,9 @@ export function ComicDramaWorkspace({
     id: dramaView.drama.id,
     title: dramaView.drama.title,
     styleKey: dramaView.drama.styleKey,
+    styleProfile: dramaView.drama.styleProfile ?? null,
+    styleReferenceMediaId: dramaView.drama.styleReferenceMediaId ?? null,
+    styleReferenceMedia: dramaView.drama.styleReferenceMedia ?? null,
     aspectRatio: dramaView.drama.aspectRatio,
     videoModel: dramaView.drama.videoModel,
     nextEpisodeNo: Math.max(0, ...dramaView.episodes.map(ep => ep.episodeNo)) + 1,
@@ -806,6 +816,9 @@ export function ComicDramaWorkspace({
     id: series.dramaId,
     title: dramaTitle,
     styleKey: detail?.drama?.styleKey ?? series.styleKey,
+    styleProfile: detail?.drama?.styleProfile ?? series.styleProfile ?? null,
+    styleReferenceMediaId: detail?.drama?.styleReferenceMediaId ?? series.styleReferenceMediaId ?? null,
+    styleReferenceMedia: detail?.drama?.styleReferenceMedia ?? series.styleReferenceMedia ?? null,
     aspectRatio: detail?.drama?.aspectRatio ?? series.aspectRatio,
     videoModel: detail?.drama?.videoModel ?? series.videoModel,
     nextEpisodeNo: Math.max(0, ...siblingEpisodes.map(ep => ep.episodeNo), episodeNo) + 1,
@@ -818,6 +831,9 @@ export function ComicDramaWorkspace({
     id: drama.id,
     title: drama.title,
     styleKey: drama.styleKey,
+    styleProfile: drama.styleProfile ?? null,
+    styleReferenceMediaId: drama.styleReferenceMediaId ?? null,
+    styleReferenceMedia: drama.styleReferenceMedia ?? null,
     aspectRatio: drama.aspectRatio,
     videoModel: drama.videoModel,
     nextEpisodeNo: Math.max(0, ...drama.episodes.map(ep => ep.episodeNo)) + 1,
@@ -1185,7 +1201,9 @@ export function ComicDramaWorkspace({
             </div>
             <div className="comic-actions">
               <span className="comic-ratio">
-                {series.aspectRatio} · {styles.find(style => style.key === series.styleKey)?.labels[locale] ?? series.styleKey}
+                {series.aspectRatio} · {formatComicStyleSummary(series.styleKey, series.styleProfile, locale, {
+                  dictionaryLabel: styles.find(style => style.key === series.styleKey)?.labels[locale],
+                })}{series.styleReferenceMediaId ? ` · ${t("参考图")}` : ""}
               </span>
               {locked ? episodeVideoLabel && <span className="comic-ratio">{episodeVideoLabel}</span> : (
                 <button type="button" className="comic-ratio comic-model-trigger" onClick={() => showDialog("videoModel")}>
@@ -1218,10 +1236,10 @@ export function ComicDramaWorkspace({
                       : t("生成全部视频");
                 return <>
                   <button type="button" disabled={locked || !detail.clips.length} onClick={() => void leave(() => {
-                    setOpenVideos(false); setStage("生成"); setQuickAction({ mode: "keyframe", token: Date.now() });
+                    setOpenKeyframes(true); setStage("生成"); setQuickAction({ mode: "keyframe", token: Date.now() });
                   })}>{kfLabel}</button>
                   <button type="button" disabled={locked || !detail.clips.length} onClick={() => void leave(() => {
-                    setOpenVideos(true);
+                    setOpenKeyframes(false);
                     setStage("生成");
                     setQuickAction({ mode: batchVideoMode, token: Date.now() });
                   })}>{vidLabel}</button>
@@ -1262,7 +1280,7 @@ export function ComicDramaWorkspace({
                   type="button"
                   aria-pressed={stage === step}
                   onClick={() => {
-                    if (step === "生成") void leave(() => { if (stage !== step) setOpenVideos(false); setStage(step); });
+                    if (step === "生成") void leave(() => { if (stage !== step) setOpenKeyframes(false); setStage(step); });
                     else if (step === "剪辑") openDramaEditor(series.dramaId, series.id);
                     else setStage(step);
                   }}
@@ -1408,7 +1426,7 @@ export function ComicDramaWorkspace({
               ) : stage === "生成" ? (
                 <ComicImageGeneration key={series.id} detail={detail} selected={selected} select={setSelected}
                   choose={choose} editClip={editStoryboardClip}
-                  initialMode={openVideos ? batchVideoMode : "keyframe"}
+                  initialMode={openKeyframes ? "keyframe" : undefined}
                   quickAction={quickAction}
                   onQuickActionHandled={() => setQuickAction(null)} onSeriesChanged={notifySeriesChanged}
                   onSwitchVideoModel={() => showDialog("videoModel")}
@@ -1475,7 +1493,7 @@ export function ComicDramaWorkspace({
                     goStoryboard={editStoryboardClip}
                     goGenerate={(clipId, videoMode) => void leave(() => {
                       setSelected(clipId);
-                      setOpenVideos(videoMode);
+                      setOpenKeyframes(!videoMode);
                       setStage("生成");
                       setQuickAction({ mode: videoMode ? "from_keyframe" : "keyframe", token: Date.now(), autoPreview: false });
                     })}
@@ -1486,7 +1504,7 @@ export function ComicDramaWorkspace({
                     openClip={id => openVideo(series.id, id)} editClip={editStoryboardClip}
                     reviewKeyframe={clipId => {
                       setSelected(clipId);
-                      setOpenVideos(false);
+                      setOpenKeyframes(true);
                       setStage("生成");
                       setQuickAction({ mode: "keyframe", token: Date.now(), autoPreview: false });
                     }}

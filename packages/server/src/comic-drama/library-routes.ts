@@ -1,9 +1,10 @@
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import {
-  comicCharacterInput, comicCharacterSearch, comicCharacterUpload, comicDictionaryCreate, comicDictionaryDomain,
-  comicDictionaryOrder, comicDictionaryUpdate, comicDramaIdSchema, comicMaterialInput, comicMaterialSearch,
-  comicMaterialUpdate, comicOutfitInput, comicOutfitOrder, comicSaveMediaAsMaterial, comicStyleReferenceBindSchema,
+  comicCharacterInput, comicCharacterSearch, comicCharacterUpload, comicCustomStyleInputSchema,
+  comicCustomStyleUpdateSchema, comicDictionaryCreate, comicDictionaryDomain, comicDictionaryOrder,
+  comicDictionaryUpdate, comicDramaIdSchema, comicMaterialInput, comicMaterialSearch, comicMaterialUpdate,
+  comicOutfitInput, comicOutfitOrder, comicSaveMediaAsMaterial, comicStyleReferenceBindSchema,
   comicUserPreferencesSchema, type ComicDictionaryRepository, type ComicLibraryRepository, type ComicUserPreferences,
 } from "@lot-agent/core/comic-drama";
 import { ComicLibraryError, libraryMissing } from "./library-db.js";
@@ -18,7 +19,11 @@ export function createComicLibraryRoutes(
 ) {
   const app = new Hono<{ Variables: Variables }>();
   const limitJson = bodyLimit({ maxSize: 64 * 1024, onError: c => c.json({ code: "BODY_TOO_LARGE" }, 413) });
-  for (const resource of ["characters", "materials", "dictionary", "media", "settings"]) {
+  for (const resource of ["characters", "materials", "dictionary", "media", "settings", "custom-styles", "style-references"]) {
+    app.use(`/${resource}`, async (c, next) => {
+      c.header("Cache-Control", "private, no-store");
+      return limitJson(c, next);
+    });
     app.use(`/${resource}/*`, async (c, next) => {
       c.header("Cache-Control", "private, no-store");
       const rawUpload = c.req.method === "POST" && (c.req.path.endsWith("/files") || c.req.path.endsWith("/upload"));
@@ -179,6 +184,43 @@ export function createComicLibraryRoutes(
     });
     app.delete("/settings/styles/:styleKey/reference", async c => {
       await settings.removeStylePreset(c.get("userId"), c.req.param("styleKey"));
+      return c.json({ ok: true });
+    });
+    app.post("/style-references/upload", async c => {
+      const owner = c.get("userId");
+      return c.json(await files.upload(c.req.raw, owner, "scene", media => settings.storeStyleReferenceMedia(owner, media)), 201);
+    });
+    app.get("/custom-styles", async c => {
+      const archived = c.req.query("archived") === "true";
+      return c.json(await settings.listCustomStyles(c.get("userId"), archived));
+    });
+    app.post("/custom-styles", async c => {
+      const data = comicCustomStyleInputSchema.safeParse(await c.req.json().catch(() => null));
+      if (!data.success) return c.json({ code: "INVALID_INPUT" }, 400);
+      return c.json(await settings.createCustomStyle(c.get("userId"), data.data), 201);
+    });
+    app.patch("/custom-styles/:id", async c => {
+      const data = comicCustomStyleUpdateSchema.safeParse(await c.req.json().catch(() => null));
+      if (!data.success) return c.json({ code: "INVALID_INPUT" }, 400);
+      return c.json(await settings.updateCustomStyle(c.get("userId"), id(c.req.param("id")), data.data));
+    });
+    app.post("/custom-styles/:id/reference/upload", async c => {
+      const owner = c.get("userId"), styleId = id(c.req.param("id"));
+      return c.json(await files.upload(c.req.raw, owner, "scene", media => settings.uploadCustomStyleReference(owner, styleId, media)), 201);
+    });
+    app.delete("/custom-styles/:id/reference", async c => {
+      return c.json(await settings.removeCustomStyleReference(c.get("userId"), id(c.req.param("id"))));
+    });
+    app.post("/custom-styles/:id/archive", async c => {
+      await settings.archiveCustomStyle(c.get("userId"), id(c.req.param("id")), true);
+      return c.json({ ok: true });
+    });
+    app.post("/custom-styles/:id/unarchive", async c => {
+      await settings.archiveCustomStyle(c.get("userId"), id(c.req.param("id")), false);
+      return c.json({ ok: true });
+    });
+    app.delete("/custom-styles/:id", async c => {
+      await settings.deleteCustomStyle(c.get("userId"), id(c.req.param("id")));
       return c.json({ ok: true });
     });
   }

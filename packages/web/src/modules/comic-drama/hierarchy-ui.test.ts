@@ -110,20 +110,70 @@ it.each([
   ["en", "Live action", "Suggested genres", "Urban drama, CEO romance, period drama, suspense"],
 ] as const)("lists the 12 built-in styles and suggested genres in the %s settings", async (locale, label, hint, genres) => {
   vi.spyOn(comicLibraryApi, "dictionary").mockResolvedValue([...comicSystemDictionary.style]);
-  vi.spyOn(comicLibraryApi, "settings").mockResolvedValue({ stylePresets: [], preferences: {} });
+  vi.spyOn(comicLibraryApi, "settings").mockResolvedValue({
+    stylePresets: [],
+    preferences: {},
+    customStyles: [{
+      id: uuid(88),
+      name: "复古港风",
+      description: "35mm胶片与霓虹光影",
+      styleProfile: { mode: "custom", baseStyle: "live_action", colorMood: "vintage" },
+      referenceMediaId: null,
+      referenceMedia: null,
+      archived: false,
+      createdAt: new Date(0).toISOString(),
+      updatedAt: new Date(0).toISOString(),
+    }],
+  });
   const host = await mount(createElement(ComicSettingsPage, { videoModels: [] }), locale);
   const cards = host.querySelectorAll(".comic-library-card");
   expect(cards).toHaveLength(12);
   expect(cards[0].textContent).toContain(label);
   expect(cards[0].textContent).toContain(`${hint} · ${genres}`);
+  const customCards = host.querySelectorAll(".comic-custom-style-card");
+  expect(customCards).toHaveLength(1);
+  expect(customCards[0].textContent).toContain("复古港风");
 });
 
-it("offers the 12 built-in styles for new dramas", async () => {
+it("offers 12 preset cards, 4 commercial combo cards, custom style entry, and dimension overrides in DramaDialog", async () => {
   vi.spyOn(comicLibraryApi, "dictionary").mockResolvedValue([...comicSystemDictionary.style]);
-  vi.spyOn(comicLibraryApi, "settings").mockResolvedValue({ stylePresets: [], preferences: {} });
-  const host = await mount(createElement(DramaDialog, { models: [], close: vi.fn(), save: vi.fn(), error: null }));
-  const options = host.querySelectorAll<HTMLOptionElement>('select[name="styleKey"] option');
-  expect([...options].map(option => option.value)).toEqual(comicSystemDictionary.style.map(style => style.key));
+  vi.spyOn(comicLibraryApi, "settings").mockResolvedValue({ stylePresets: [], preferences: {}, customStyles: [] });
+  const save = vi.fn(async () => true);
+  const host = await mount(createElement(DramaDialog, { models: [], close: vi.fn(), save, error: null }), "zh");
+  const presetCards = host.querySelectorAll<HTMLButtonElement>("[data-style-key]");
+  expect([...presetCards].map(card => card.dataset.styleKey)).toEqual(comicSystemDictionary.style.map(style => style.key));
+  const comboCards = host.querySelectorAll<HTMLButtonElement>("[data-combo-key]");
+  expect(comboCards).toHaveLength(4);
+  expect(host.querySelector(".comic-style-card--create")).toBeTruthy();
+
+  await act(async () => {
+    comboCards[0]!.click();
+    await Promise.resolve();
+  });
+  const darkPill = [...host.querySelectorAll<HTMLButtonElement>(".comic-style-pill")].find(b => b.textContent === "暗黑")!;
+  await act(async () => {
+    darkPill.click();
+    await Promise.resolve();
+  });
+  const titleInput = host.querySelector<HTMLInputElement>('input[name="title"]')!;
+  titleInput.value = "长安暗影";
+  const form = host.querySelector("form")!;
+  await act(async () => {
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+  });
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({
+    title: "长安暗影",
+    styleKey: "live_action",
+    styleProfile: expect.objectContaining({
+      mode: "composed",
+      baseStyle: "live_action",
+      artStyle: "chinese",
+      renderingTechnique: "cinematic_realistic",
+      genre: "costume",
+      colorMood: "dark",
+    }),
+  }));
 });
 
 it.each([
@@ -1617,14 +1667,15 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
       const screening = host.querySelector(".comic-latest-video")!;
       expect(screening.querySelector("video")?.getAttribute("src")).toBe("/test/" + take.mediaId);
       expect(history.mock.calls[0]![0].get("seriesId")).toBe(seriesId);
-      expect(host.textContent).toContain("首帧审核 · 分镜 1");
+      expect(host.textContent).toContain("视频版本 · 分镜 1");
       expect(host.querySelector("details.comic-batch-controls")?.hasAttribute("open")).toBe(false);
       const modes = [...host.querySelectorAll<HTMLButtonElement>(".comic-generation-modes button")];
       expect(modes.map(button => button.textContent)).toEqual(["制作视频", "制作首帧"]);
-      expect(modes[1].getAttribute("aria-pressed")).toBe("true");
-      await act(async () => { modes[0].click(); });
+      expect(modes[0].getAttribute("aria-pressed")).toBe("true");
+      expect(modes[1].getAttribute("aria-pressed")).toBe("false");
       const methods = host.querySelector<HTMLSelectElement>('select[aria-label="视频生成方式"]')!;
       expect([...methods.options].slice(0, 2).map(option => option.value)).toEqual(["references", "from_keyframe"]);
+      expect(methods.value).toBe("references");
 
       const badges = () => Array.from(host.querySelectorAll(".comic-generation-targets .comic-pill"), badge => badge.textContent);
       const batch = () => host.querySelector(".comic-batch-banner")?.textContent;
@@ -1767,6 +1818,7 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
       select: vi.fn(),
       getSaved: async () => detail,
       disabled: false,
+      initialMode: "keyframe",
       choose: vi.fn(),
       editClip: vi.fn(),
     }), "zh");
@@ -1890,5 +1942,133 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
       await Promise.resolve();
     });
     expect(deleteSpy).toHaveBeenCalledWith(archivedTake.id);
+  });
+
+  it("allows per-episode style overrides in SeriesDialog while inheriting whole-drama defaults", async () => {
+    vi.spyOn(comicLibraryApi, "dictionary").mockResolvedValue([...comicSystemDictionary.style]);
+    vi.spyOn(comicLibraryApi, "settings").mockResolvedValue({ stylePresets: [], preferences: {}, customStyles: [] });
+    vi.spyOn(comicDramaApi, "listDramas").mockResolvedValue({ dramas: [], nextCursor: null });
+    const save = vi.fn(async () => true);
+    const host = await mount(createElement(SeriesDialog, {
+      presetDrama: {
+        id: uuid(70),
+        title: "仙途",
+        styleKey: "thick_painting",
+        styleProfile: {
+          mode: "composed",
+          presetKey: "thick_painting",
+          baseStyle: "anime_2d",
+          artStyle: "chinese",
+          renderingTechnique: "impasto",
+          genre: "xianxia",
+          colorMood: "ethereal",
+        },
+        styleReferenceMediaId: uuid(71),
+        aspectRatio: "9:16",
+        videoModel: null,
+        nextEpisodeNo: 2,
+        episodes: [],
+      },
+      models: [],
+      close: vi.fn(),
+      save,
+      error: null,
+    }), "zh");
+    expect(host.textContent).toContain("国风 · 厚涂 · 修仙 · 唯美");
+
+    const vintagePill = [...host.querySelectorAll<HTMLButtonElement>(".comic-style-pill")].find(b => b.textContent === "复古")!;
+    await act(async () => {
+      vintagePill.click();
+      await Promise.resolve();
+    });
+    const titleInput = host.querySelector<HTMLInputElement>('input[name="title"]')!;
+    titleInput.value = "第 2 集：往事";
+    await act(async () => {
+      host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({
+      title: "第 2 集：往事",
+      styleKey: "thick_painting",
+      styleReferenceMediaId: uuid(71),
+      styleProfile: expect.objectContaining({
+        mode: "composed",
+        genre: "xianxia",
+        colorMood: "vintage",
+      }),
+    }), undefined);
+  });
+
+  it("defaults generation page to video mode on entry and resets to video after leaving keyframe mode", async () => {
+    const seriesId = uuid(880);
+    const clipId = uuid(881);
+    const approvedDetail: ComicDramaDetail = {
+      series: {
+        id: seriesId, dramaId: uuid(882), parentId: null, title: "第一集", logline: "", seriesGroup: null, episodeNo: 1,
+        styleKey: "thick_painting", aspectRatio: "9:16", videoModel: "doubao-seedance-2-0", revision: 1, archivedAt: null,
+      },
+      clips: [{
+        id: clipId, ordinal: 1, revision: 1, selectionRevision: 1,
+        draft: {
+          schemaVersion: 1, durationMs: 5000, scene: "夜雨", shots: [], lines: [],
+          videoInputs: { audioMode: "native_audio", references: [] },
+        },
+        progress: {
+          keyframeState: "ready", keyframeMediaId: uuid(883), keyframeApproved: true, keyframeStale: false,
+          videoState: "none", videoTakeCount: 0, adoptedVideoTakeId: null, adoptedVideoVersion: null,
+          adoptedVideoMediaId: null, adoptedStale: false, castSnapshotStale: false,
+        },
+      }],
+      script: null,
+      cast: [],
+    };
+    vi.spyOn(comicDramaApi, "get").mockResolvedValue(approvedDetail);
+    vi.spyOn(comicDramaApi, "open").mockResolvedValue(approvedDetail);
+    vi.spyOn(comicDramaApi, "currentSummary").mockResolvedValue({ seriesId, summary: null });
+    vi.spyOn(comicDramaApi, "currentDrama").mockResolvedValue({ seriesId, dramaId: null, drama: null, episodeCount: 1, castCount: 0 });
+    vi.spyOn(comicDirectorApi, "state").mockResolvedValue({ conversationId: null, proposals: [] });
+    vi.spyOn(api, "getManagedBalance").mockResolvedValue({ balance: 0, totalUsed: 0, totalRecharged: 0, usedRatio: 0 });
+    vi.spyOn(comicLibraryApi, "dictionary").mockImplementation(async domain => [...comicSystemDictionary[domain]]);
+    vi.spyOn(comicGenerationApi, "costRate").mockResolvedValue({ usdToCnyRate: 7 });
+    vi.spyOn(comicGenerationApi, "creditPauses").mockResolvedValue([]);
+    vi.spyOn(comicGenerationApi, "videos").mockResolvedValue([]);
+    vi.spyOn(comicGenerationApi, "keyframes").mockResolvedValue({ takes: [], approvedTakeId: null, approvedMediaId: null, selectionRevision: 1 });
+    vi.spyOn(comicGenerationApi, "videoHistory").mockResolvedValue({ entries: [], nextCursor: null });
+    vi.spyOn(comicGenerationApi, "preview").mockResolvedValue({
+      confirmationId: null, expiresAt: null, items: [], skipped: [], currency: "CNY", totalMicros: null,
+    });
+
+    const standalone = await mount(createElement(ComicImageGeneration, {
+      detail: approvedDetail,
+      selected: clipId,
+      select: vi.fn(),
+      getSaved: async () => approvedDetail,
+      disabled: false,
+      choose: vi.fn(),
+      editClip: vi.fn(),
+    }), "zh");
+    expect(standalone.querySelector<HTMLSelectElement>('select[aria-label="视频生成方式"]')?.value).toBe("from_keyframe");
+
+    act(() => root?.unmount());
+    document.body.replaceChildren();
+    const host = await mount(createElement(ComicDramaWorkspace, {
+      user: { id: uuid(884), name: "User", username: null, phone: null, apiKeys: [], activeKeyIndex: 0 },
+      pathname: "/comic-drama/series/" + seriesId, active: true, models: [],
+      navigate: vi.fn(), replacePath: vi.fn(), onOpenAssistant: vi.fn(), onOpenDigitalEmployee: vi.fn(), onLogout: vi.fn(),
+    }));
+    const click = async (selector: string, text: string) => {
+      const btn = [...host.querySelectorAll<HTMLButtonElement>(selector)].find(entry => entry.textContent?.includes(text))!;
+      expect(btn).toBeTruthy();
+      await act(async () => { btn.click(); });
+    };
+    await click(".comic-actions button", "首帧已完成");
+    expect(host.textContent).toContain("首帧审核 · 分镜 1");
+    await click(".comic-steps button", "3分镜");
+    await click(".comic-steps button", "4生成");
+    const modes = [...host.querySelectorAll<HTMLButtonElement>(".comic-generation-modes button")];
+    expect(modes[0].getAttribute("aria-pressed")).toBe("true");
+    expect(modes[1].getAttribute("aria-pressed")).toBe("false");
+    expect(host.textContent).toContain("视频版本 · 分镜 1");
+    expect(host.querySelector<HTMLSelectElement>('select[aria-label="视频生成方式"]')?.value).toBe("from_keyframe");
   });
 });

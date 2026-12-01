@@ -1,11 +1,13 @@
 import { z } from "zod";
-import { comicStyleDefinitions } from "./styles.js";
+import {
+  comicStyleDefinitions, comicStyleKeySchema, comicStyleProfileSchema, type ComicLabels, type ComicStyleProfile,
+} from "./styles.js";
 import type { ComicCharacterDesignVoice } from "./voices.js";
 
 const id = z.string().uuid().transform(value => value.toLowerCase());
 const label = z.string().trim().min(1).max(120);
 const key = z.string().regex(/^[a-z][a-z0-9_]{0,63}$/);
-export const comicStyleKeySchema = z.union([key, z.enum(["3d_realistic", "3d_cartoon"])]);
+export { comicStyleKeySchema, type ComicLabels };
 
 export const COMIC_MEDIA_PATH = "/api/public/comic-drama-media/";
 export const comicMaterialKinds = ["scene", "prop", "sound", "music", "other"] as const;
@@ -17,7 +19,6 @@ export const comicDictionaryDomains = [
 ] as const;
 export const comicDictionaryDomain = z.enum(comicDictionaryDomains);
 export type ComicDictionaryDomain = z.infer<typeof comicDictionaryDomain>;
-export type ComicLabels = { zh: string; en: string; id: string };
 export type ComicDictionaryEntry = { key: string; labels: ComicLabels; system: boolean; inactive: boolean };
 
 const labels = z.object({ zh: label, en: label, id: label }).strict();
@@ -98,6 +99,33 @@ export const comicUserPreferencesSchema = z.object({
   defaultImageModel: z.string().trim().min(1).max(128).nullable().optional(),
 }).strip();
 export const comicStyleReferenceBindSchema = z.object({ mediaId: id }).strict();
+export const comicMediaSchema = z.object({
+  id,
+  mime: z.string(),
+  sizeBytes: z.number().int().nonnegative(),
+  width: z.number().int().nullable(),
+  height: z.number().int().nullable(),
+  durationMs: z.number().int().nullable(),
+  hasThumbnail: z.boolean(),
+}).strict();
+
+export const comicCustomStyleInputSchema = z.object({
+  name: label,
+  description: z.string().trim().max(500).refine(v => !v.includes("\0")).default(""),
+  styleProfile: comicStyleProfileSchema.optional(),
+  referenceMediaId: id.nullable().optional(),
+}).strict().refine(
+  value => value.description.trim().length > 0
+    || !!value.referenceMediaId
+    || !!(value.styleProfile && (value.styleProfile.baseStyle || value.styleProfile.renderingTechnique || value.styleProfile.customDescription?.trim())),
+  { message: "Custom style requires a description, reference image, or style dimensions" },
+);
+export const comicCustomStyleUpdateSchema = comicCustomStyleInputSchema;
+export const comicStylePolishInputSchema = z.object({
+  description: z.string().trim().min(1).max(500).refine(v => !v.includes("\0")),
+  styleProfile: comicStyleProfileSchema.optional(),
+  language: z.enum(["zh", "en", "id"]).default("zh"),
+}).strict();
 export const comicLibrarySearch = z.object({
   query: z.string().trim().max(120).optional(), archived: z.enum(["true", "false"]).default("false"),
   page: z.coerce.number().int().min(1).max(10000).default(1),
@@ -136,7 +164,26 @@ export type ComicCharacterDetail = ComicCharacter & {
 };
 export type ComicMaterial = ComicMaterialInput & { id: string; archived: boolean } & ComicMediaVersion;
 export type ComicStylePreset = { styleKey: string; mediaId: string; media: ComicMedia; updatedAt: string };
-export type ComicUserSettings = { preferences: ComicUserPreferences; stylePresets: ComicStylePreset[] };
+export type ComicCustomStyleInput = z.infer<typeof comicCustomStyleInputSchema>;
+export type ComicCustomStyleUpdate = z.infer<typeof comicCustomStyleUpdateSchema>;
+export type ComicStylePolishInput = z.infer<typeof comicStylePolishInputSchema>;
+export type ComicStylePolishResult = { description: string; modelId: string };
+export type ComicCustomStyle = {
+  id: string;
+  name: string;
+  description: string;
+  styleProfile: ComicStyleProfile;
+  referenceMediaId: string | null;
+  referenceMedia: ComicMedia | null;
+  archived: boolean;
+  createdAt: string;
+  updatedAt: string;
+};
+export type ComicUserSettings = {
+  preferences: ComicUserPreferences;
+  stylePresets: ComicStylePreset[];
+  customStyles?: ComicCustomStyle[];
+};
 
 export interface ComicDictionaryRepository {
   dictionary(owner: string, domain: ComicDictionaryDomain): Promise<ComicDictionaryEntry[]>;
