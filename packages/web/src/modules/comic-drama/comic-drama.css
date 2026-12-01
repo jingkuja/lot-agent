@@ -6132,18 +6132,48 @@ ul.comic-version-list pre {
   height: 36px;
 }
 
-.comic-keyframe-count-box {
-  display: grid;
-  gap: 6px;
-  padding: 8px 10px;
-  border-radius: 12px;
+.comic-keyframe-generation {
+  flex-basis: 100%;
+}
+
+.comic-keyframe-count {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.comic-keyframe-count > small {
+  color: var(--text-secondary);
+  font-weight: 550;
+}
+
+.comic-keyframe-count-options {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
   border: 1px solid var(--border);
+  border-radius: 11px;
   background: var(--bg-hover);
 }
 
-.comic-keyframe-count-box .comic-actions small {
+.comic-page .comic-keyframe-count-options button {
+  min-width: 42px;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-color: transparent;
+  border-radius: 7px;
+  background: transparent;
   color: var(--text-secondary);
-  font-weight: 550;
+  box-shadow: none;
+  white-space: nowrap;
+}
+
+.comic-page .comic-keyframe-count-options button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg-card));
+  color: var(--text);
+  font-weight: 700;
 }
 
 .comic-history-tabs {

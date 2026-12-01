@@ -6244,9 +6244,9 @@ export const messages: Record<string, { en: string; id: string }> = {
     "en": "Audio-driven lip-sync sends reference audio and conflicts with \"From confirmed keyframe\". Switch to \"Direct references\".",
     "id": "Sinkron bibir audio mengirim audio referensi dan bentrok dengan \"Dari keyframe\". Ganti ke \"Referensi langsung\".",
   },
-  "部分分镜已设为「音频驱动口型」，携带参考音频时需使用「直接参考生成」（Seedance 2.0 / MiniMax H3 会自动附带已确认首帧与角色参考图）。": {
-    "en": "Some clips use audio-driven lip-sync, which requires \"Direct references\" (confirmed keyframe and cast refs attach automatically on Seedance 2.0 / MiniMax H3).",
-    "id": "Sebagian klip memakai sinkron bibir audio yang wajib mode \"Referensi langsung\".",
+  "当前分镜开启了音频驱动口型，请改用「直接参考生成」。已确认的首帧仍会作为参考图。": {
+    "en": "This clip uses audio-driven lip sync. Switch to \"Generate from references\". The approved first frame is still used as a reference.",
+    "id": "Klip ini memakai sinkron bibir berbasis audio. Pilih \"Buat dari referensi\". Bingkai awal yang disetujui tetap dipakai sebagai referensi.",
   },
   "预合成完成：实测语音 {0} 秒加上余量超出当前模型单镜上限，建议拆分台词或切换长时长模型。": {
     "en": "Pre-TTS done: measured speech ({0}s) + cushion exceeds the model shot limit; split lines or pick a longer model.",
@@ -6284,10 +6284,6 @@ export const messages: Record<string, { en: string; id: string }> = {
     "id": "Untuk klip berbasis audio, pakai TTS kering selaras di atas (gratis & sinkron bibir). Sulih ulang satu baris dikenai biaya gateway baru, dapat memengaruhi sinkron bibir, dan otomatis membisukan suara asli video saat ditambahkan.",
   },
   "每分镜生成张数": {"en": "Images per shot", "id": "Gambar per adegan"},
-  "单张即完整单画幅；需要时可多生成 1 张，最多 3 张。": {
-    "en": "Each image is one full single frame; generate 1 more if needed, up to 3.",
-    "id": "Setiap gambar adalah satu bingkai penuh; buat 1 lagi jika perlu, maksimal 3.",
-  },
   "再生成 1 张": {"en": "Generate 1 more", "id": "Buat 1 lagi"},
   "镜头 {0}": {"en": "Shot {0}", "id": "Bidikan {0}"},
   "进行中的任务暂不可归档，请等待结束或停止后再归档": {

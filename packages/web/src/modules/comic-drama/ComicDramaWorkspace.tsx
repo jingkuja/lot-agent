@@ -1473,12 +1473,12 @@ export function ComicDramaWorkspace({
                     detail={detail}
                     clip={activeClip}
                     goStoryboard={editStoryboardClip}
-                    goGenerate={(clipId, videoMode) => {
+                    goGenerate={(clipId, videoMode) => void leave(() => {
                       setSelected(clipId);
                       setOpenVideos(videoMode);
                       setStage("生成");
                       setQuickAction({ mode: videoMode ? "from_keyframe" : "keyframe", token: Date.now(), autoPreview: false });
-                    }}
+                    })}
                   />
                 ) : (
                   <ComicDirectorPanel key={series.id} detail={detail} generationStage={stage === "生成"} locked={locked || !!editor.issue}

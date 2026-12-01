@@ -1486,6 +1486,73 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
     expect(english.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
   });
 
+  it("saves the current clip's audio mode before opening video and scopes the first-frame warning to that clip", async () => {
+    const seriesId = uuid(760);
+    const [firstId, secondId] = [uuid(761), uuid(762)];
+    const detail: ComicDramaDetail = {
+      series: {
+        id: seriesId, dramaId: uuid(763), parentId: null, title: "第一集", logline: "", seriesGroup: null, episodeNo: 1,
+        styleKey: "thick_painting", aspectRatio: "9:16", videoModel: "doubao-seedance-2-0", revision: 1, archivedAt: null,
+      },
+      clips: [firstId, secondId].map((id, index) => ({
+        id, ordinal: index + 1, revision: 1, selectionRevision: 1,
+        draft: {
+          schemaVersion: 1, durationMs: 5000, scene: "门外", shots: [], lines: [],
+          videoInputs: { audioMode: "audio_driven", references: [] },
+        },
+      })),
+      script: null, cast: [],
+    };
+    vi.spyOn(comicDramaApi, "get").mockResolvedValue(detail);
+    vi.spyOn(comicDramaApi, "open").mockResolvedValue(detail);
+    vi.spyOn(comicDramaApi, "currentSummary").mockResolvedValue({ seriesId, summary: null });
+    vi.spyOn(comicDramaApi, "currentDrama").mockResolvedValue({ seriesId, dramaId: null, drama: null, episodeCount: 1, castCount: 0 });
+    vi.spyOn(comicDirectorApi, "state").mockResolvedValue({ conversationId: null, proposals: [] });
+    vi.spyOn(api, "getManagedBalance").mockResolvedValue({ balance: 0, totalUsed: 0, totalRecharged: 0, usedRatio: 0 });
+    vi.spyOn(comicLibraryApi, "dictionary").mockImplementation(async domain => [...comicSystemDictionary[domain]]);
+    vi.spyOn(comicGenerationApi, "costRate").mockResolvedValue({ usdToCnyRate: 7 });
+    vi.spyOn(comicGenerationApi, "creditPauses").mockResolvedValue([]);
+    vi.spyOn(comicGenerationApi, "videos").mockResolvedValue([]);
+    const save = vi.spyOn(comicDramaApi, "saveClip").mockImplementation(async (_id, _clipId, draft) => ({
+      clip: { ...detail.clips[0], draft, revision: 2 }, seriesRevision: 2,
+    }));
+    const preview = vi.spyOn(comicGenerationApi, "preview").mockResolvedValue({
+      confirmationId: null, expiresAt: null, items: [], skipped: [], currency: "CNY", totalMicros: null,
+    });
+    const host = await mount(createElement(ComicDramaWorkspace, {
+      user: { id: uuid(764), name: "User", username: null, phone: null, apiKeys: [], activeKeyIndex: 0 },
+      pathname: "/comic-drama/series/" + seriesId, active: true, models: [],
+      navigate: vi.fn(), replacePath: vi.fn(), onOpenAssistant: vi.fn(), onOpenDigitalEmployee: vi.fn(), onLogout: vi.fn(),
+    }));
+    const click = async (selector: string, text: string) => {
+      const button = [...host.querySelectorAll<HTMLButtonElement>(selector)].find(entry => entry.textContent === text)!;
+      await act(async () => { button.click(); });
+    };
+    const choose = async (label: string, value: string) => {
+      const select = host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+      await act(async () => { select.value = value; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    };
+    const warning = () => host.querySelector('.comic-generation-picker [role="note"]');
+
+    await click(".comic-drawer-tabs button", "成片详情");
+    await choose("音频来源模式", "native_audio");
+    await click(".comic-clip-inspector button", "生成视频");
+    expect(save).toHaveBeenCalledWith(seriesId, firstId, expect.objectContaining({
+      videoInputs: { audioMode: "native_audio", references: [] },
+    }), 1);
+    expect(host.querySelector<HTMLSelectElement>('select[aria-label="视频生成方式"]')?.value).toBe("from_keyframe");
+    expect(warning()).toBeNull();
+    await click(".comic-generation-results button", "预览视频费用");
+    expect(preview).toHaveBeenCalledWith({ resource: "series", id: seriesId }, {
+      mode: "from_keyframe", expectedSeriesRevision: 2, targets: [{ clipId: firstId, expectedRevision: 2 }],
+    });
+    await click("dialog button", "取消");
+    await choose("当前分镜", secondId);
+    expect(warning()?.textContent).toContain("当前分镜开启了音频驱动口型");
+    await click(".comic-generation-picker [role=note] button", "改用直接参考生成");
+    expect(warning()).toBeNull();
+  });
+
   it("refreshes non-selected video badges and episode counts as each video finishes", async () => {
     vi.spyOn(comicGenerationApi, "costRate").mockResolvedValue({ usdToCnyRate: 7 });
     vi.useFakeTimers();
@@ -1552,9 +1619,12 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
       expect(history.mock.calls[0]![0].get("seriesId")).toBe(seriesId);
       expect(host.textContent).toContain("首帧审核 · 分镜 1");
       expect(host.querySelector("details.comic-batch-controls")?.hasAttribute("open")).toBe(false);
-      const mode = Array.from(host.querySelectorAll("button")).find(button => button.textContent === "制作视频");
-      expect(mode).toBeTruthy();
-      await act(async () => { mode!.click(); });
+      const modes = [...host.querySelectorAll<HTMLButtonElement>(".comic-generation-modes button")];
+      expect(modes.map(button => button.textContent)).toEqual(["制作视频", "制作首帧"]);
+      expect(modes[1].getAttribute("aria-pressed")).toBe("true");
+      await act(async () => { modes[0].click(); });
+      const methods = host.querySelector<HTMLSelectElement>('select[aria-label="视频生成方式"]')!;
+      expect([...methods.options].slice(0, 2).map(option => option.value)).toEqual(["references", "from_keyframe"]);
 
       const badges = () => Array.from(host.querySelectorAll(".comic-generation-targets .comic-pill"), badge => badge.textContent);
       const batch = () => host.querySelector(".comic-batch-banner")?.textContent;
@@ -1701,23 +1771,40 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
       editClip: vi.fn(),
     }), "zh");
 
-    const countGroup = host.querySelector('[role="group"][aria-label="每分镜生成张数"]');
-    expect(countGroup).toBeTruthy();
-    const twoBtn = [...countGroup!.querySelectorAll("button")].find(b => b.textContent === "2 张")!;
-    expect(twoBtn).toBeTruthy();
-    await act(async () => {
-      twoBtn.click();
-      await Promise.resolve();
-    });
     const previewBtn = [...host.querySelectorAll("button")].find(b => b.textContent === "预览首帧费用")!;
+    const countSelector = '[role="group"][aria-label="每分镜生成张数"]';
+    const countGroup = previewBtn.parentElement!.querySelector(countSelector)!;
+    const [oneBtn, twoBtn, threeBtn] = countGroup.querySelectorAll("button");
+    expect(oneBtn.textContent).toBe("1 张");
+    expect(oneBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(twoBtn.textContent).toBe("2 张");
+    expect(threeBtn.textContent).toBe("3 张");
+    await act(async () => { twoBtn.click(); });
+    expect(oneBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(twoBtn.getAttribute("aria-pressed")).toBe("true");
     await act(async () => {
       previewBtn.click();
-      await Promise.resolve();
     });
     expect(preview).toHaveBeenCalledWith(
       { resource: "series", id: seriesId },
       expect.objectContaining({ mode: "keyframe", keyframeCount: 2 }),
     );
+    const cancelQuote = () => [...host.querySelectorAll<HTMLButtonElement>("dialog button")].find(b => b.textContent === "取消")!.click();
+    await act(async () => { cancelQuote(); });
+
+    const batch = host.querySelector<HTMLDetailsElement>("details.comic-batch-controls")!;
+    batch.open = true;
+    const batchCountGroup = batch.querySelector(countSelector)!;
+    expect(batchCountGroup.querySelector('[aria-pressed="true"]')?.textContent).toBe("2 张");
+    await act(async () => { batchCountGroup.querySelectorAll("button")[2].click(); });
+    expect(threeBtn.getAttribute("aria-pressed")).toBe("true");
+    const batchPreview = [...batch.querySelectorAll("button")].find(b => b.textContent === "预览待处理费用（1）")!;
+    await act(async () => { batchPreview.click(); });
+    expect(preview).toHaveBeenLastCalledWith(
+      { resource: "series", id: seriesId },
+      expect.objectContaining({ mode: "keyframe", keyframeCount: 3 }),
+    );
+    await act(async () => { cancelQuote(); });
 
     const extraBtn = [...host.querySelectorAll("button")].find(b => b.textContent === "再生成 1 张")!;
     expect(extraBtn).toBeTruthy();
@@ -1727,7 +1814,7 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
     });
     expect(preview).toHaveBeenLastCalledWith(
       { resource: "series", id: seriesId },
-      expect.objectContaining({ mode: "keyframe", targets: [expect.objectContaining({ clipId, shotIndex: 1 })] }),
+      { mode: "keyframe", expectedSeriesRevision: 1, targets: [{ clipId, expectedRevision: 2, shotIndex: 1 }] },
     );
   });
 

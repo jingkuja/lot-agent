@@ -32,6 +32,27 @@ type Props = {
   editClip: (id: string) => void;
 };
 
+type KeyframeCount = 1 | 2 | 3;
+
+function KeyframeCountPicker({ count, onChange, disabled }: {
+  count: KeyframeCount;
+  onChange: (count: KeyframeCount) => void;
+  disabled: boolean;
+}) {
+  const { t } = useI18n();
+  const label = t("每分镜生成张数");
+  return <div className="comic-keyframe-count">
+    <small>{label}</small>
+    <div className="comic-keyframe-count-options" role="group" aria-label={label}>
+      {([1, 2, 3] as const).map(value => (
+        <button key={value} type="button" aria-pressed={count === value} disabled={disabled} onClick={() => onChange(value)}>
+          {t("{0} 张", [value])}
+        </button>
+      ))}
+    </div>
+  </div>;
+}
+
 function clipTargetBadge(clip: ComicDramaClip, mode: ComicGenerationMode): { label: string; tone: string } | null {
   const p = clip.progress;
   if (mode === "keyframe" || mode === "from_keyframe") {
@@ -65,7 +86,7 @@ export function ComicImageGeneration({
   const [batch, setBatch] = useState<ComicImageRequest | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [mode, setMode] = useState(initialMode);
-  const [keyframeCount, setKeyframeCount] = useState<1 | 2 | 3>(1);
+  const [keyframeCount, setKeyframeCount] = useState<KeyframeCount>(1);
   const [replaceAdopted, setReplaceAdopted] = useState(false);
   const [visual, setVisual] = useState<ChosenVideoReference[]>([]);
   const [resultsHighlight, setResultsHighlight] = useState(false);
@@ -83,12 +104,13 @@ export function ComicImageGeneration({
     }
   }, [mode, videoModel]);
   const videoModes: ReadonlyArray<readonly [ComicGenerationMode, string]> = [
-    ["from_keyframe", "用已确认首帧"], ["references", "直接参考生成"],
+    ["references", "直接参考生成"], ["from_keyframe", "用已确认首帧"],
     ...(videoModel?.profile.operations.some(value => value === "edit") ? [["edit", "编辑源视频"]] as const : []),
     ...(videoModel?.profile.operations.some(value => value === "extend") ? [["extend", "延长源视频"]] as const : []),
   ];
   const pending = useRef(false);
   const clip = detail.clips.find(item => item.id === selected) ?? detail.clips[0];
+  const usesAudioDrivenLipSync = !!clip && resolveComicClipAudioMode(clip.draft.videoInputs) === "audio_driven";
   const selection = detail.clips.filter(item => checked.includes(item.id)).map(item => item.id);
   const batchPlan = useMemo(() => computeComicBatchPlan(detail.clips, mode), [detail.clips, mode]);
   const scope = useMemo(() => ({ resource: "series" as const, id: detail.series.id }), [detail.series.id]);
@@ -99,7 +121,7 @@ export function ComicImageGeneration({
   const preview = useCallback(async (
     ids: string[],
     overrideMode?: ComicGenerationMode,
-    overrideCount?: 1 | 2 | 3,
+    overrideCount?: KeyframeCount,
     overrideShotIndex?: number,
   ) => {
     const targetMode = overrideMode ?? mode;
@@ -135,8 +157,7 @@ export function ComicImageGeneration({
     lastQuickToken.current = quickAction.token;
     onQuickActionHandled?.();
     if (quickAction.autoPreview === false) {
-      const audioDriven = clip && resolveComicClipAudioMode(clip.draft.videoInputs) === "audio_driven";
-      setMode(quickAction.mode === "from_keyframe" && audioDriven ? "references" : quickAction.mode);
+      setMode(quickAction.mode === "from_keyframe" && usesAudioDrivenLipSync ? "references" : quickAction.mode);
       setBatchNotice("");
       return;
     }
@@ -160,7 +181,7 @@ export function ComicImageGeneration({
     } else if (plan.busyCount > 0) {
       setBatchNotice(t("当前有 {0} 个分镜正在生成中，请稍候查看进度。", [plan.busyCount]));
     }
-  }, [clip, detail.clips, disabled, onQuickActionHandled, preview, quickAction, t]);
+  }, [detail.clips, disabled, onQuickActionHandled, preview, quickAction, t, usesAudioDrivenLipSync]);
   const focusResults = () => {
     const moveFocus = () => {
       const target = resultsRef.current;
@@ -229,62 +250,42 @@ export function ComicImageGeneration({
         </select>
       </label>}
       <div className="comic-actions comic-generation-modes" role="group" aria-label={t("生成模式")}>
-        <button type="button" aria-pressed={!isVideo} disabled={quoting} onClick={() => changeMode("keyframe")}>{t("制作首帧")}</button>
         <button type="button" aria-pressed={isVideo} disabled={quoting}
           onClick={() => { if (!isVideo) changeMode(videoModeFor(clip)); }}>{t("制作视频")}</button>
+        <button type="button" aria-pressed={!isVideo} disabled={quoting} onClick={() => changeMode("keyframe")}>{t("制作首帧")}</button>
       </div>
       {isVideo ? <label>{t("视频生成方式")}
         <select aria-label={t("视频生成方式")} value={mode} disabled={quoting} onChange={event => changeMode(event.target.value as ComicGenerationMode)}>
           {videoModes.map(([value, name]) => <option key={value} value={value}>{t(name)}</option>)}
         </select>
       </label> : clip && <p className="comic-generation-note">{t("先确定这个分镜的开场画面，确认首帧后即可用它生成视频。")}</p>}
-      {mode === "from_keyframe" && detail.clips.some(c => resolveComicClipAudioMode(c.draft.videoInputs) === "audio_driven") && (
+      {mode === "from_keyframe" && usesAudioDrivenLipSync && (
         <div className="comic-issue-banner" role="note">
-          <strong>{t("部分分镜已设为「音频驱动口型」，携带参考音频时需使用「直接参考生成」（Seedance 2.0 / MiniMax H3 会自动附带已确认首帧与角色参考图）。")}</strong>
+          <strong>{t("当前分镜开启了音频驱动口型，请改用「直接参考生成」。已确认的首帧仍会作为参考图。")}</strong>
           <div className="comic-actions">
-            <button type="button" className="primary" onClick={() => { setMode("references"); setBatchNotice(""); }}>
+            <button type="button" className="primary" onClick={() => changeMode("references")}>
               {t("改用直接参考生成")}
             </button>
           </div>
         </div>
       )}
       {detail.clips.length === 0 && <p>{t("先在分镜中添加镜头")}</p>}
-      {detail.clips.length > 0 && !disabled && <>
-        {!isVideo && (
-          <div className="comic-keyframe-count-box">
-            <div className="comic-actions" role="group" aria-label={t("每分镜生成张数")}>
-              <small>{t("每分镜生成张数")}</small>
-              {([1, 2, 3] as const).map(count => (
-                <button
-                  key={count}
-                  type="button"
-                  aria-pressed={keyframeCount === count}
-                  disabled={quoting}
-                  onClick={() => setKeyframeCount(count)}
-                >
-                  {t("{0} 张", [count])}
-                </button>
-              ))}
-            </div>
-            <p className="comic-generation-note">{t("单张即完整单画幅；需要时可多生成 1 张，最多 3 张。")}</p>
-          </div>
-        )}
-        {isVideo && <>
-          <p className="comic-generation-note">{videoModel ? t(videoModel.label) : t("请先在剧集设置中选择支持的视频模型")}</p>
-          {videoModel && mode !== "edit" && <p className="comic-generation-note">
-            {t("视频时长须为 4 至 {0} 整秒", [videoModel.profile.shotMaxSeconds])}</p>}
-          {(mode === "edit" || mode === "extend") && <p className="comic-generation-note">
-            {t(mode === "edit" ? "在分镜中绑定一段 4 秒以上的源视频，输出时长和画幅跟随源视频。"
-              : "在分镜中绑定一段源视频，输出画幅跟随源视频。")}</p>}
-          {videoModel && (mode !== "from_keyframe"
-            ? <ComicVideoReferences references={visual} change={setVisual} limit={videoModel.profile.referenceImages.total} />
-            : <p className="comic-generation-note">{t("首帧模式使用已确认的首帧和在分镜中选定的尾帧。")}</p>)}
-          <label className="comic-video-replace"><input type="checkbox" checked={replaceAdopted}
-            onChange={event => setReplaceAdopted(event.target.checked)} />{t("为已采用的分镜生成新版")}</label>
-        </>}
+      {detail.clips.length > 0 && !disabled && isVideo && <>
+        <p className="comic-generation-note">{videoModel ? t(videoModel.label) : t("请先在剧集设置中选择支持的视频模型")}</p>
+        {videoModel && mode !== "edit" && <p className="comic-generation-note">
+          {t("视频时长须为 4 至 {0} 整秒", [videoModel.profile.shotMaxSeconds])}</p>}
+        {(mode === "edit" || mode === "extend") && <p className="comic-generation-note">
+          {t(mode === "edit" ? "在分镜中绑定一段 4 秒以上的源视频，输出时长和画幅跟随源视频。"
+            : "在分镜中绑定一段源视频，输出画幅跟随源视频。")}</p>}
+        {videoModel && (mode !== "from_keyframe"
+          ? <ComicVideoReferences references={visual} change={setVisual} limit={videoModel.profile.referenceImages.total} />
+          : <p className="comic-generation-note">{t("首帧模式使用已确认的首帧和在分镜中选定的尾帧。")}</p>)}
+        <label className="comic-video-replace"><input type="checkbox" checked={replaceAdopted}
+          onChange={event => setReplaceAdopted(event.target.checked)} />{t("为已采用的分镜生成新版")}</label>
       </>}
       {detail.clips.length > 0 && !disabled && <details className="comic-batch-controls">
         <summary>{t("批量制作分镜")}</summary>
+        {!isVideo && <KeyframeCountPicker count={keyframeCount} onChange={setKeyframeCount} disabled={quoting} />}
         <div>
           <div className="comic-batch-banner" role="status">
             {batchPlan.allCompleted ? (
@@ -389,6 +390,7 @@ export function ComicImageGeneration({
         preview={() => void preview([clip.id])} onSeriesChanged={onSeriesChanged} /> :
         <KeyframeHistory key={clip.id} seriesId={scope.id} clip={clip} origin={clipOrigin} refresh={refresh} disabled={disabled}
           quoting={quoting} preview={() => void preview([clip.id])}
+          count={keyframeCount} onCountChange={setKeyframeCount}
           previewExtra={shotIndex => void preview([clip.id], "keyframe", 1, shotIndex)}
           onUseForVideo={() => { setMode("from_keyframe"); setBatchNotice(""); }} onSeriesChanged={onSeriesChanged} />)}
       {batch && batch.takes.length > 1 && <BatchStatus key={batch.id} request={batch} label={label} select={select}
@@ -412,8 +414,11 @@ export function ComicImageGeneration({
   </div>;
 }
 
-function KeyframeHistory({ seriesId, clip, origin, refresh, disabled, quoting, preview, previewExtra, onUseForVideo, onSeriesChanged }: {
+function KeyframeHistory({
+  seriesId, clip, origin, refresh, disabled, quoting, count, onCountChange, preview, previewExtra, onUseForVideo, onSeriesChanged,
+}: {
   seriesId: string; clip: ComicDramaClip; origin?: ComicClipOrigin; refresh: number; disabled: boolean; quoting: boolean;
+  count: KeyframeCount; onCountChange: (count: KeyframeCount) => void;
   preview: () => void; previewExtra?: (shotIndex: number) => void; onUseForVideo?: () => void; onSeriesChanged?: () => void;
 }) {
   const { t, locale } = useI18n();
@@ -512,6 +517,9 @@ function KeyframeHistory({ seriesId, clip, origin, refresh, disabled, quoting, p
         {(approved || approvedMediaId) && onUseForVideo && (
           <button type="button" onClick={onUseForVideo}>{t("用此首帧生成视频")}</button>
         )}
+      </div>}
+      {!disabled && <div className="comic-actions comic-keyframe-generation">
+        <KeyframeCountPicker count={count} onChange={onCountChange} disabled={quoting} />
         <button type="button" className="primary" onClick={preview} disabled={quoting || hasActive}>
           {t("预览首帧费用")}
         </button>
