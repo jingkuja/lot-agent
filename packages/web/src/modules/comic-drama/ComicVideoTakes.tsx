@@ -18,6 +18,34 @@ export type ComicClipOrigin = {
   totalClips: number;
 };
 
+export function LatestEpisodeVideo({ seriesId, revision, openClip }: {
+  seriesId: string; revision: string; openClip: (id: string) => void;
+}) {
+  const { t, locale } = useI18n();
+  const player = useRef<HTMLVideoElement>(null);
+  const load = useCallback((signal: AbortSignal) =>
+    comicGenerationApi.videoHistory(new URLSearchParams({ seriesId }), signal), [seriesId]);
+  const history = useGenerationHistory(load, 5_000, revision, { shouldPoll: () => false });
+  const take = history.current?.entries.find(entry => entry.mediaId);
+  return <section className="comic-edit-card comic-latest-video" aria-label={t("本集最新视频")}>
+    <h2>{t("本集最新视频")}</h2>
+    {history.failed && <button type="button" onClick={history.refresh}>{t("重新读取")}</button>}
+    {take?.mediaId ? <div className="comic-screening">
+      <div className="comic-screening-player">
+        <VideoTakePlayer key={take.mediaId} mediaId={take.mediaId} posterMediaId={take.posterMediaId} version={take.version} player={player} />
+      </div>
+      <div className="comic-screening-info">
+        <strong>{take.ordinal !== null ? t("分镜 {0}", [take.ordinal]) : t("分镜已被删除")}{take.scene && " · " + take.scene}</strong>
+        <small>{t("版本 {0}", [take.version])} · {t("{0} 秒视频", [+(take.durationMs / 1000).toFixed(2)])}</small>
+        <small>{new Date(take.completedAt ?? take.createdAt).toLocaleString(locale)}</small>
+        {take.ordinal !== null && <button type="button" onClick={() => openClip(take.targetId)}>{t("查看此分镜的版本")}</button>}
+      </div>
+    </div> : !history.failed && <p className="comic-generation-note" role="status">
+      {t(history.current ? "视频生成完成后，可以直接在这里播放。" : "加载中…")}
+    </p>}
+  </section>;
+}
+
 export function ClipVideoVersions({
   seriesId, clip, origin, refresh, disabled, quoting, preview, choose, onSeriesChanged,
   mode, onReviewKeyframe, onSwitchToReferences, videoModel, onSwitchVideoModel,

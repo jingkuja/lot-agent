@@ -18,6 +18,33 @@ export const messages: Record<string, { en: string; id: string }> = {
   "去充值": { en: "Top up", id: "Isi ulang" },
   "重新检查积分": { en: "Check credits again", id: "Periksa ulang kredit" },
   "等待积分检查": { en: "Waiting for credit check", id: "Menunggu pemeriksaan kredit" },
+  "下一步做什么？": { en: "What should I do next?", id: "Apa langkah berikutnya?" },
+  "预估分镜 {0} 的视频费用": { en: "Estimate video cost for clip {0}", id: "Perkirakan biaya video untuk klip {0}" },
+  "请检查本集的分镜、首帧和视频进度，建议我下一步做什么。": {
+    en: "Review the clips, first frames, and videos in this episode and suggest my next step.",
+    id: "Periksa klip, bingkai awal, dan video episode ini, lalu sarankan langkah berikutnya.",
+  },
+  "请根据分镜 {0} 的首帧和参考素材，预览这个分镜生成视频的费用。": {
+    en: "Estimate the cost of generating a video for clip {0} using its first frame and available references.",
+    id: "Perkirakan biaya pembuatan video untuk klip {0} berdasarkan bingkai awal dan referensi yang tersedia.",
+  },
+  "告诉导演你想制作哪个分镜。你可以先看费用，再决定是否生成。": {
+    en: "Tell the director which clip you want to work on. You can review the cost before generating.",
+    id: "Beri tahu sutradara klip yang ingin dibuat. Anda dapat memeriksa biayanya sebelum membuat video.",
+  },
+  "本集最新视频": { en: "Latest video in this episode", id: "Video terbaru episode ini" },
+  "查看此分镜的版本": { en: "View clip versions", id: "Lihat versi klip ini" },
+  "视频生成完成后，可以直接在这里播放。": {
+    en: "Your video will appear here when it’s ready.", id: "Video dapat diputar di sini setelah selesai dibuat.",
+  },
+  "制作当前分镜": { en: "Work on a clip", id: "Produksi klip" },
+  "制作首帧": { en: "First frame", id: "Bingkai awal" },
+  "制作视频": { en: "Video", id: "Video" },
+  "批量制作分镜": { en: "Batch generation", id: "Buat beberapa klip" },
+  "先确定这个分镜的开场画面，确认首帧后即可用它生成视频。": {
+    en: "Choose the opening image for this clip. Once approved, you can use it to generate the video.",
+    id: "Pilih gambar pembuka klip ini. Setelah disetujui, gunakan gambar itu untuk membuat video.",
+  },
   "视频生成方式": { en: "Video generation mode", id: "Mode pembuatan video" },
   "参考图直出": { en: "Generate from references", id: "Buat dari gambar referensi" },
   "图片素材": { en: "Image assets", id: "Aset gambar" },

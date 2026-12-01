@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import React, { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   comicSystemDictionary,
   type ComicDirectorProposal, type ComicDramaClip, type ComicDramaDetail, type ComicDramaEpisodeBrief, type ComicDramaSeries,
@@ -37,6 +37,10 @@ import { comicLibraryApi } from "./library-api.js";
 const uuid = (n: number) => `abcdef01-2345-4567-8abc-${String(n).padStart(12, "0")}`;
 
 let root: Root | undefined;
+
+beforeEach(() => {
+  vi.spyOn(comicGenerationApi, "videoHistory").mockResolvedValue({ entries: [], nextCursor: null });
+});
 
 afterEach(() => {
   act(() => root?.unmount());
@@ -1455,7 +1459,7 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
       await act(async () => { button!.click(); });
     };
     await clickButton(host.querySelector(".comic-steps")!, "4生成");
-    await clickButton(host, "直接参考生成");
+    await clickButton(host, "制作视频");
     await clickButton(host.querySelector(".comic-video-card")!, "更换视频模型");
     const dialog = host.querySelector("dialog")!;
     expect(dialog.textContent).toContain("更换本集视频模型");
@@ -1523,6 +1527,17 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
       vi.spyOn(comicLibraryApi, "dictionary").mockImplementation(async domain => [...comicSystemDictionary[domain]]);
       vi.spyOn(comicGenerationApi, "creditPauses").mockResolvedValue([]);
       vi.spyOn(comicGenerationApi, "keyframes").mockResolvedValue({ takes: [], approvedTakeId: null, approvedMediaId: null, selectionRevision: 1 });
+      const take = {
+        id: uuid(810), targetId: uuid(501), requestId: uuid(812), mediaId: uuid(813), posterMediaId: null,
+        characterTarget: null, mode: "references" as const, progress: 100, cancelRequested: false,
+        canRecover: false, creditCheck: null, clipRevision: 1, createdAt: "2026-11-30T10:00:00.000Z",
+        state: "ready" as const, error: null, version: 1, adopted: false, modelId: "doubao-seedance-2-0",
+        durationMs: 5000, completedAt: "2026-11-30T10:02:00.000Z", seriesId, seriesTitle: "第一集",
+        ordinal: 1, scene: "门外", clipSelectionRevision: 1,
+      };
+      const history = vi.spyOn(comicGenerationApi, "videoHistory").mockResolvedValue({ entries: [take], nextCursor: null });
+      vi.spyOn(comicLibraryApi, "links").mockImplementation(async id => ({ url: "/test/" + id, thumbnailUrl: null }));
+      const preview = vi.spyOn(comicGenerationApi, "preview");
       const videos = vi.spyOn(comicGenerationApi, "videos").mockResolvedValue([]);
       const host = await mount(createElement(ComicDramaWorkspace, {
         user: { id: uuid(777), name: "User", username: null, phone: null, apiKeys: [], activeKeyIndex: 0 },
@@ -1532,7 +1547,12 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
       const stage = Array.from(host.querySelectorAll(".comic-steps button")).find(button => button.textContent?.includes("生成"));
       expect(stage).toBeTruthy();
       await act(async () => { (stage as HTMLButtonElement).click(); });
-      const mode = Array.from(host.querySelectorAll("button")).find(button => button.textContent === "直接参考生成");
+      const screening = host.querySelector(".comic-latest-video")!;
+      expect(screening.querySelector("video")?.getAttribute("src")).toBe("/test/" + take.mediaId);
+      expect(history.mock.calls[0]![0].get("seriesId")).toBe(seriesId);
+      expect(host.textContent).toContain("首帧审核 · 分镜 1");
+      expect(host.querySelector("details.comic-batch-controls")?.hasAttribute("open")).toBe(false);
+      const mode = Array.from(host.querySelectorAll("button")).find(button => button.textContent === "制作视频");
       expect(mode).toBeTruthy();
       await act(async () => { mode!.click(); });
 
@@ -1542,11 +1562,13 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
       expect(badges()).toEqual(["待采用", "生成中", "生成中"]);
       expect(videos).toHaveBeenCalledWith(seriesId, initial.clips[0]!.id, expect.any(AbortSignal));
 
+      history.mockResolvedValue({ entries: [{ ...take, id: uuid(814), mediaId: uuid(815), targetId: uuid(502), ordinal: 2 }], nextCursor: null });
       get.mockResolvedValue(makeDetail(2));
       await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
       expect(badges()).toEqual(["待采用", "待采用", "生成中"]);
       expect(batch()).toContain("生成中 1");
       expect(episode()).toContain("已完成 2/3");
+      expect(screening.querySelector("video")?.getAttribute("src")).toBe("/test/" + uuid(815));
 
       get.mockResolvedValue(makeDetail(3));
       await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
@@ -1557,6 +1579,10 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
       expect(get).toHaveBeenCalledTimes(requests);
       expect(videos).toHaveBeenCalledTimes(1);
+      await act(async () => { screening.querySelector("button")!.click(); });
+      expect(host.textContent).toContain("视频版本 · 分镜 2");
+      expect(preview).not.toHaveBeenCalled();
+      expect(host.querySelector(".comic-quick-prompts")?.textContent).toContain("预估分镜 2 的视频费用");
     } finally {
       vi.useRealTimers();
     }

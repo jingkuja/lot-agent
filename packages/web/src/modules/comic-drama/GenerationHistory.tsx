@@ -29,7 +29,7 @@ export function ComicTakeStatus({ take }: { take: ComicImageTake }) {
 export function useGenerationHistory<T>(
   load: ((signal: AbortSignal) => Promise<T>) | null,
   interval = 5_000,
-  revision = 0,
+  revision: string | number = 0,
   options?: { shouldPoll?: (data: T) => boolean; onData?: (data: T) => void },
 ) {
   const [current, setCurrent] = useState<T | null>(null);

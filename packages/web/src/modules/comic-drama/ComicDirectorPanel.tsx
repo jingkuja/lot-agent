@@ -16,7 +16,7 @@ import { GenerationQuoteDialog } from "./GenerationQuoteDialog.js";
 
 export function ComicDirectorPanel({
   detail, locked, getSaved, apply, applyRole, openClip, editClip, reviewKeyframe, onSeriesChanged, selectedClipId, enhanceIntent,
-  onEnhanceIntentHandled, refreshToken = 0,
+  onEnhanceIntentHandled, refreshToken = 0, generationStage = false,
 }: {
   detail: ComicDramaDetail; locked: boolean; getSaved: () => Promise<ComicDramaDetail | null>;
   apply: (
@@ -32,6 +32,7 @@ export function ComicDirectorPanel({
   enhanceIntent?: DirectorEnhanceIntent | null;
   onEnhanceIntentHandled?: () => void;
   refreshToken?: number;
+  generationStage?: boolean;
 }) {
   const { t, locale } = useI18n();
   const [panelTab, setPanelTab] = useState<"chat" | "proposals">("chat");
@@ -241,7 +242,7 @@ export function ComicDirectorPanel({
   const writing = proposals.some(item => item.status === "writing");
   const dramaTitle = detail.drama?.title ?? detail.series.seriesGroup ?? detail.series.title;
   const episodeNo = detail.series.episodeNo ?? 1;
-  const activeClip = selectedClipId ? detail.clips.find(item => item.id === selectedClipId) : undefined;
+  const activeClip = detail.clips.find(item => item.id === selectedClipId) ?? (generationStage ? detail.clips[0] : undefined);
   return <section className="comic-edit-card comic-director">
     <header>
       <h2>{t("导演助手")}</h2>
@@ -285,24 +286,35 @@ export function ComicDirectorPanel({
     {panelTab === "chat" ? (
       <div className="comic-director-chat">
         <div className="comic-actions comic-quick-prompts">
-          <button type="button" disabled={busy || locked} onClick={() => sendChat(t("请读取当前剧集并帮我查漏，给出修改建议"))}>
-            {t("读全集并查漏")}
-          </button>
-          <button type="button" disabled={busy || locked} onClick={() => {
-            setOperation("breakdown");
-            if (!text.trim() && detail.script?.content) { setText(detail.script.content); setMode("paste"); }
-            setPanelTab("proposals");
-          }}>{t("去拆分镜")}</button>
-          <button type="button" disabled={busy || locked} onClick={() => { setOperation("sequel"); setPanelTab("proposals"); }}>
-            {t("续写下一集")}
-          </button>
-          <button type="button" disabled={busy || locked} onClick={() => { setOperation("enhance"); setPanelTab("proposals"); }}>
-            {t("AI 增强")}
-          </button>
+          {generationStage ? <>
+            <button type="button" disabled={busy || locked} onClick={() => sendChat(t("请检查本集的分镜、首帧和视频进度，建议我下一步做什么。"))}>
+              {t("下一步做什么？")}
+            </button>
+            {activeClip && <button type="button" disabled={busy || locked}
+              onClick={() => sendChat(t("请根据分镜 {0} 的首帧和参考素材，预览这个分镜生成视频的费用。", [activeClip.ordinal]))}>
+              {t("预估分镜 {0} 的视频费用", [activeClip.ordinal])}
+            </button>}
+          </> : <>
+            <button type="button" disabled={busy || locked} onClick={() => sendChat(t("请读取当前剧集并帮我查漏，给出修改建议"))}>
+              {t("读全集并查漏")}
+            </button>
+            <button type="button" disabled={busy || locked} onClick={() => {
+              setOperation("breakdown");
+              if (!text.trim() && detail.script?.content) { setText(detail.script.content); setMode("paste"); }
+              setPanelTab("proposals");
+            }}>{t("去拆分镜")}</button>
+            <button type="button" disabled={busy || locked} onClick={() => { setOperation("sequel"); setPanelTab("proposals"); }}>
+              {t("续写下一集")}
+            </button>
+            <button type="button" disabled={busy || locked} onClick={() => { setOperation("enhance"); setPanelTab("proposals"); }}>
+              {t("AI 增强")}
+            </button>
+          </>}
         </div>
         <div className="comic-chat-log" aria-live="polite">
           {messages.length === 0 && <p className="comic-generation-note">
-            {t("可直接让导演读取整集、修改单个分镜、重排顺序、拆分镜提案、发起费用预览、检索角色或素材库、执行查漏。")}
+            {t(generationStage ? "告诉导演你想制作哪个分镜。你可以先看费用，再决定是否生成。"
+              : "可直接让导演读取整集、修改单个分镜、重排顺序、拆分镜提案、发起费用预览、检索角色或素材库、执行查漏。")}
           </p>}
           {messages.map(msg => {
             const linkedProposal = msg.proposalId ? proposals.find(item => item.id === msg.proposalId) : undefined;

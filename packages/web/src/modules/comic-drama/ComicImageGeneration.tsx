@@ -13,7 +13,7 @@ import { comicGenerationError, GenerationQuoteDialog } from "./GenerationQuoteDi
 import { ComicTakeStatus, hasActiveComicTakes, ImageTakeActions, useGenerationHistory } from "./GenerationHistory.js";
 import { comicLibraryApi } from "./library-api.js";
 import { MediaPreview } from "./LibraryParts.js";
-import { ClipVideoVersions, VideoTakeActions, type ComicClipOrigin } from "./ComicVideoTakes.js";
+import { ClipVideoVersions, LatestEpisodeVideo, VideoTakeActions, type ComicClipOrigin } from "./ComicVideoTakes.js";
 import { ComicVideoReferences, type ChosenVideoReference } from "./ComicVideoReferences.js";
 import { SaveMediaAsMaterialDialog } from "./SaveMediaAsMaterialDialog.js";
 
@@ -82,8 +82,8 @@ export function ComicImageGeneration({
       setMode("references");
     }
   }, [mode, videoModel]);
-  const supportedModes: ReadonlyArray<readonly [ComicGenerationMode, string]> = [
-    ["keyframe", "首帧图片"], ["from_keyframe", "用已确认首帧"], ["references", "直接参考生成"],
+  const videoModes: ReadonlyArray<readonly [ComicGenerationMode, string]> = [
+    ["from_keyframe", "用已确认首帧"], ["references", "直接参考生成"],
     ...(videoModel?.profile.operations.some(value => value === "edit") ? [["edit", "编辑源视频"]] as const : []),
     ...(videoModel?.profile.operations.some(value => value === "extend") ? [["extend", "延长源视频"]] as const : []),
   ];
@@ -161,10 +161,7 @@ export function ComicImageGeneration({
       setBatchNotice(t("当前有 {0} 个分镜正在生成中，请稍候查看进度。", [plan.busyCount]));
     }
   }, [clip, detail.clips, disabled, onQuickActionHandled, preview, quickAction, t]);
-  const focusGenerationTasks = useCallback(() => {
-    if (batchPlan.busyIds.length > 0 && (!clip || !batchPlan.busyIds.includes(clip.id))) {
-      select(batchPlan.busyIds[0]!);
-    }
+  const focusResults = () => {
     const moveFocus = () => {
       const target = resultsRef.current;
       if (!target) return;
@@ -176,7 +173,18 @@ export function ComicImageGeneration({
     };
     if (typeof requestAnimationFrame === "function") requestAnimationFrame(moveFocus);
     else moveFocus();
-  }, [batchPlan.busyIds, clip, select]);
+  };
+  const focusGenerationTasks = () => {
+    if (batchPlan.busyIds.length && !batchPlan.busyIds.includes(clip?.id ?? "")) select(batchPlan.busyIds[0]!);
+    focusResults();
+  };
+  const changeMode = (value: ComicGenerationMode) => { setMode(value); setBatchNotice(""); };
+  const videoModeFor = (target?: ComicDramaClip) =>
+    target?.progress?.keyframeApproved && !target.progress.keyframeStale && resolveComicClipAudioMode(target.draft.videoInputs) !== "audio_driven"
+      ? "from_keyframe" : "references";
+  const videoRevision = detail.clips.map(({ id, progress }) =>
+    [id, progress?.videoTakeCount, progress?.latestVideoState ?? progress?.videoState, progress?.adoptedVideoTakeId].join("/")
+  ).join(",");
 
   const dramaTitle = detail.drama?.title ?? detail.series.seriesGroup ?? detail.series.title;
   const episodeNo = detail.series.episodeNo ?? 1;
@@ -201,19 +209,35 @@ export function ComicImageGeneration({
     return null;
   };
   return <div className="comic-board">
+    <LatestEpisodeVideo seriesId={scope.id} revision={videoRevision} openClip={id => {
+      const target = detail.clips.find(item => item.id === id);
+      if (!target) return;
+      select(id);
+      changeMode(videoModeFor(target));
+      focusResults();
+    }} />
     <section className="comic-edit-card comic-generation-picker">
       <header>
         <div>
           <small className="comic-take-origin">{dramaTitle} › {t("第 {0} 集", [episodeNo])} · {detail.series.title}</small>
-          <h2>{t(isVideo ? "生成视频" : "生成首帧")}</h2>
+          <h2>{t("制作当前分镜")}</h2>
         </div>
       </header>
+      {clip && <label>{t("当前分镜")}
+        <select aria-label={t("当前分镜")} value={clip.id} onChange={event => select(event.target.value)}>
+          {detail.clips.map(item => <option key={item.id} value={item.id}>{label(item.id)}</option>)}
+        </select>
+      </label>}
       <div className="comic-actions comic-generation-modes" role="group" aria-label={t("生成模式")}>
-        {supportedModes.map(([value, label]) =>
-          <button type="button" key={value} aria-pressed={mode === value} disabled={quoting} onClick={() => {
-            setMode(value); setBatchNotice("");
-          }}>{t(label)}</button>)}
+        <button type="button" aria-pressed={!isVideo} disabled={quoting} onClick={() => changeMode("keyframe")}>{t("制作首帧")}</button>
+        <button type="button" aria-pressed={isVideo} disabled={quoting}
+          onClick={() => { if (!isVideo) changeMode(videoModeFor(clip)); }}>{t("制作视频")}</button>
       </div>
+      {isVideo ? <label>{t("视频生成方式")}
+        <select aria-label={t("视频生成方式")} value={mode} disabled={quoting} onChange={event => changeMode(event.target.value as ComicGenerationMode)}>
+          {videoModes.map(([value, name]) => <option key={value} value={value}>{t(name)}</option>)}
+        </select>
+      </label> : clip && <p className="comic-generation-note">{t("先确定这个分镜的开场画面，确认首帧后即可用它生成视频。")}</p>}
       {mode === "from_keyframe" && detail.clips.some(c => resolveComicClipAudioMode(c.draft.videoInputs) === "audio_driven") && (
         <div className="comic-issue-banner" role="note">
           <strong>{t("部分分镜已设为「音频驱动口型」，携带参考音频时需使用「直接参考生成」（Seedance 2.0 / MiniMax H3 会自动附带已确认首帧与角色参考图）。")}</strong>
@@ -225,91 +249,6 @@ export function ComicImageGeneration({
         </div>
       )}
       {detail.clips.length === 0 && <p>{t("先在分镜中添加镜头")}</p>}
-      {detail.clips.length > 0 && !disabled && (
-        <div className="comic-batch-banner" role="status">
-          {batchPlan.allCompleted ? (
-            <small>{t(isVideo
-              ? "全部视频已采用完成；如需重新生成，请手动勾选分镜后再预览费用。"
-              : "全部首帧已审核完成；如需重新生成，请手动勾选分镜后再预览费用。")}</small>
-          ) : batchPlan.pendingIds.length > 0 ? (
-            <>
-              <div className="comic-batch-busy-row">
-                <small>
-                  {batchPlan.remainingCount > 0
-                    ? t("待处理 {0} 个（单批上限 10，本批 {1} + 余 {2}）",
-                      [batchPlan.pendingIds.length, batchPlan.batchIds.length, batchPlan.remainingCount])
-                    : t("待处理 {0} 个", [batchPlan.pendingIds.length])}
-                  {batchPlan.busyCount > 0 ? ` · ${t("生成中 {0}", [batchPlan.busyCount])}` : ""}
-                </small>
-                {batchPlan.busyCount > 0 && (
-                  <button
-                    type="button"
-                    className="comic-jump-task-btn"
-                    onClick={focusGenerationTasks}
-                    aria-label={t("定位到下方生成任务")}
-                  >
-                    <span>{t("查看任务")}</span>
-                    <ArrowDownIcon size={13} />
-                  </button>
-                )}
-              </div>
-              <div className="comic-actions">
-                <button type="button" disabled={quoting} onClick={() => {
-                  setChecked(batchPlan.batchIds);
-                  setBatchNotice("");
-                }}>
-                  {batchPlan.remainingCount > 0
-                    ? t("选中下一批（{0}，余 {1}）", [batchPlan.batchIds.length, batchPlan.remainingCount])
-                    : t("选中全部待处理（{0}）", [batchPlan.batchIds.length])}
-                </button>
-                <button type="button" disabled={quoting} onClick={() => {
-                  setChecked(batchPlan.batchIds);
-                  void preview(batchPlan.batchIds, mode);
-                }}>
-                  {batchPlan.remainingCount > 0
-                    ? t("预览本批（{0} + 余 {1}）", [batchPlan.batchIds.length, batchPlan.remainingCount])
-                    : t("预览待处理费用（{0}）", [batchPlan.batchIds.length])}
-                </button>
-              </div>
-            </>
-          ) : (
-            <div className="comic-batch-busy-row">
-              <small>
-                {batchPlan.blockedCount > 0 && mode === "from_keyframe"
-                  ? t("尚有 {0} 个分镜未确认首帧，请先审核首帧或切换到直接参考生成。", [batchPlan.blockedCount])
-                  : t("当前有 {0} 个分镜正在生成中，请稍候查看进度。", [batchPlan.busyCount])}
-              </small>
-              {batchPlan.busyCount > 0 && !(batchPlan.blockedCount > 0 && mode === "from_keyframe") && (
-                <button
-                  type="button"
-                  className="comic-jump-task-btn"
-                  onClick={focusGenerationTasks}
-                  aria-label={t("定位到下方生成任务")}
-                >
-                  <span>{t("查看任务")}</span>
-                  <ArrowDownIcon size={13} />
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-      {batchNotice && <p className="comic-generation-note" role="status">{batchNotice}</p>}
-      <ul className="comic-generation-targets">
-        {detail.clips.map(item => {
-          const status = clipTargetBadge(item, mode);
-          return <li key={item.id}>
-            {!disabled && <input type="checkbox" aria-label={t("选择{0}", [label(item.id)])} checked={selection.includes(item.id)}
-              disabled={!selection.includes(item.id) && selection.length >= COMIC_BATCH_LIMIT} onChange={event => {
-                setChecked(event.target.checked ? [...selection, item.id] : selection.filter(id => id !== item.id));
-              }} />}
-            <button type="button" aria-pressed={item.id === clip?.id} onClick={() => select(item.id)}>
-              <span>{label(item.id)}</span>
-              {status && <small className="comic-pill" data-tone={status.tone}>{t(status.label)}</small>}
-            </button>
-          </li>;
-        })}
-      </ul>
       {detail.clips.length > 0 && !disabled && <>
         {!isVideo && (
           <div className="comic-keyframe-count-box">
@@ -343,11 +282,99 @@ export function ComicImageGeneration({
           <label className="comic-video-replace"><input type="checkbox" checked={replaceAdopted}
             onChange={event => setReplaceAdopted(event.target.checked)} />{t("为已采用的分镜生成新版")}</label>
         </>}
-        <p className="comic-generation-note">{t(isVideo ? "可勾选最多 10 个分镜批量生成视频。" : "可勾选最多 10 个分镜批量生成首帧。")}</p>
-        <button className="primary" type="button" disabled={!selection.length || quoting} onClick={() => void preview(selection)}>
-          {t("预览批量费用（{0}）", [selection.length])}
-        </button>
       </>}
+      {detail.clips.length > 0 && !disabled && <details className="comic-batch-controls">
+        <summary>{t("批量制作分镜")}</summary>
+        <div>
+          <div className="comic-batch-banner" role="status">
+            {batchPlan.allCompleted ? (
+              <small>{t(isVideo
+                ? "全部视频已采用完成；如需重新生成，请手动勾选分镜后再预览费用。"
+                : "全部首帧已审核完成；如需重新生成，请手动勾选分镜后再预览费用。")}</small>
+            ) : batchPlan.pendingIds.length > 0 ? (
+              <>
+                <div className="comic-batch-busy-row">
+                  <small>
+                    {batchPlan.remainingCount > 0
+                      ? t("待处理 {0} 个（单批上限 10，本批 {1} + 余 {2}）",
+                        [batchPlan.pendingIds.length, batchPlan.batchIds.length, batchPlan.remainingCount])
+                      : t("待处理 {0} 个", [batchPlan.pendingIds.length])}
+                    {batchPlan.busyCount > 0 ? ` · ${t("生成中 {0}", [batchPlan.busyCount])}` : ""}
+                  </small>
+                  {batchPlan.busyCount > 0 && (
+                    <button
+                      type="button"
+                      className="comic-jump-task-btn"
+                      onClick={focusGenerationTasks}
+                      aria-label={t("定位到下方生成任务")}
+                    >
+                      <span>{t("查看任务")}</span>
+                      <ArrowDownIcon size={13} />
+                    </button>
+                  )}
+                </div>
+                <div className="comic-actions">
+                  <button type="button" disabled={quoting} onClick={() => {
+                    setChecked(batchPlan.batchIds);
+                    setBatchNotice("");
+                  }}>
+                    {batchPlan.remainingCount > 0
+                      ? t("选中下一批（{0}，余 {1}）", [batchPlan.batchIds.length, batchPlan.remainingCount])
+                      : t("选中全部待处理（{0}）", [batchPlan.batchIds.length])}
+                  </button>
+                  <button type="button" disabled={quoting} onClick={() => {
+                    setChecked(batchPlan.batchIds);
+                    void preview(batchPlan.batchIds, mode);
+                  }}>
+                    {batchPlan.remainingCount > 0
+                      ? t("预览本批（{0} + 余 {1}）", [batchPlan.batchIds.length, batchPlan.remainingCount])
+                      : t("预览待处理费用（{0}）", [batchPlan.batchIds.length])}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="comic-batch-busy-row">
+                <small>
+                  {batchPlan.blockedCount > 0 && mode === "from_keyframe"
+                    ? t("尚有 {0} 个分镜未确认首帧，请先审核首帧或切换到直接参考生成。", [batchPlan.blockedCount])
+                    : t("当前有 {0} 个分镜正在生成中，请稍候查看进度。", [batchPlan.busyCount])}
+                </small>
+                {batchPlan.busyCount > 0 && !(batchPlan.blockedCount > 0 && mode === "from_keyframe") && (
+                  <button
+                    type="button"
+                    className="comic-jump-task-btn"
+                    onClick={focusGenerationTasks}
+                    aria-label={t("定位到下方生成任务")}
+                  >
+                    <span>{t("查看任务")}</span>
+                    <ArrowDownIcon size={13} />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+          <ul className="comic-generation-targets">
+            {detail.clips.map(item => {
+              const status = clipTargetBadge(item, mode);
+              return <li key={item.id}>
+                <input type="checkbox" aria-label={t("选择{0}", [label(item.id)])} checked={selection.includes(item.id)}
+                  disabled={!selection.includes(item.id) && selection.length >= COMIC_BATCH_LIMIT} onChange={event => {
+                    setChecked(event.target.checked ? [...selection, item.id] : selection.filter(id => id !== item.id));
+                  }} />
+                <button type="button" aria-pressed={item.id === clip?.id} onClick={() => select(item.id)}>
+                  <span>{label(item.id)}</span>
+                  {status && <small className="comic-pill" data-tone={status.tone}>{t(status.label)}</small>}
+                </button>
+              </li>;
+            })}
+          </ul>
+          <p className="comic-generation-note">{t(isVideo ? "可勾选最多 10 个分镜批量生成视频。" : "可勾选最多 10 个分镜批量生成首帧。")}</p>
+          <button className="primary" type="button" disabled={!selection.length || quoting} onClick={() => void preview(selection)}>
+            {t("预览批量费用（{0}）", [selection.length])}
+          </button>
+        </div>
+      </details>}
+      {batchNotice && <p className="comic-generation-note" role="status">{batchNotice}</p>}
     </section>
     <div
       ref={resultsRef}

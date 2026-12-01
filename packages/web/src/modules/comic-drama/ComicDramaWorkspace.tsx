@@ -1481,7 +1481,7 @@ export function ComicDramaWorkspace({
                     }}
                   />
                 ) : (
-                  <ComicDirectorPanel key={series.id} detail={detail} locked={locked || !!editor.issue}
+                  <ComicDirectorPanel key={series.id} detail={detail} generationStage={stage === "生成"} locked={locked || !!editor.issue}
                     getSaved={async () => await flush() ? getDetail() : null} apply={applyProposal} applyRole={applyDirectorRole}
                     openClip={id => openVideo(series.id, id)} editClip={editStoryboardClip}
                     reviewKeyframe={clipId => {

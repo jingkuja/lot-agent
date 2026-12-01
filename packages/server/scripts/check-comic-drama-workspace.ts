@@ -204,7 +204,9 @@ try {
           await page.getByText("分镜视频输入（2）", { exact: true }).click();
           await page.getByText("参考音频 1/10 · 4 s / 30 s", { exact: true }).waitFor();
           await page.getByRole("navigation", { name: "制作步骤" }).getByRole("button", { name: /生成/ }).click();
-          await page.getByRole("button", { name: "直接参考生成", exact: true }).click();
+          await page.getByRole("button", { name: "制作视频", exact: true }).click();
+          await page.getByLabel("视频生成方式", { exact: true }).selectOption("references");
+          await page.getByText("批量制作分镜", { exact: true }).click();
           await page.getByRole("button", { name: "预览待处理费用（2）", exact: true }).click();
           const quote = page.getByRole("dialog", { name: "生成费用预览" });
           await quote.getByText(/误差范围待通道实测/).waitFor();
@@ -403,6 +405,7 @@ try {
           assert.equal(generation.counts.submits, original);
 
           await page.setViewportSize({ width: 1440, height: 900 });
+          await page.getByText("批量制作分镜", { exact: true }).click();
           for (const box of await page.getByRole("checkbox", { name: /^选择分镜/ }).all()) await box.check();
           await page.getByRole("button", { name: "预览批量费用（2）", exact: true }).click();
           await fee.getByText("fixture-image", { exact: false }).nth(1).waitFor();
@@ -481,7 +484,7 @@ try {
           const open = adopted.getByRole("button", { name: "打开对应分镜" });
           await open.click();
           await page.waitForURL("**/series/" + videoEpisode);
-          await page.getByRole("button", { name: "用已确认首帧", exact: true }).waitFor();
+          await page.getByLabel("视频生成方式", { exact: true }).waitFor();
           await page.setViewportSize({ width: 390, height: 844 });
           await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
           await page.getByRole("button", { name: "整集费用预估", exact: true }).click();
