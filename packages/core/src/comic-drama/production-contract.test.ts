@@ -5,7 +5,8 @@ import {
   comicCharacterGenerateSchema, comicCharacterInput, comicCharacterSearch, comicDictionaryOrder, comicDirectorApplySchema, comicDirectorChatInputSchema,
   comicDirectorDismissSchema, comicDirectorInputSchema, comicDramaClipDraftSchema, comicDramaOutlinePolishSchema,
   comicDramaSchema, comicDramaScriptGenerateSchema, comicDramaSeriesSchema, comicFrozenGenerationSchema,
-  comicGenerationPreviewSchema, comicImageOptions, comicImageTakeInput, comicNewMaterialGenerateSchema, comicPreTtsFitsDuration,
+  comicGenerationPreviewSchema, comicImageOptions, comicImageTakeInput, comicMaterialInput, comicMaterialSearch, comicMaterialUpdate,
+  comicNewMaterialGenerateSchema, comicPreTtsFitsDuration,
   comicRenderDurationToleranceMs, comicRenderIssue, comicStyleComboPresets, comicStyleDefinitions, comicStyleProfileSchema, comicSystemDictionary,
   comicSpeechReleaseSchema, comicTimelineSchema, comicUserPreferencesSchema, comicVideoOptions,
   comicVideoProfile, comicVideoPromptNotices, comicVideoSearchSchema, comicVoiceAuditionReleaseSchema, comicVoiceAuditionSchema,
@@ -72,6 +73,15 @@ describe("comic generation contracts", () => {
       expect(comicNewMaterialGenerateSchema.safeParse({ kind: "scene", name: "Cafe", prompt: "Rain at dusk", styleKey }).success).toBe(true);
     }
     expect(comicCharacterGenerateSchema.safeParse({ kind: "slot", key: "3d_cartoon", outfitId: uuid(3) }).success).toBe(false);
+    expect(comicMaterialInput.parse({
+      kind: "scene", name: "Convenience store", categoryKey: "street", tags: ["night"], dramaId: uuid(99).toUpperCase(),
+    }).dramaId).toBe(uuid(99));
+    expect(comicMaterialUpdate.parse({ name: "Store", categoryKey: null, tags: [], dramaId: null }).dramaId).toBeNull();
+    expect(comicMaterialSearch.parse({ dramaId: "unassigned" }).dramaId).toBe("unassigned");
+    expect(comicMaterialSearch.parse({ dramaId: uuid(99).toUpperCase() }).dramaId).toBe(uuid(99));
+    expect(comicNewMaterialGenerateSchema.parse({
+      kind: "prop", name: "Key", prompt: "Old brass key", dramaId: uuid(99).toUpperCase(),
+    }).dramaId).toBe(uuid(99));
   });
 
   it("freezes distinct image and motion cues for each style", () => {

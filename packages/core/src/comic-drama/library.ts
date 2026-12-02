@@ -87,9 +87,11 @@ export const comicCharacterUpload = z.discriminatedUnion("kind", [
 ]);
 export const comicMaterialInput = z.object({
   kind: comicMaterialKind, name: label, categoryKey: key.nullable(), tags: words,
+  dramaId: id.nullable().optional(),
 }).strict();
 export const comicMaterialUpdate = z.object({
   name: label, categoryKey: key.nullable(), tags: words,
+  dramaId: id.nullable().optional(),
 }).strict();
 export const comicSaveMediaAsMaterial = z.object({
   mediaId: id,
@@ -136,6 +138,7 @@ export const comicCharacterSearch = comicLibrarySearch.extend({
 }).strict();
 export const comicMaterialSearch = comicLibrarySearch.extend({
   kind: comicMaterialKind.optional(), mime: z.enum(["image", "audio", "video"]).optional(),
+  dramaId: z.union([id, z.literal("unassigned")]).optional(),
 }).strict();
 
 export type ComicCharacterInput = z.infer<typeof comicCharacterInput>;
@@ -163,7 +166,10 @@ export type ComicCharacter = Omit<ComicCharacterInput, "designVoiceId"> & {
 export type ComicCharacterDetail = ComicCharacter & {
   outfits: ComicOutfit[]; assets: ComicCharacterAsset[]; designVoice?: ComicCharacterDesignVoice | null;
 };
-export type ComicMaterial = ComicMaterialInput & { id: string; archived: boolean } & ComicMediaVersion;
+export type ComicMaterial = ComicMaterialInput & {
+  id: string; archived: boolean;
+  dramaId?: string | null; dramaTitle?: string | null;
+} & ComicMediaVersion;
 export type ComicStylePreset = { styleKey: string; mediaId: string; media: ComicMedia; updatedAt: string };
 export type ComicCustomStyleInput = z.infer<typeof comicCustomStyleInputSchema>;
 export type ComicCustomStyleUpdate = z.infer<typeof comicCustomStyleUpdateSchema>;

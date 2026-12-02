@@ -121,9 +121,14 @@ export function createComicLibraryRoutes(
     return c.json(await repo.listMaterials(c.get("userId"), query.data));
   });
   app.post("/materials/upload", async c => {
-    const { tags, categoryKey, ...query } = c.req.query();
+    const { tags, categoryKey, dramaId, ...query } = c.req.query();
     const values = tags?.split(/[,，]/).map(tag => tag.trim()).filter(Boolean) ?? [];
-    const data = comicMaterialInput.safeParse({ ...query, categoryKey: categoryKey || null, tags: values });
+    const data = comicMaterialInput.safeParse({
+      ...query,
+      categoryKey: categoryKey || null,
+      tags: values,
+      ...(dramaId !== undefined ? { dramaId: dramaId || null } : {}),
+    });
     if (!data.success) return c.json({ code: "INVALID_INPUT" }, 400);
     const owner = c.get("userId");
     return c.json(await files.upload(c.req.raw, owner, data.data.kind, async media =>

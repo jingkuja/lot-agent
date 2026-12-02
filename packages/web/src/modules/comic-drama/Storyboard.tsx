@@ -12,6 +12,7 @@ import {
 } from "@lot-agent/core/comic-drama";
 import { useI18n } from "../../i18n/index.js";
 import { describeComicClipCheckIssue } from "./clip-check-copy.js";
+import { useComicDramaOptions } from "./CharacterFormDialog.js";
 import { ComicClipOriginBadge } from "./ComicHierarchyBar.js";
 import {
   CheckCircleIcon, CopyIcon, GripDotsIcon, NewEpisodeIcon, SparklesIcon, StoryboardIcon, TrashIcon, VideoReelIcon,
@@ -45,7 +46,7 @@ type Props = {
   dramaTitle?: string;
   series?: Pick<ComicDramaSeries, "videoModel"> & Partial<Pick<
     ComicDramaSeries,
-    "styleKey" | "styleProfile" | "styleReferenceMediaId" | "styleReferenceMedia" | "title" | "seriesGroup" | "episodeNo" | "aspectRatio"
+    "dramaId" | "styleKey" | "styleProfile" | "styleReferenceMediaId" | "styleReferenceMedia" | "title" | "seriesGroup" | "episodeNo" | "aspectRatio"
   >>;
   clips: readonly ComicDramaClip[];
   cast: readonly ComicSeriesCast[];
@@ -164,7 +165,7 @@ export function Storyboard({
   }, [activeClipId]);
   const focusReferences = () => {
     setMaterialsJumpToken(Date.now());
-    referenceTools.current?.focus();
+    referenceTools.current?.focus({ preventScroll: true });
   };
   const uploadMaterial = async (kind: QuickMaterialKind, file: File) => {
     if (!clip || disabled || locked || uploadController.current) return;
@@ -175,7 +176,10 @@ export function Storyboard({
     const name = file.name.replace(/\.[^.]+$/, "").trim().slice(0, 120).trim() || t("分镜素材");
     let error: string | undefined;
     try {
-      const { id, mediaId } = await comicLibraryApi.materialUpload({ kind, name, categoryKey: null, tags: [] }, file, controller.signal);
+      const { id, mediaId } = await comicLibraryApi.materialUpload({
+        kind, name, categoryKey: null, tags: [],
+        ...(series?.dramaId ? { dramaId: series.dramaId } : {}),
+      }, file, controller.signal);
       if (controller.signal.aborted) return;
       const latest = latestClips.current;
       const current = latest.drafts[clipId]?.draft ?? latest.clips.find(item => item.id === clipId)?.draft;
@@ -583,6 +587,7 @@ export function Storyboard({
                   });
                 }} />}
               <ClipFields key={clip.id} clipId={clip.id} draft={activeDraft} disabled={locked} cast={cast}
+                dramaId={series?.dramaId} dramaTitle={resolvedDramaTitle}
                 profile={comicVideoProfile(series?.videoModel ?? null)} generateDisabled={disabled}
                 styleKey={series?.styleKey} styleProfile={series?.styleProfile}
                 styleReferenceMediaId={series?.styleReferenceMediaId}
@@ -1055,12 +1060,21 @@ function ClipIssueBanner({ issues, cast, disabled, addCast, onAdapt }: {
 
 type EditorSectionKey = "basics" | "shots" | "lines" | "cast" | "materials";
 
+function scrollElementIntoView(element: HTMLElement | null | undefined) {
+  if (!element) return;
+  const rect = element.getBoundingClientRect();
+  const viewportHeight = window.innerHeight || document.documentElement.clientHeight;
+  const block = viewportHeight > 0 && rect.height > viewportHeight - 32 ? "start" : "center";
+  element.scrollIntoView?.({ behavior: "smooth", block });
+}
+
 function ClipFields({
-  clipId, draft, disabled, generateDisabled, cast, profile, styleKey, styleProfile,
+  clipId, draft, disabled, generateDisabled, cast, dramaId, dramaTitle, profile, styleKey, styleProfile,
   styleReferenceMediaId, styleReferenceMedia, onPreTts, preTtsBusy, referenceTools, quickAction,
   materialsJumpToken, change,
 }: {
   clipId: string; draft: ComicDramaClipDraft; disabled: boolean; cast: readonly ComicSeriesCast[];
+  dramaId?: string; dramaTitle?: string;
   change: (draft: ComicDramaClipDraft) => void; generateDisabled: boolean; profile?: ComicVideoProfile;
   styleKey?: string; styleProfile?: ComicStyleProfile | null;
   styleReferenceMediaId?: string | null; styleReferenceMedia?: ComicMedia | null;
@@ -1109,7 +1123,7 @@ function ClipFields({
       cast: castRef.current,
       materials: materialsRef.current,
     };
-    targetMap[section]?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+    scrollElementIntoView(targetMap[section]);
     flashSection(section);
   }, [flashSection]);
 
@@ -1126,12 +1140,12 @@ function ClipFields({
       setPicker({ kind: quickAction.kind, focusToken: quickAction.token });
       flashSection("materials");
     } else if (quickAction.kind === "cast") {
-      castSelectRef.current?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
-      castSelectRef.current?.focus();
+      castSelectRef.current?.focus({ preventScroll: true });
+      scrollElementIntoView(castRef.current ?? castSelectRef.current);
       flashSection("cast");
     } else if (quickAction.kind === "videoRef") {
       setVideoRefOpenToken(quickAction.token);
-      videoInputsRef.current?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+      scrollElementIntoView(videoInputsRef.current);
       flashSection("materials");
     }
   }, [quickAction, flashSection]);
@@ -1289,7 +1303,9 @@ function ClipFields({
             ))}
           </div>
         )}
-        {picker && picker.shotIndex === index && <MaterialRefPicker kind="sound" choose={mat => pickMaterial(picker, mat)} close={() => setPicker(null)} />}
+        {picker && picker.shotIndex === index && (
+          <MaterialRefPicker kind="sound" currentDramaId={dramaId} choose={mat => pickMaterial(picker, mat)} close={() => setPicker(null)} />
+        )}
       </div>)}
     </div>
 
@@ -1424,10 +1440,12 @@ function ClipFields({
         </div>
       )}
       {picker && picker.shotIndex === undefined && (
-        <MaterialRefPicker key={picker.kind} kind={picker.kind} focusToken={picker.focusToken}
+        <MaterialRefPicker key={picker.kind} kind={picker.kind} currentDramaId={dramaId} focusToken={picker.focusToken}
           choose={mat => pickMaterial(picker, mat)} close={() => setPicker(null)} />
       )}
-      {generating && !generateDisabled && <MaterialImageGeneration kind={generating} styleKey={styleKey}
+      {generating && !generateDisabled && <MaterialImageGeneration kind={generating}
+        dramaId={dramaId} dramaTitle={dramaTitle} lockDrama={Boolean(dramaId)}
+        styleKey={styleKey}
         styleProfile={styleProfile} styleReferenceMediaId={styleReferenceMediaId} styleReferenceMedia={styleReferenceMedia}
         initialDescription={generating === "scene" ? draft.scene : undefined} close={() => setGenerating(null)}
         submitted={(result, name) => setImageTask({ kind: generating, name, id: result.id })} />}
@@ -1437,6 +1455,7 @@ function ClipFields({
       <ClipVideoInputs
         draft={draft}
         cast={cast}
+        dramaId={dramaId}
         profile={profile}
         detailsRef={videoInputsRef}
         openToken={videoRefOpenToken}
@@ -1471,8 +1490,8 @@ function StoryboardMaterialResult({ task, disabled, bind, close }: {
   </div>;
 }
 
-function ClipVideoInputs({ draft, cast, profile, detailsRef, openToken, change }: {
-  draft: ComicDramaClipDraft; cast: readonly ComicSeriesCast[]; profile?: ComicVideoProfile;
+function ClipVideoInputs({ draft, cast, dramaId, profile, detailsRef, openToken, change }: {
+  draft: ComicDramaClipDraft; cast: readonly ComicSeriesCast[]; dramaId?: string; profile?: ComicVideoProfile;
   detailsRef?: Ref<HTMLDetailsElement>; openToken?: number;
   change: (value: ComicDramaClipDraft["videoInputs"]) => void;
 }) {
@@ -1572,7 +1591,7 @@ function ClipVideoInputs({ draft, cast, profile, detailsRef, openToken, change }
           {(ref.kind === "video" || ref.kind === "audio") && ` · ${seconds([ref])}`}</small>
         <button type="button" onClick={() => update({ references: refs.filter(item => item !== ref) })}>{t("移除")}</button>
       </div>)}
-      {pick && pickMime && <MaterialRefPicker key={pick} kind={pick === "video" ? "other" : undefined} mime={pickMime}
+      {pick && pickMime && <MaterialRefPicker key={pick} kind={pick === "video" ? "other" : undefined} mime={pickMime} currentDramaId={dramaId}
         choose={item => {
           const ref = { kind: pick, materialId: item.id, mediaId: item.media.id, name: item.name };
           const kept = refs.filter(existing => existing.kind !== pick || (pick !== "last_frame" && existing.materialId !== item.id));
@@ -1584,35 +1603,65 @@ function ClipVideoInputs({ draft, cast, profile, detailsRef, openToken, change }
   </details>;
 }
 
-function MaterialRefPicker({ kind, mime, focusToken, choose, close }: {
+function MaterialRefPicker({ kind, mime, currentDramaId, focusToken, choose, close }: {
   kind?: ComicMaterialKind;
   mime?: "image" | "audio" | "video";
+  currentDramaId?: string;
   focusToken?: number;
   choose: (material: ComicMaterial) => void;
   close: () => void;
 }) {
   const { t } = useI18n();
+  const dramas = useComicDramaOptions();
+  const [dramaFilter, setDramaFilter] = useState("");
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
   const [data, setData] = useState<ComicLibraryPage<ComicMaterial> | "error" | null>(null);
+  const pickerRef = useRef<HTMLDivElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  const pendingScrollToken = useRef<number | null>(null);
   useEffect(() => {
     if (!focusToken) return;
     searchInput.current?.focus({ preventScroll: true });
-    searchInput.current?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+    scrollElementIntoView(pickerRef.current);
+    pendingScrollToken.current = dataRef.current === null ? focusToken : null;
   }, [focusToken]);
+  useEffect(() => {
+    if (data === null || !pendingScrollToken.current) return;
+    pendingScrollToken.current = null;
+    scrollElementIntoView(pickerRef.current);
+  }, [data]);
   useEffect(() => {
     const controller = new AbortController();
     setData(null);
-    void comicLibraryApi.materials({ ...(kind ? { kind } : {}), ...(mime ? { mime } : {}), query, page: String(page) }, controller.signal).then(res => {
+    void comicLibraryApi.materials({
+      ...(kind ? { kind } : {}),
+      ...(mime ? { mime } : {}),
+      ...(dramaFilter ? { dramaId: dramaFilter } : {}),
+      query,
+      page: String(page),
+    }, controller.signal).then(res => {
       if (!controller.signal.aborted) setData(res);
     }).catch(() => { if (!controller.signal.aborted) setData("error"); });
     return () => controller.abort();
-  }, [kind, mime, query, page]);
-  return <div className="comic-track-picker">
+  }, [kind, mime, dramaFilter, query, page]);
+  return <div ref={pickerRef} className="comic-track-picker">
     <div className="comic-actions">
       <label>{t("搜索素材")}<input ref={searchInput} value={query} maxLength={120}
         onChange={e => { setQuery(e.target.value); setPage(1); }} /></label>
+      <label>
+        {t("按剧目筛选")}
+        <select aria-label={t("按归属剧目筛选")} value={dramaFilter} onChange={e => { setDramaFilter(e.target.value); setPage(1); }}>
+          <option value="">{t("全部剧目（含跨剧）")}</option>
+          {currentDramaId && <option value={currentDramaId}>{t("仅本剧素材")}</option>}
+          <option value="unassigned">{t("通用素材")}</option>
+          {dramas.filter(item => item.id !== currentDramaId).map(item => (
+            <option key={item.id} value={item.id}>{`《${item.title}》`}</option>
+          ))}
+        </select>
+      </label>
       <button type="button" onClick={close}>{t("取消")}</button>
     </div>
     {data === null ? <p role="status">{t("加载中…")}</p> : data === "error" ? <p role="alert">{t("操作失败，请重试")}</p> : (
@@ -1622,6 +1671,9 @@ function MaterialRefPicker({ kind, mime, focusToken, choose, close }: {
             <article key={item.id} className="comic-library-card">
               <MediaPreview media={item.media} title={item.name} thumbOnly />
               <strong>{item.name}</strong>
+              <small className="comic-drama-origin-tag" data-unassigned={!item.dramaTitle ? "true" : undefined}>
+                {item.dramaTitle ? (item.dramaId === currentDramaId ? t("本剧") : `《${item.dramaTitle}》`) : t("通用素材")}
+              </small>
               {mime && <small>{[item.media.width && item.media.height ? `${item.media.width}×${item.media.height}` : "",
                 item.media.durationMs ? `${item.media.durationMs / 1000} s` : "", `${(item.media.sizeBytes / 1e6).toFixed(1)} MB`].filter(Boolean).join(" · ")}</small>}
               <button type="button" onClick={() => choose(item)}>{t("选择此素材")}</button>

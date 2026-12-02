@@ -6601,3 +6601,48 @@ ul.comic-version-list pre {
   line-height: 1.45;
   color: var(--text-secondary);
 }
+
+.comic-episode-materials {
+  display: grid;
+  gap: 14px;
+}
+
+.comic-episode-material-tabs {
+  margin-bottom: 0;
+}
+
+.comic-episode-material-note,
+.comic-material-drama-note {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-card));
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.comic-episode-material-tasks {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+}
+
+.comic-episode-material-tasks > strong {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.comic-episode-material-search {
+  margin-bottom: 0;
+}
+
+.comic-episode-material-empty {
+  display: grid;
+  gap: 12px;
+  justify-items: center;
+}

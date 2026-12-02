@@ -122,7 +122,7 @@ export class PgComicGeneration {
   async quote(owner: string, scope: ComicGenerationScope, stamp: string, price: GenerationPrice | null,
     inputs: ComicTakeInput[], skipped: ComicGenerationQuote["skipped"], replaceAdopted?: string[],
     visualReferences?: FrozenVisualReference[], defaultCurrency: "CNY" | "USD" = comicQuoteCurrency(),
-    newMaterial?: { kind: ComicMaterialImageKind; name: string }): Promise<ComicGenerationQuote> {
+    newMaterial?: { kind: ComicMaterialImageKind; name: string; dramaId?: string | null }): Promise<ComicGenerationQuote> {
     const currency = price?.currency ?? defaultCurrency;
     const busy = await this.busy(owner, inputs);
     const seenSkipped = new Set(skipped.map(item => item.clipId));
@@ -153,8 +153,18 @@ export class PgComicGeneration {
       { stamp: currentStamp, price: storedPrice, inputs, replaceAdopted, ...(visualReferences?.length ? { visualReferences } : {}),
         ...(newMaterial ? { newMaterial: true } : {}) } satisfies FrozenQuote]);
     const { rows } = newMaterial ? await libraryTransaction(this.pool, async db => {
-      const { rows: [material] } = await db.query<{ stamp: string }>(`INSERT INTO ${namespace}.cd_materials (id,owner_id,kind,name,tags)
-        VALUES($1,$2,$3,$4,'{}') RETURNING updated_at::text AS stamp`, [scope.id, owner, newMaterial.kind, newMaterial.name]);
+      if (newMaterial.dramaId) {
+        const { rowCount } = await db.query(
+          `SELECT 1 FROM ${namespace}.cd_dramas WHERE owner_id=$1 AND id=$2 AND deleted_at IS NULL`,
+          [owner, newMaterial.dramaId],
+        );
+        if (!rowCount) throw new ComicLibraryError("INVALID_INPUT", 400);
+      }
+      const { rows: [material] } = await db.query<{ stamp: string }>(
+        `INSERT INTO ${namespace}.cd_materials (id,owner_id,kind,name,tags,drama_id)
+         VALUES($1,$2,$3,$4,'{}',$5) RETURNING updated_at::text AS stamp`,
+        [scope.id, owner, newMaterial.kind, newMaterial.name, newMaterial.dramaId ?? null],
+      );
       return insertQuote(db, material.stamp);
     }) : await insertQuote(this.pool, stamp);
     const unit = storedPrice.unit ?? "image";
@@ -312,9 +322,13 @@ export class PgComicGeneration {
   }
 
   async materialHistory(owner: string) {
-    const { rows } = await this.pool.query<ComicMaterialImageTake>(`SELECT ${takeColumns},m.name AS "materialName",m.kind AS "materialKind"
-      ${joinTakes} JOIN ${namespace}.cd_materials m ON (m.owner_id,m.id)=(r.owner_id,r.material_id)
-      WHERE t.owner_id=$1 ORDER BY (${incomplete} OR t.status='unknown') DESC,t.created_at DESC,t.id DESC LIMIT 30`, [owner]);
+    const { rows } = await this.pool.query<ComicMaterialImageTake>(
+      `SELECT ${takeColumns},m.name AS "materialName",m.kind AS "materialKind",d.id AS "dramaId"
+       ${joinTakes} JOIN ${namespace}.cd_materials m ON (m.owner_id,m.id)=(r.owner_id,r.material_id)
+       LEFT JOIN ${namespace}.cd_dramas d ON d.owner_id=m.owner_id AND d.id=m.drama_id AND d.deleted_at IS NULL
+       WHERE t.owner_id=$1 ORDER BY (${incomplete} OR t.status='unknown') DESC,t.created_at DESC,t.id DESC LIMIT 30`,
+      [owner],
+    );
     return rows;
   }
 

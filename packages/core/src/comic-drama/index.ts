@@ -460,6 +460,7 @@ export type ComicDramaDetail = {
   script: ComicDramaScript | null;
   cast: ComicSeriesCast[];
   dramaCastCount?: number;
+  dramaMaterialCount?: number;
   summary?: ComicDramaEpisodeSummary;
 };
 export type ComicDramaListing = {

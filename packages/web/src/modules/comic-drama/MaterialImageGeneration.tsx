@@ -5,17 +5,21 @@ import type {
 } from "@lot-agent/core/comic-drama";
 import { useI18n } from "../../i18n/index.js";
 import { ComicStylePicker, type ComicStyleSelection } from "./ComicStylePicker.js";
+import { useComicDramaOptions } from "./CharacterFormDialog.js";
 import { comicGenerationApi } from "./generation-api.js";
 import { comicGenerationError, GenerationQuoteDialog } from "./GenerationQuoteDialog.js";
 import { comicLibraryApi } from "./library-api.js";
 import { LibraryDialog, LibraryPagination, MediaPreview } from "./LibraryParts.js";
 
 export function MaterialImageGeneration({
-  kind, material, styleKey, styleProfile, styleReferenceMediaId, styleReferenceMedia,
+  kind, material, dramaId, dramaTitle, lockDrama = false, styleKey, styleProfile, styleReferenceMediaId, styleReferenceMedia,
   initialDescription, close, submitted,
 }: {
   kind: ComicMaterialImageKind;
   material?: ComicMaterial;
+  dramaId?: string | null;
+  dramaTitle?: string | null;
+  lockDrama?: boolean;
   styleKey?: string;
   styleProfile?: ComicStyleProfile | null;
   styleReferenceMediaId?: string | null;
@@ -25,6 +29,8 @@ export function MaterialImageGeneration({
   submitted: (result: ComicImageRequest, name: string) => void;
 }) {
   const { t } = useI18n();
+  const dramas = useComicDramaOptions();
+  const [selectedDramaId, setSelectedDramaId] = useState(dramaId ?? "");
   const [fee, setFee] = useState<{ quote: ComicGenerationQuote; name: string } | null>(null);
   const [references, setReferences] = useState<ComicMaterial[]>([]);
   const [styleSelection, setStyleSelection] = useState<ComicStyleSelection>({
@@ -37,12 +43,16 @@ export function MaterialImageGeneration({
     confirm={id => comicGenerationApi.confirm({ resource: "materials", id: fee.quote.items[0]!.clipId }, id)}
     submitted={result => submitted(result, fee.name)} />;
 
+  const effectiveDramaId = lockDrama ? (dramaId ?? "") : selectedDramaId;
+  const matchedDramaTitle = dramas.find(item => item.id === effectiveDramaId)?.title ?? dramaTitle;
+
   return <LibraryDialog title={t("生成素材图片")} submitLabel={t("预览费用")} close={close} closeOnSave={false} wide
     describeError={comicGenerationError} save={async (form, signal) => {
       const name = material?.name ?? String(form.get("name") ?? "").trim();
       const chosenKey = styleSelection.styleKey || undefined;
       const request: ComicNewMaterialGenerateRequest = {
         kind, name, prompt: String(form.get("prompt") ?? "").trim(),
+        ...(effectiveDramaId ? { dramaId: effectiveDramaId } : {}),
         ...(chosenKey ? { styleKey: chosenKey } : {}),
         ...(chosenKey && styleSelection.styleProfile ? { styleProfile: styleSelection.styleProfile } : {}),
         ...(chosenKey && styleSelection.styleReferenceMediaId ? { styleReferenceMediaId: styleSelection.styleReferenceMediaId } : {}),
@@ -58,6 +68,23 @@ export function MaterialImageGeneration({
       if (!signal.aborted) setFee({ quote, name });
     }}>
     {material ? <strong>{material.name}</strong> : <label>{t("素材名称")}<input name="name" required maxLength={120} autoFocus /></label>}
+    {!material && (lockDrama && dramaId ? (
+      <p className="comic-material-drama-note">
+        {t("归属剧目")}：{matchedDramaTitle ? `《${matchedDramaTitle}》` : dramaId} · {t("生成后直接归属到这部剧集")}
+      </p>
+    ) : (
+      <label>
+        {t("归属剧目")}
+        <select aria-label={t("归属剧目")} value={selectedDramaId} onChange={event => setSelectedDramaId(event.target.value)}>
+          <option value="">{t("通用（不归属特定剧目）")}</option>
+          {dramas.map(item => (
+            <option key={item.id} value={item.id}>
+              {`《${item.title}》${item.archived ? ` (${t("已归档")})` : ""}`}
+            </option>
+          ))}
+        </select>
+      </label>
+    ))}
     <label>{t("画面描述")}<textarea name="prompt" required maxLength={4000} rows={5} defaultValue={initialDescription}
       placeholder={t("描述场景、背景或道具的构图、光线和细节")} /></label>
     <div className="comic-style-field">

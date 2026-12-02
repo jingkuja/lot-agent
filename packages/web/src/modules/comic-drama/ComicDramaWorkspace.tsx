@@ -17,6 +17,7 @@ import { comicEditApi, editError } from "./edit-api.js";
 import { ComicWorkspaceHierarchyBar } from "./ComicHierarchyBar.js";
 import { DramaDialog } from "./DramaDialog.js";
 import { DramaHub, type DramaHubTab } from "./DramaHub.js";
+import { EpisodeMaterialsPanel } from "./EpisodeMaterialsPanel.js";
 import {
   SeriesDialog, type ComicDramaModel, type EpisodeDialogPayload, type PresetDramaTarget, type SeriesModelAdaptOptions,
 } from "./SeriesDialog.js";
@@ -75,6 +76,7 @@ type Props = {
 const steps = [
   { key: "剧本", label: "本集剧本", Icon: ScriptIcon },
   { key: "选角", label: "本集选角", Icon: CharactersIcon },
+  { key: "素材", label: "本集素材", Icon: MaterialsIcon },
   { key: "分镜", label: "分镜", Icon: StoryboardIcon },
   { key: "生成", label: "生成", Icon: SparklesIcon },
   { key: "剪辑", label: "剪辑", Icon: TimelineEditIcon },
@@ -148,7 +150,8 @@ export function ComicDramaWorkspace({
   const [historyRefresh, setHistoryRefresh] = useState(0);
   const [budgetSeriesId, setBudgetSeriesId] = useState<string | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
-  const [stage, setStage] = useState<"剧本" | "选角" | "分镜" | "生成">("分镜");
+  const [stage, setStage] = useState<"剧本" | "选角" | "素材" | "分镜" | "生成">("分镜");
+  const [dramaMaterialCountOverride, setDramaMaterialCountOverride] = useState<{ dramaId: string; count: number } | null>(null);
   const [openKeyframes, setOpenKeyframes] = useState(false);
   const [quickAction, setQuickAction] = useState<{ mode: ComicGenerationMode; token: number; autoPreview?: boolean } | null>(null);
   const editStoryboardClip = (clipId: string) => { setSelected(clipId); setStage("分镜"); };
@@ -1298,11 +1301,15 @@ export function ComicDramaWorkspace({
 
           <nav className="comic-steps comic-stage-dock" aria-label={t("制作步骤")}>
             {steps.map(({ key: step, label, Icon }, index) => {
+              const materialBadgeCount = dramaMaterialCountOverride?.dramaId === series.dramaId
+                ? dramaMaterialCountOverride.count
+                : (detail.dramaMaterialCount ?? 0);
               const stepBadge = step === "剧本" ? (detail.script ? `v${detail.script.version}` : null)
                 : step === "选角" ? (detail.cast.length ? String(detail.cast.length) : null)
-                  : step === "分镜" ? (detail.clips.length ? String(detail.clips.length) : null)
-                    : step === "生成" && episodeSummary ? `${episodeSummary.completedCount}/${episodeSummary.clipCount}`
-                      : null;
+                  : step === "素材" ? (materialBadgeCount ? String(materialBadgeCount) : null)
+                    : step === "分镜" ? (detail.clips.length ? String(detail.clips.length) : null)
+                      : step === "生成" && episodeSummary ? `${episodeSummary.completedCount}/${episodeSummary.clipCount}`
+                        : null;
               return (
                 <button
                   key={step}
@@ -1323,7 +1330,7 @@ export function ComicDramaWorkspace({
             })}
           </nav>
 
-          {stage !== "分镜" && <div className="comic-cast-strip" aria-label={t("本集角色")}>
+          {stage !== "分镜" && stage !== "素材" && <div className="comic-cast-strip" aria-label={t("本集角色")}>
             <strong className="comic-cast-strip-label">{t("本集选角")}</strong>
             {detail.cast.length === 0 ? <small>{t("尚未为本集选角")}</small> : (
               <div className="comic-cast-strip-chips">
@@ -1455,6 +1462,21 @@ export function ComicDramaWorkspace({
                   onSyncDramaCast={() => changeContent((id, revision) => comicDramaApi.syncEpisodeCastFromDrama(id, revision))}
                   onOpenLibrary={charId => void leave(() => navigate(COMIC_DRAMA_ROOT + "/characters" + (charId ? "/" + charId : "")))}
                   disabled={locked || !!editor.issue} change={change => changeContent((id, revision) => comicDramaApi.changeCast(id, revision, change))} />
+              ) : stage === "素材" ? (
+                <EpisodeMaterialsPanel
+                  key={series.dramaId}
+                  dramaId={series.dramaId}
+                  dramaTitle={dramaTitle}
+                  style={{
+                    styleKey: series.styleKey,
+                    styleProfile: series.styleProfile ?? null,
+                    styleReferenceMediaId: series.styleReferenceMediaId ?? null,
+                    styleReferenceMedia: series.styleReferenceMedia ?? null,
+                  }}
+                  disabled={locked || !!editor.issue}
+                  onOpenLibrary={() => void leave(() => navigate(COMIC_DRAMA_ROOT + "/materials"))}
+                  onMaterialsChanged={count => setDramaMaterialCountOverride({ dramaId: series.dramaId, count })}
+                />
               ) : stage === "生成" ? (
                 <ComicImageGeneration key={series.id} detail={detail} selected={selected} select={setSelected}
                   choose={choose} editClip={editStoryboardClip}

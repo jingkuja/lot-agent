@@ -164,7 +164,10 @@ const comicMaterialImageSchema = z.object({
   prompt: z.string().trim().min(1).max(4000), referenceMediaIds: z.array(id).max(4).optional(),
 }).strict();
 export const comicMaterialGenerateSchema = comicMaterialImageSchema.extend({ materialId: id });
-export const comicNewMaterialGenerateSchema = comicMaterialImageSchema.extend({ name: comicMaterialInput.shape.name });
+export const comicNewMaterialGenerateSchema = comicMaterialImageSchema.extend({
+  name: comicMaterialInput.shape.name,
+  dramaId: id.nullable().optional(),
+});
 export type ComicMaterialGenerateRequest = z.infer<typeof comicMaterialGenerateSchema>;
 export type ComicNewMaterialGenerateRequest = z.infer<typeof comicNewMaterialGenerateSchema>;
 export type ComicMaterialImageKind = z.infer<typeof comicMaterialImageKind>;
@@ -244,7 +247,9 @@ export type ComicGenerationRequest = {
 };
 export type ComicImageTakeState = ComicTakeState;
 export type ComicImageTake = ComicTake;
-export type ComicMaterialImageTake = ComicImageTake & { materialName: string; materialKind: ComicMaterialImageKind };
+export type ComicMaterialImageTake = ComicImageTake & {
+  materialName: string; materialKind: ComicMaterialImageKind; dramaId?: string | null;
+};
 export type ComicImageRequest = ComicGenerationRequest;
 export type ComicKeyframeHistory = {
   approvedTakeId: string | null;

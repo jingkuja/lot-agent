@@ -696,10 +696,17 @@ export class PgComicDramaRepository implements ComicDramaRepository {
       [owner, series.dramaId],
     );
     const dramaCastCount = Number(castCountRow?.n ?? 0);
+    const { rows: [matCountRow] } = await client.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM lot_comic_drama.cd_materials m
+       WHERE m.owner_id=$1 AND m.drama_id=$2 AND m.archived_at IS NULL AND m.kind IN ('scene','prop','sound')
+         AND EXISTS (SELECT 1 FROM lot_comic_drama.cd_material_versions v WHERE v.material_id=m.id)`,
+      [owner, series.dramaId],
+    );
+    const dramaMaterialCount = Number(matCountRow?.n ?? 0);
     const clips = rawClips.map(clip => ({ ...clip, dramaId: series.dramaId, episodeId: clip.episodeId ?? series.id }));
     const hierarchy = buildComicDramaHierarchy(drama, series, clips, episodes.length);
     const summary = await this.buildSummary(client, owner, series, clips, completedCount, generatingCount, drama.title, episodes.length);
-    return { drama, episodes, hierarchy, series, clips, script, cast, dramaCastCount, summary };
+    return { drama, episodes, hierarchy, series, clips, script, cast, dramaCastCount, dramaMaterialCount, summary };
   }
 
   async recordTakeSettlement(

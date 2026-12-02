@@ -376,6 +376,7 @@ it.each([
 ] as const)("opens the third %s material tab and toggles the own-voice sample form", async (locale, tab, action, ownVoiceLabel, sample) => {
   vi.spyOn(comicLibraryApi, "materials").mockResolvedValue({ entries: [], more: false });
   vi.spyOn(comicGenerationApi, "materialTakes").mockResolvedValue([]);
+  vi.spyOn(comicDramaApi, "listDramaOptions").mockResolvedValue([]);
   vi.spyOn(comicLibraryApi, "dictionary").mockImplementation(async domain => [...comicSystemDictionary[domain]]);
   const fetcher = vi.fn().mockResolvedValue(Response.json({ entries: [], more: false, enabled: true }));
   vi.stubGlobal("fetch", fetcher);
@@ -408,6 +409,7 @@ it.each([
 it("opens the full description for the selected voice and closes the dialog", async () => {
   vi.spyOn(comicLibraryApi, "materials").mockResolvedValue({ entries: [], more: false });
   vi.spyOn(comicGenerationApi, "materialTakes").mockResolvedValue([]);
+  vi.spyOn(comicDramaApi, "listDramaOptions").mockResolvedValue([]);
   vi.spyOn(comicLibraryApi, "dictionary").mockImplementation(async domain => [...comicSystemDictionary[domain]]);
   const voicePrompt = "偏高音区，语速适中，吐字清晰。\n" + "补充音色描述。".repeat(20);
   const entries = [
@@ -436,6 +438,7 @@ it.each([
 ] as const)("submits selected %s design traits with the preview settings and no extra description", async (locale, tab, action, voicePrompt) => {
   vi.spyOn(comicLibraryApi, "materials").mockResolvedValue({ entries: [], more: false });
   vi.spyOn(comicGenerationApi, "materialTakes").mockResolvedValue([]);
+  vi.spyOn(comicDramaApi, "listDramaOptions").mockResolvedValue([]);
   vi.spyOn(comicLibraryApi, "dictionary").mockImplementation(async domain => [...comicSystemDictionary[domain]]);
   const fetcher = vi.fn(async (_url: string, init: RequestInit) => init.method === "POST"
     ? Response.json({ status: "DEPLOYING" }) : Response.json({ entries: [], more: false, enabled: true }));
@@ -464,6 +467,7 @@ it.each([
   ["en", "Asset image tasks", "No asset image tasks yet", "Image saved"],
 ] as const)("renders %s material image tasks in their own tab instead of an inline details card", async (locale, tab, emptyCopy, readyCopy) => {
   vi.spyOn(comicLibraryApi, "materials").mockResolvedValue({ entries: [], more: false });
+  vi.spyOn(comicDramaApi, "listDramaOptions").mockResolvedValue([]);
   vi.spyOn(comicLibraryApi, "dictionary").mockImplementation(async domain => [...comicSystemDictionary[domain]]);
   const takes = [{
     id: uuid(31),
@@ -1714,7 +1718,7 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
       expect(button).toBeTruthy();
       await act(async () => { button!.click(); });
     };
-    await clickButton(host.querySelector(".comic-steps")!, "4生成");
+    await clickButton(host.querySelector(".comic-steps")!, "5生成");
     await clickButton(host, "制作视频");
     await clickButton(host.querySelector(".comic-video-card")!, "更换视频模型");
     const dialog = host.querySelector("dialog")!;
@@ -2290,8 +2294,8 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
     };
     await click(".comic-actions button", "首帧已完成");
     expect(host.textContent).toContain("首帧审核 · 分镜 1");
-    await click(".comic-steps button", "3分镜");
-    await click(".comic-steps button", "4生成");
+    await click(".comic-steps button", "4分镜");
+    await click(".comic-steps button", "5生成");
     const modes = [...host.querySelectorAll<HTMLButtonElement>(".comic-generation-modes button")];
     expect(modes[0].getAttribute("aria-pressed")).toBe("true");
     expect(modes[1].getAttribute("aria-pressed")).toBe("false");
@@ -2649,18 +2653,57 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
       transfer.items.add(file);
       input.files = transfer.files;
       await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
-      expect(upload).toHaveBeenLastCalledWith({ kind, name, categoryKey: null, tags: [] }, file, expect.any(AbortSignal));
+      expect(upload).toHaveBeenLastCalledWith({ kind, name, categoryKey: null, tags: [], dramaId }, file, expect.any(AbortSignal));
       const ref = { materialId, mediaId, name };
       expect(editSpy).toHaveBeenLastCalledWith(clipId, expect.objectContaining({ [field]: kind === "scene" ? ref : [ref] }));
     }
 
+    const scrollSpy = vi.spyOn(Element.prototype, "scrollIntoView");
     for (const { kind, label } of cases) {
+      scrollSpy.mockClear();
       const button = sbZh.querySelector<HTMLButtonElement>(`button[aria-label="从素材库选择${label}"]`)!;
       await act(async () => { button.click(); });
       expect(listMaterials).toHaveBeenLastCalledWith(expect.objectContaining({ kind }), expect.any(AbortSignal));
-      expect(document.activeElement).toBe(sbZh.querySelector(".comic-clip-editor .comic-track-picker input"));
+      const pickerEl = sbZh.querySelector(".comic-clip-editor .comic-track-picker");
+      expect(document.activeElement).toBe(pickerEl?.querySelector("input"));
+      expect(scrollSpy).toHaveBeenCalledWith({ behavior: "smooth", block: "center" });
+      expect(scrollSpy.mock.instances).toContain(pickerEl);
     }
     expect(upload).toHaveBeenCalledTimes(cases.length);
+
+    let resolveDeferred: (value: { entries: never[]; more: boolean }) => void = () => {};
+    listMaterials.mockImplementationOnce(() => new Promise(resolve => { resolveDeferred = resolve; }));
+    scrollSpy.mockClear();
+    const scenePickBtn = sbZh.querySelector<HTMLButtonElement>('button[aria-label="从素材库选择场景"]')!;
+    await act(async () => { scenePickBtn.click(); });
+    const pickerEl = sbZh.querySelector<HTMLElement>(".comic-clip-editor .comic-track-picker")!;
+    expect(scrollSpy).toHaveBeenCalledTimes(1);
+    expect(scrollSpy.mock.instances[0]).toBe(pickerEl);
+    await act(async () => { resolveDeferred({ entries: [], more: false }); });
+    expect(scrollSpy).toHaveBeenCalledTimes(2);
+    expect(scrollSpy.mock.instances[1]).toBe(pickerEl);
+    expect(scrollSpy).toHaveBeenLastCalledWith({ behavior: "smooth", block: "center" });
+
+    scrollSpy.mockClear();
+    const pickerSearch = pickerEl.querySelector<HTMLInputElement>("input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(pickerSearch, "雨巷");
+      pickerSearch.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(scrollSpy).not.toHaveBeenCalled();
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return {
+        x: 0, y: 0, width: 600, height: this.classList.contains("comic-track-picker") ? window.innerHeight + 120 : 40,
+        top: 0, left: 0, right: 600, bottom: 40, toJSON: () => ({}),
+      } as DOMRect;
+    });
+    scrollSpy.mockClear();
+    await act(async () => {
+      sbZh.querySelector<HTMLButtonElement>('button[aria-label="从素材库选择道具"]')!.click();
+    });
+    expect(scrollSpy).toHaveBeenLastCalledWith({ behavior: "smooth", block: "start" });
+    rectSpy.mockRestore();
 
     const addRefBtn = sbZh.querySelector<HTMLButtonElement>(".comic-refs-card .comic-panel-actions button")!;
     await act(async () => { addRefBtn.click(); });
@@ -2732,5 +2775,200 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
     await act(async () => { addCastFromDrawer!.click(); });
     expect(wsHost.querySelectorAll(".comic-clip-editor .comic-cast-row")).toHaveLength(1);
     expect(wsHost.querySelector(".comic-clip-inspector .comic-issue-banner")?.textContent ?? "").not.toContain("林夏");
+  });
+
+  it("provides the episode materials step for scene, prop, and sound assets scoped directly to the drama", async () => {
+    const dramaId = uuid(1200);
+    const seriesId = uuid(1201);
+    const sceneMatId = uuid(1202);
+    const sceneMediaId = uuid(1203);
+    const sharedMatId = uuid(1204);
+    const sharedMediaId = uuid(1205);
+    const mockImg = { id: sceneMediaId, mime: "image/png" as const, sizeBytes: 1024, width: 1024, height: 1024, durationMs: null, hasThumbnail: true };
+    const sceneMat = {
+      id: sceneMatId,
+      kind: "scene" as const,
+      name: "雨夜站台",
+      categoryKey: null,
+      tags: ["夜景"],
+      dramaId,
+      dramaTitle: "夜班列车",
+      archived: false,
+      version: 1,
+      media: mockImg,
+    };
+    const sharedProp = {
+      id: sharedMatId,
+      kind: "prop" as const,
+      name: "旧怀表",
+      categoryKey: null,
+      tags: [],
+      dramaId: null,
+      dramaTitle: null,
+      archived: false,
+      version: 1,
+      media: { ...mockImg, id: sharedMediaId },
+    };
+
+    const series: ComicDramaSeries = {
+      id: seriesId,
+      dramaId,
+      parentId: null,
+      title: "第一夜",
+      logline: "",
+      seriesGroup: "夜班列车",
+      episodeNo: 1,
+      styleKey: "thick_painting",
+      aspectRatio: "9:16",
+      videoModel: "doubao-seedance-2-0",
+      revision: 1,
+      archivedAt: null,
+    };
+    const detail: ComicDramaDetail = {
+      drama: {
+        id: dramaId,
+        title: "夜班列车",
+        synopsis: "",
+        outline: "",
+        scriptContent: "",
+        styleKey: "thick_painting",
+        aspectRatio: "9:16",
+        videoModel: "doubao-seedance-2-0",
+        revision: 1,
+        archivedAt: null,
+      },
+      series,
+      clips: [],
+      script: null,
+      cast: [],
+      dramaMaterialCount: 1,
+    };
+
+    vi.spyOn(comicDramaApi, "get").mockResolvedValue(detail);
+    vi.spyOn(comicDramaApi, "open").mockResolvedValue(detail);
+    vi.spyOn(comicDramaApi, "currentSummary").mockResolvedValue({ seriesId, summary: null });
+    vi.spyOn(comicDramaApi, "currentDrama").mockResolvedValue({ seriesId, dramaId, drama: detail.drama!, episodeCount: 1, castCount: 0 });
+    vi.spyOn(comicDramaApi, "listDramaOptions").mockResolvedValue([{ id: dramaId, title: "夜班列车", archived: false }]);
+    vi.spyOn(comicDirectorApi, "state").mockResolvedValue({ conversationId: null, proposals: [] });
+    vi.spyOn(api, "getManagedBalance").mockResolvedValue({ balance: 0, totalUsed: 0, totalRecharged: 0, usedRatio: 0 });
+    vi.spyOn(comicGenerationApi, "costRate").mockResolvedValue({ usdToCnyRate: 7 });
+    vi.spyOn(comicGenerationApi, "creditPauses").mockResolvedValue([]);
+    vi.spyOn(comicGenerationApi, "materialTakes").mockResolvedValue([]);
+    vi.spyOn(comicLibraryApi, "dictionary").mockImplementation(async domain => [...comicSystemDictionary[domain]]);
+    vi.spyOn(comicLibraryApi, "links").mockImplementation(async id => ({ url: `/media/${id}`, thumbnailUrl: `/thumb/${id}` }));
+    const materialsSpy = vi.spyOn(comicLibraryApi, "materials").mockImplementation(async params => {
+      if (params.dramaId === "unassigned" && params.kind === "prop") return { entries: [sharedProp], more: false };
+      if (params.dramaId === dramaId && params.kind === "scene") return { entries: [sceneMat], more: false };
+      return { entries: [], more: false };
+    });
+    const uploadSpy = vi.spyOn(comicLibraryApi, "materialUpload").mockResolvedValue({ id: uuid(1206), mediaId: uuid(1207) });
+    const editSpy = vi.spyOn(comicLibraryApi, "editMaterial").mockResolvedValue({ ok: true });
+    const previewSpy = vi.spyOn(comicGenerationApi, "newMaterialPreview").mockResolvedValue({
+      confirmationId: null, expiresAt: null, items: [], skipped: [], currency: "CNY", totalMicros: null,
+    });
+
+    const host = await mount(createElement(ComicDramaWorkspace, {
+      user: { id: uuid(1299), name: "User", username: null, phone: null, apiKeys: [], activeKeyIndex: 0 },
+      pathname: "/comic-drama/series/" + seriesId,
+      active: true,
+      models: [],
+      navigate: vi.fn(),
+      replacePath: vi.fn(),
+      onOpenAssistant: vi.fn(),
+      onOpenDigitalEmployee: vi.fn(),
+      onLogout: vi.fn(),
+    }), "zh");
+
+    const stepButtons = [...host.querySelectorAll<HTMLButtonElement>("nav.comic-steps button")];
+    expect(stepButtons[2]?.textContent).toContain("3");
+    expect(stepButtons[2]?.textContent).toContain("本集素材");
+    await act(async () => { stepButtons[2]!.click(); });
+
+    expect(host.querySelector(".comic-episode-materials")).not.toBeNull();
+    expect(host.textContent).toContain("雨夜站台");
+    expect(host.textContent).toContain("归属 · 《夜班列车》");
+
+    // Upload in episode materials assigns directly to dramaId
+    const uploadBtn = [...host.querySelectorAll<HTMLButtonElement>(".comic-episode-materials button")]
+      .find(btn => btn.textContent?.includes("上传场地"))!;
+    await act(async () => { uploadBtn.click(); });
+    const uploadDialog = host.querySelector("dialog")!;
+    expect(uploadDialog.textContent).toContain("上传后直接归属到这部剧集");
+    const nameInput = uploadDialog.querySelector<HTMLInputElement>('input[name="name"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(nameInput, "月台长椅");
+      nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const fileInput = uploadDialog.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const file = new File(["img"], "bench.png", { type: "image/png" });
+    const transfer = new DataTransfer();
+    transfer.items.add(file);
+    fileInput.files = transfer.files;
+    await act(async () => {
+      uploadDialog.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(uploadSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "scene", name: "月台长椅", dramaId }),
+      file,
+      expect.any(AbortSignal),
+    );
+
+    // AI generation for scene/prop locks dramaId directly
+    const aiBtn = [...host.querySelectorAll<HTMLButtonElement>(".comic-episode-materials button")]
+      .find(btn => btn.textContent?.includes("AI 生成场地"))!;
+    await act(async () => { aiBtn.click(); });
+    const genDialog = host.querySelector("dialog")!;
+    expect(genDialog.textContent).toContain("生成后直接归属到这部剧集");
+    genDialog.querySelector<HTMLInputElement>('input[name="name"]')!.value = "候车大厅";
+    genDialog.querySelector<HTMLTextAreaElement>('textarea[name="prompt"]')!.value = "雨夜老式火车站候车厅";
+    await act(async () => {
+      genDialog.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(previewSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "scene", name: "候车大厅", dramaId }),
+      expect.any(AbortSignal),
+    );
+    await act(async () => {
+      [...genDialog.querySelectorAll("button")].find(b => b.textContent?.trim() === "取消")!.click();
+    });
+
+    // Prop tab supports adopting shared material from library into this drama
+    const propTab = [...host.querySelectorAll<HTMLButtonElement>(".comic-episode-material-tabs button")]
+      .find(btn => btn.textContent?.includes("道具"))!;
+    await act(async () => { propTab.click(); });
+    const adoptBtn = [...host.querySelectorAll<HTMLButtonElement>(".comic-episode-materials button")]
+      .find(btn => btn.textContent?.includes("从素材库归入本剧"))!;
+    await act(async () => { adoptBtn.click(); });
+    const adoptDialog = host.querySelector("dialog")!;
+    expect(adoptDialog.textContent).toContain("旧怀表");
+    const confirmAdopt = [...adoptDialog.querySelectorAll<HTMLButtonElement>("button")]
+      .find(btn => btn.textContent?.trim() === "归入本剧")!;
+    await act(async () => { confirmAdopt.click(); });
+    expect(editSpy).toHaveBeenCalledWith(sharedMatId, expect.objectContaining({ name: "旧怀表", dramaId }));
+    await act(async () => {
+      [...adoptDialog.querySelectorAll("button")].find(b => b.textContent?.trim() === "关闭")!.click();
+    });
+
+    // Sound tab hides AI generation and renders upload-only notice
+    const soundTab = [...host.querySelectorAll<HTMLButtonElement>(".comic-episode-material-tabs button")]
+      .find(btn => btn.textContent?.includes("音效"))!;
+    await act(async () => { soundTab.click(); });
+    expect(host.textContent).toContain("暂不支持 AI 生成音效");
+    expect([...host.querySelectorAll("button")].some(btn => btn.textContent?.includes("AI 生成"))).toBe(false);
+
+    // Global MaterialLibrary supports filtering by dramaId
+    act(() => { root?.unmount(); });
+    document.body.replaceChildren();
+    const libHost = await mount(createElement(MaterialLibrary), "zh");
+    const dramaSelect = libHost.querySelector<HTMLSelectElement>('select[aria-label="按归属剧目筛选"]')!;
+    expect(dramaSelect).not.toBeNull();
+    await act(async () => {
+      dramaSelect.value = dramaId;
+      dramaSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(materialsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ kind: "scene", dramaId }),
+      expect.any(AbortSignal),
+    );
   });
 });

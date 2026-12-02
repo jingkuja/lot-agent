@@ -14,7 +14,7 @@ export function useComicDramaOptions(refresh = 0) {
   useEffect(() => {
     const controller = new AbortController();
     void comicDramaApi.listDramaOptions(controller.signal).then(rows => {
-      if (!controller.signal.aborted) setOptions(rows);
+      if (!controller.signal.aborted && Array.isArray(rows)) setOptions(rows);
     }).catch(() => {});
     return () => controller.abort();
   }, [refresh]);

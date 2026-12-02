@@ -547,6 +547,13 @@ export function createComicGenerationRoutes(deps: Dependencies) {
       stamp: await repo.materialStamp(db, owner, scope.id), material: await library.materialInput(owner, scope.id, db),
     })) : { material: { name: req.name, kind: req.kind, tags: [] }, stamp: "" };
     if (material.kind !== req.kind) throw new ComicLibraryError("INVALID_INPUT", 400);
+    if (!existing && req.dramaId) {
+      const { rowCount } = await pool.query(
+        "SELECT 1 FROM lot_comic_drama.cd_dramas WHERE owner_id=$1 AND id=$2 AND deleted_at IS NULL",
+        [owner, req.dramaId],
+      );
+      if (!rowCount) throw new ComicLibraryError("INVALID_INPUT", 400);
+    }
     const hasStyleIntent = Boolean(req.styleKey || req.styleProfile || req.customStyleId || req.styleReferenceMediaId);
     const [price, styles, mediaItems] = await Promise.all([
       quotePrice(owner, undefined, { size: COMIC_IMAGE_SIZES["1:1"], signal }),
@@ -598,7 +605,8 @@ export function createComicGenerationRoutes(deps: Dependencies) {
     assertComicDramaCompliance([{ field: "material.prompt", text: prompt }]);
     return repo.quote(owner, scope, stamp, price, [{ schemaVersion: 1, promptVersion: 1, materialId: scope.id,
       target: { kind: "material", materialId: scope.id }, modelId: price?.modelId ?? "unpriced", aspectRatio: "1:1", references, prompt }],
-    [], undefined, undefined, undefined, existing ? undefined : { name: material.name, kind: req.kind });
+    [], undefined, undefined, undefined,
+    existing ? undefined : { name: material.name, kind: req.kind, dramaId: req.dramaId ?? null });
   }
 
   app.post("/materials/generation-preview", limit, async c => {

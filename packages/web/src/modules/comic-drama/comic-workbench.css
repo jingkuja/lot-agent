@@ -1194,7 +1194,12 @@
   display: grid;
   gap: 8px;
   border-radius: 10px;
+  scroll-margin-top: 16px;
   transition: box-shadow 220ms ease, background 220ms ease;
+}
+
+.comic-clip-editor .comic-track-picker {
+  scroll-margin-top: 16px;
 }
 
 .comic-editor-section[data-highlight="true"] {

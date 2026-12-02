@@ -12,7 +12,8 @@ const tables = "lot_comic_drama";
 const pageSize = 24;
 const characterColumns = `c.id,c.name,c.aliases,c.tags,c.role_key AS "roleKey",d.id AS "dramaId",d.title AS "dramaTitle",
   c.age,c.gender,c.personality,c.appearance,(c.archived_at IS NOT NULL) AS archived`;
-const materialColumns = `m.id,kind,name,category_key AS "categoryKey",tags,(archived_at IS NOT NULL) AS archived`;
+const materialColumns = `m.id,m.kind,m.name,m.category_key AS "categoryKey",m.tags,d.id AS "dramaId",
+  d.title AS "dramaTitle",(m.archived_at IS NOT NULL) AS archived`;
 const mediaValue = `jsonb_build_object('id',f.id,'mime',f.mime,'sizeBytes',f.size_bytes,'width',f.width,'height',f.height,
   'durationMs',f.duration_ms,'hasThumbnail',f.thumbnail_key IS NOT NULL)`;
 
@@ -66,7 +67,7 @@ export class PgComicLibrary implements ComicLibraryRepository {
     return rows[0];
   }
 
-  private async verifyCharacterDrama(db: ComicQuery, owner: string, dramaId: string | null | undefined) {
+  private async verifyDrama(db: ComicQuery, owner: string, dramaId: string | null | undefined) {
     if (!dramaId) return;
     const { rowCount } = await db.query(
       `SELECT 1 FROM ${tables}.cd_dramas WHERE owner_id=$1 AND id=$2 AND deleted_at IS NULL`,
@@ -134,7 +135,7 @@ export class PgComicLibrary implements ComicLibraryRepository {
   async createCharacter(owner: string, input: ComicCharacterInput) {
     return libraryTransaction(this.pool, async db => {
       await requireComicChoice(db, owner, "role", input.roleKey);
-      await this.verifyCharacterDrama(db, owner, input.dramaId);
+      await this.verifyDrama(db, owner, input.dramaId);
       const { name, aliases, tags, roleKey, age, personality, appearance, gender, designVoiceId } = input;
       const { rows: [{ id }] } = await db.query<{ id: string }>(`INSERT INTO ${tables}.cd_characters
         (owner_id,name,aliases,tags,role_key,drama_id,age,personality,appearance,gender) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
@@ -150,7 +151,7 @@ export class PgComicLibrary implements ComicLibraryRepository {
       if (current.roleKey !== input.roleKey) await requireComicChoice(db, owner, "role", input.roleKey);
       const nextDramaId = input.dramaId === undefined ? (current.dramaId ?? null) : input.dramaId;
       if (nextDramaId !== (current.dramaId ?? null)) {
-        await this.verifyCharacterDrama(db, owner, nextDramaId);
+        await this.verifyDrama(db, owner, nextDramaId);
       }
       const { name, aliases, tags, roleKey, age, personality, appearance, gender, designVoiceId } = input;
       const nextGender = gender === undefined ? current.gender ?? null : gender;
@@ -284,20 +285,48 @@ export class PgComicLibrary implements ComicLibraryRepository {
   }
 
   async listMaterials(owner: string, input: ComicMaterialSearch) {
-    const { rows } = await this.pool.query<ComicMaterial>(`SELECT ${materialColumns},v.version,${mediaValue} AS media
-      FROM ${tables}.cd_materials m JOIN LATERAL (
-        SELECT version,media_id FROM ${tables}.cd_material_versions WHERE material_id=m.id ORDER BY version DESC LIMIT 1
-      ) v ON true JOIN ${tables}.cd_media f ON f.id=v.media_id WHERE m.owner_id=$1 AND (m.archived_at IS NOT NULL)=$2
-      AND strpos(lower(m.name || ' ' || array_to_string(m.tags,' ')),lower($3))>0 AND ($4::text IS NULL OR m.kind=$4)
-      AND ($7::text IS NULL OR split_part(f.mime,'/',1)=$7)
-      ORDER BY m.updated_at DESC,m.id LIMIT $5 OFFSET $6`,
-    [owner, input.archived === "true", input.query ?? "", input.kind ?? null, pageSize + 1, (input.page - 1) * pageSize, input.mime ?? null]);
+    const dramaFilter = input.dramaId === "unassigned"
+      ? "AND d.id IS NULL"
+      : input.dramaId
+        ? "AND d.id=$8::uuid"
+        : "";
+    const params: unknown[] = [
+      owner,
+      input.archived === "true",
+      input.query ?? "",
+      input.kind ?? null,
+      pageSize + 1,
+      (input.page - 1) * pageSize,
+      input.mime ?? null,
+      ...(input.dramaId && input.dramaId !== "unassigned" ? [input.dramaId] : []),
+    ];
+    const { rows } = await this.pool.query<ComicMaterial>(
+      `SELECT ${materialColumns},v.version,${mediaValue} AS media
+       FROM ${tables}.cd_materials m
+       LEFT JOIN ${tables}.cd_dramas d ON d.owner_id=m.owner_id AND d.id=m.drama_id AND d.deleted_at IS NULL
+       JOIN LATERAL (
+         SELECT version,media_id FROM ${tables}.cd_material_versions WHERE material_id=m.id ORDER BY version DESC LIMIT 1
+       ) v ON true
+       JOIN ${tables}.cd_media f ON f.id=v.media_id
+       WHERE m.owner_id=$1 AND (m.archived_at IS NOT NULL)=$2
+         AND strpos(lower(m.name || ' ' || array_to_string(m.tags,' ') || ' ' || coalesce(d.title,'')),lower($3))>0
+         AND ($4::text IS NULL OR m.kind=$4)
+         AND ($7::text IS NULL OR split_part(f.mime,'/',1)=$7)
+         ${dramaFilter}
+       ORDER BY m.updated_at DESC,m.id LIMIT $5 OFFSET $6`,
+      params,
+    );
     return page(rows);
   }
 
   async materialInput(owner: string, id: string, db: ComicQuery = this.pool, lock = false): Promise<ComicMaterialInput> {
-    const { rows } = await db.query<ComicMaterialInput>(`SELECT kind,name,category_key AS "categoryKey",tags FROM ${tables}.cd_materials
-      WHERE owner_id=$1 AND id=$2 AND archived_at IS NULL ${lock ? "FOR UPDATE" : ""}`, [owner, id]);
+    const { rows } = await db.query<ComicMaterialInput>(
+      `SELECT m.kind,m.name,m.category_key AS "categoryKey",m.tags,d.id AS "dramaId"
+       FROM ${tables}.cd_materials m
+       LEFT JOIN ${tables}.cd_dramas d ON d.owner_id=m.owner_id AND d.id=m.drama_id AND d.deleted_at IS NULL
+       WHERE m.owner_id=$1 AND m.id=$2 AND m.archived_at IS NULL ${lock ? "FOR UPDATE OF m" : ""}`,
+      [owner, id],
+    );
     if (!rows[0]) libraryMissing();
     return rows[0];
   }
@@ -311,11 +340,15 @@ export class PgComicLibrary implements ComicLibraryRepository {
 
   async addMaterial(owner: string, input: ComicMaterialInput, media: StoredComicMedia) {
     return libraryTransaction(this.pool, async db => {
-      const { kind, name, categoryKey, tags } = input;
+      const { kind, name, categoryKey, tags, dramaId } = input;
       await requireComicChoice(db, owner, kind, categoryKey);
+      await this.verifyDrama(db, owner, dramaId);
       await insertComicMedia(db, media);
-      const { rows } = await db.query<{ id: string }>(`INSERT INTO ${tables}.cd_materials(owner_id,kind,name,category_key,tags)
-        VALUES($1,$2,$3,$4,$5) RETURNING id`, [owner, kind, name, categoryKey, tags]);
+      const { rows } = await db.query<{ id: string }>(
+        `INSERT INTO ${tables}.cd_materials(owner_id,kind,name,category_key,tags,drama_id)
+         VALUES($1,$2,$3,$4,$5,$6) RETURNING id`,
+        [owner, kind, name, categoryKey, tags, dramaId ?? null],
+      );
       const id = rows[0].id;
       await db.query(`INSERT INTO ${tables}.cd_material_versions(owner_id,material_id,version,media_id) VALUES($1,$2,1,$3)`, [owner, id, media.id]);
       return id;
@@ -342,8 +375,9 @@ export class PgComicLibrary implements ComicLibraryRepository {
 
   async addMaterialFromMedia(owner: string, input: ComicMaterialInput, mediaId: string) {
     return libraryTransaction(this.pool, async db => {
-      const { kind, name, categoryKey, tags } = input;
+      const { kind, name, categoryKey, tags, dramaId } = input;
       await requireComicChoice(db, owner, kind, categoryKey);
+      await this.verifyDrama(db, owner, dramaId);
       const { rows: [media] } = await db.query<{ id: string; mime: string }>(
         `SELECT id, mime FROM ${tables}.cd_media WHERE owner_id=$1 AND id=$2`, [owner, mediaId],
       );
@@ -355,8 +389,11 @@ export class PgComicLibrary implements ComicLibraryRepository {
       if (kind === "other" && !isImage && !isAudio && media.mime !== "video/mp4" && media.mime !== "video/quicktime") {
         throw new ComicLibraryError("UNSUPPORTED_MEDIA", 415);
       }
-      const { rows } = await db.query<{ id: string }>(`INSERT INTO ${tables}.cd_materials(owner_id,kind,name,category_key,tags)
-        VALUES($1,$2,$3,$4,$5) RETURNING id`, [owner, kind, name, categoryKey, tags]);
+      const { rows } = await db.query<{ id: string }>(
+        `INSERT INTO ${tables}.cd_materials(owner_id,kind,name,category_key,tags,drama_id)
+         VALUES($1,$2,$3,$4,$5,$6) RETURNING id`,
+        [owner, kind, name, categoryKey, tags, dramaId ?? null],
+      );
       const id = rows[0].id;
       await db.query(`INSERT INTO ${tables}.cd_material_versions(owner_id,material_id,version,media_id) VALUES($1,$2,1,$3)`, [owner, id, media.id]);
       return id;
@@ -367,8 +404,15 @@ export class PgComicLibrary implements ComicLibraryRepository {
     await libraryTransaction(this.pool, async db => {
       const current = await this.materialInput(owner, id, db, true);
       if (current.categoryKey !== input.categoryKey) await requireComicChoice(db, owner, current.kind, input.categoryKey);
-      await db.query(`UPDATE ${tables}.cd_materials SET name=$2,category_key=$3,tags=$4,updated_at=clock_timestamp()
-        WHERE owner_id=$1 AND id=$5`, [owner, input.name, input.categoryKey, input.tags, id]);
+      const nextDramaId = input.dramaId === undefined ? (current.dramaId ?? null) : input.dramaId;
+      if (nextDramaId !== (current.dramaId ?? null)) {
+        await this.verifyDrama(db, owner, nextDramaId);
+      }
+      await db.query(
+        `UPDATE ${tables}.cd_materials SET name=$2,category_key=$3,tags=$4,drama_id=$5,updated_at=clock_timestamp()
+         WHERE owner_id=$1 AND id=$6`,
+        [owner, input.name, input.categoryKey, input.tags, nextDramaId, id],
+      );
     });
   }
 

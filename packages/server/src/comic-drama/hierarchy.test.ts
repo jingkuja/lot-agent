@@ -335,6 +335,9 @@ function createHierarchyPool() {
       const dramaId = String(params[1]);
       return { rows: [{ n: dramaCastRows.filter(c => c.ownerId === owner && c.dramaId === dramaId).length }], rowCount: 1 };
     }
+    if (sql.includes("SELECT count(*)::int AS n FROM lot_comic_drama.cd_materials")) {
+      return { rows: [{ n: 0 }], rowCount: 1 };
+    }
     if (sql.includes("INSERT INTO lot_comic_drama.cd_user_state")) {
       const owner = String(params[0]);
       if (sql.includes("VALUES ($1,NULL,$2)")) {

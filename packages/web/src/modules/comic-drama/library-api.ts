@@ -104,7 +104,15 @@ export const comicLibraryApi = {
     upload<{ mediaId: string; version: number }>(`/characters/${id}/files` + query(target), file, signal),
   materials: (params: Record<string, string>, signal?: AbortSignal) => get<ComicLibraryPage<ComicMaterial>>("/materials" + query(params), signal),
   materialUpload: (data: ComicMaterialInput, file: File, signal: AbortSignal) => upload<{ id: string; mediaId: string }>(
-    "/materials/upload" + query({ ...data, categoryKey: data.categoryKey ?? "", tags: data.tags.join(",") }), file, signal,
+    "/materials/upload" + query({
+      kind: data.kind,
+      name: data.name,
+      categoryKey: data.categoryKey ?? "",
+      tags: data.tags.join(","),
+      ...(data.dramaId ? { dramaId: data.dramaId } : {}),
+    }),
+    file,
+    signal,
   ),
   saveMediaAsMaterial: (mediaId: string, material: ComicMaterialInput) =>
     write<{ id: string }>("/materials/from-media", "POST", { mediaId, material }),

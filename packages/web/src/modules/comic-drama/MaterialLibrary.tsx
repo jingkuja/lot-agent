@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { comicMaterialKinds, type ComicMaterial, type ComicMaterialImageKind, type ComicMaterialKind } from "@lot-agent/core/comic-drama";
 import { useI18n } from "../../i18n/index.js";
 import { ArchiveDeleteButton, ArchiveDeleteErrors, ArchiveDeleteItem, useArchiveDelete } from "./ArchiveDelete.js";
+import { useComicDramaOptions } from "./CharacterFormDialog.js";
 import { comicLibraryApi, comicMaterialUploadAccept } from "./library-api.js";
 import { ChoiceSelect, comicListWords, LibraryDialog, libraryError, LibraryPagination, LibrarySearch, MediaPreview, MediaVersions, useComicChoices } from "./LibraryParts.js";
 import { comicGenerationApi } from "./generation-api.js";
@@ -28,6 +29,7 @@ export function MaterialLibrary({ initialVoiceTab = false }: { initialVoiceTab?:
   const [kind, setKind] = useState<ComicMaterialKind>("scene");
   const [tab, setTab] = useState<MaterialTab>(initialVoiceTab ? "voice" : "scene");
   const [query, setQuery] = useState("");
+  const [dramaFilter, setDramaFilter] = useState("");
   const [archived, setArchived] = useState(false);
   const [page, setPage] = useState(1);
   const [refresh, setRefresh] = useState(0);
@@ -39,9 +41,10 @@ export function MaterialLibrary({ initialVoiceTab = false }: { initialVoiceTab?:
   const [error, setError] = useState("");
   const [restoring, setRestoring] = useState(false);
   const choices = useComicChoices(kind);
+  const dramas = useComicDramaOptions(refresh);
   const reload = () => setRefresh(i => i + 1);
   const deletion = useArchiveDelete({
-    scope: JSON.stringify([tab, archived, query, page]),
+    scope: JSON.stringify([tab, archived, query, dramaFilter, page]),
     entries: archived && tab !== "tasks" && tab !== "voice" && list && list !== "error" ? list.entries.filter(row => row.archived) : [],
     remove: material => comicLibraryApi.deleteMaterial(material.id, true),
     describeError: comicGenerationError,
@@ -75,11 +78,17 @@ export function MaterialLibrary({ initialVoiceTab = false }: { initialVoiceTab?:
     if (tab === "voice" || tab === "tasks") return;
     const controller = new AbortController();
     setList(null);
-    void comicLibraryApi.materials({ kind, query, archived: String(archived), page: String(page) }, controller.signal).then(rows => {
+    void comicLibraryApi.materials({
+      kind,
+      query,
+      archived: String(archived),
+      page: String(page),
+      ...(dramaFilter ? { dramaId: dramaFilter } : {}),
+    }, controller.signal).then(rows => {
       if (!controller.signal.aborted) setList(rows);
     }).catch(() => { if (!controller.signal.aborted) setList("error"); });
     return () => controller.abort();
-  }, [kind, query, archived, page, refresh, tab]);
+  }, [kind, query, dramaFilter, archived, page, refresh, tab]);
   const versions = useCallback((signal: AbortSignal) => versionId ?
     comicLibraryApi.materialVersions(versionId, signal) : Promise.resolve([]), [versionId]);
   const tabs = <nav className="comic-steps" aria-label={t("素材分类")}>
@@ -130,7 +139,26 @@ export function MaterialLibrary({ initialVoiceTab = false }: { initialVoiceTab?:
     ) : <>
     <LibrarySearch query={query} search={value => { setQuery(value); setPage(1); }} archived={archived}
       onArchived={value => { setArchived(value); setPage(1); }} disabled={deletion.busy}
-      archiveAction={<ArchiveDeleteButton deletion={deletion} />} />
+      placeholder={t("搜索名称、标签或归属剧目")}
+      archiveAction={<ArchiveDeleteButton deletion={deletion} />}>
+      <label className="comic-character-drama-filter">
+        <span>{t("归属剧目")}</span>
+        <select
+          aria-label={t("按归属剧目筛选")}
+          value={dramaFilter}
+          disabled={deletion.busy}
+          onChange={event => { setDramaFilter(event.target.value); setPage(1); }}
+        >
+          <option value="">{t("全部剧目")}</option>
+          <option value="unassigned">{t("通用素材")}</option>
+          {dramas.map(item => (
+            <option key={item.id} value={item.id}>
+              {`《${item.title}》${item.archived ? ` (${t("已归档")})` : ""}`}
+            </option>
+          ))}
+        </select>
+      </label>
+    </LibrarySearch>
     <ArchiveDeleteErrors deletion={deletion} />
     {error && <p className="comic-error" role="alert">{t(error)}</p>}
     {list === "error" ? <button onClick={reload}>{t("重新读取")}</button> : list ? <>
@@ -138,6 +166,9 @@ export function MaterialLibrary({ initialVoiceTab = false }: { initialVoiceTab?:
       <div className="comic-library-grid">{list.entries.map(material => <article className="comic-library-card" key={material.id}>
         <MediaPreview key={material.media.id} media={material.media} title={material.name} />
         <strong>{material.name}</strong>
+        <small className="comic-drama-origin-tag" data-unassigned={!material.dramaTitle ? "true" : undefined}>
+          {material.dramaTitle ? `《${material.dramaTitle}》` : t("通用素材")}
+        </small>
         <small>{[choices.find(entry => entry.key === material.categoryKey)?.labels[locale] ?? material.categoryKey,
           ...material.tags, t("版本 {0}", [material.version])].filter(Boolean).join(" · ")}</small>
         <div className="comic-actions">
@@ -168,27 +199,47 @@ export function MaterialLibrary({ initialVoiceTab = false }: { initialVoiceTab?:
         name: String(form.get("name") ?? "").trim(),
         categoryKey: String(form.get("category") ?? "") || null,
         tags: comicListWords(String(form.get("tags") ?? "")),
+        dramaId: String(form.get("dramaId") ?? "") || null,
       });
       reload();
     }}>
       <label>{t("素材名称")}<input name="name" autoFocus required maxLength={120} defaultValue={editing.name} /></label>
+      <label>
+        {t("归属剧目")}
+        <select name="dramaId" aria-label={t("归属剧目")} defaultValue={editing.dramaId ?? ""}>
+          <option value="">{t("通用（不归属特定剧目）")}</option>
+          {dramas.map(item => (
+            <option key={item.id} value={item.id}>
+              {`《${item.title}》${item.archived ? ` (${t("已归档")})` : ""}`}
+            </option>
+          ))}
+        </select>
+      </label>
       <label>{t("分类")}<ChoiceSelect domain={editing.kind} name="category" aria-label={t("分类")} existing={editing.categoryKey}
         defaultValue={editing.categoryKey ?? ""} empty={t("未分类")} /></label>
       <label>{t("标签")}<input name="tags" maxLength={2400} defaultValue={editing.tags.join(", ")} placeholder={t("用逗号分隔")} /></label>
     </LibraryDialog>}
-    {uploading && <MaterialUpload initialKind={kind} material={uploading === "new" ? undefined : uploading}
+    {uploading && <MaterialUpload
+      initialKind={kind}
+      material={uploading === "new" ? undefined : uploading}
+      defaultDramaId={dramaFilter && dramaFilter !== "unassigned" ? dramaFilter : null}
+      dramas={dramas}
       close={() => setUploading(null)} done={nextKind => {
         if (uploading === "new") { setTab(nextKind); setKind(nextKind); setArchived(false); setQuery(""); setPage(1); }
         reload();
       }} />}
     {versionId && <MediaVersions list={versions} close={() => setVersionId(null)} />}
-    {generating && <MaterialImageGeneration {...generating} close={() => setGenerating(null)} submitted={generation.refresh} />}
+    {generating && <MaterialImageGeneration {...generating}
+      dramaId={generating.material ? undefined : (dramaFilter && dramaFilter !== "unassigned" ? dramaFilter : undefined)}
+      close={() => setGenerating(null)} submitted={generation.refresh} />}
   </>;
 }
 
-function MaterialUpload({ initialKind, material, close, done }: {
+function MaterialUpload({ initialKind, material, defaultDramaId, dramas, close, done }: {
   initialKind: ComicMaterialKind;
   material?: ComicMaterial;
+  defaultDramaId?: string | null;
+  dramas: ReturnType<typeof useComicDramaOptions>;
   close: () => void;
   done: (kind: ComicMaterialKind) => void;
 }) {
@@ -200,11 +251,23 @@ function MaterialUpload({ initialKind, material, close, done }: {
     else await comicLibraryApi.materialUpload({
       kind, name: String(form.get("name") ?? "").trim(), categoryKey: String(form.get("category") ?? "") || null,
       tags: comicListWords(String(form.get("tags") ?? "")),
+      dramaId: String(form.get("dramaId") ?? "") || null,
     }, file, signal);
     if (!signal.aborted) done(kind);
   }}>
     {material ? <strong>{material.name}</strong> : <>
       <label>{t("素材名称")}<input name="name" autoFocus required maxLength={120} /></label>
+      <label>
+        {t("归属剧目")}
+        <select name="dramaId" aria-label={t("归属剧目")} defaultValue={defaultDramaId ?? ""}>
+          <option value="">{t("通用（不归属特定剧目）")}</option>
+          {dramas.map(item => (
+            <option key={item.id} value={item.id}>
+              {`《${item.title}》${item.archived ? ` (${t("已归档")})` : ""}`}
+            </option>
+          ))}
+        </select>
+      </label>
       <div className="comic-fields">
         <label>{t("素材分类")}<select value={kind} onChange={event => setKind(event.target.value as ComicMaterialKind)}>
           {comicMaterialKinds.map(value => <option key={value} value={value}>{t(comicMaterialLabels[value])}</option>)}
