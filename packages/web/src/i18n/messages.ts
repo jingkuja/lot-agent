@@ -6337,6 +6337,24 @@ export const messages: Record<string, { en: string; id: string }> = {
   "全部成片": {"en": "All clips", "id": "Semua klip"},
   "暂无已归档的视频版本": {"en": "No archived video versions", "id": "Belum ada versi video yang diarsipkan"},
   "永久删除": {"en": "Delete permanently", "id": "Hapus permanen"},
+  "批量删除": {"en": "Bulk delete", "id": "Hapus massal"},
+  "批量删除（{0}）": {"en": "Bulk delete ({0})", "id": "Hapus massal ({0})"},
+  "删除中…": {"en": "Deleting…", "id": "Menghapus…"},
+  "选择「{0}」": {"en": "Select “{0}”", "id": "Pilih “{0}”"},
+  "删除「{0}」": {"en": "Delete “{0}”", "id": "Hapus “{0}”"},
+  "确定删除所选 {0} 项？删除后无法恢复。": {
+    "en": "Delete {0} selected items? This cannot be undone.",
+    "id": "Hapus {0} item yang dipilih? Tindakan ini tidak dapat dibatalkan.",
+  },
+  "删除所选 {0} 项？整部剧集的分集也将删除，已导出的正片会保留。": {
+    "en": "Delete {0} selected items? Deleting an entire drama also deletes its episodes. Existing exports are kept.",
+    "id": "Hapus {0} item yang dipilih? Menghapus drama juga menghapus episodenya. Hasil ekspor yang ada tetap tersimpan.",
+  },
+  "删除所选 {0} 项？已导出的正片会保留。": {
+    "en": "Delete {0} selected items? Existing exports are kept.",
+    "id": "Hapus {0} item yang dipilih? Hasil ekspor yang ada tetap tersimpan.",
+  },
+  "「{0}」删除失败。{1}": {"en": "Could not delete “{0}”. {1}", "id": "Gagal menghapus “{0}”. {1}"},
   "归档于 {0}": {"en": "Archived on {0}", "id": "Diarsipkan pada {0}"},
   "该版本当前为已采用版本，归档后将取消采用状态，可在历史成片的「已归档」中还原。确认归档？": {
     "en": "This version is currently adopted. Archiving clears adoption and can be restored from Archived in Video History. Continue?",

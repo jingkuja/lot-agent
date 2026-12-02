@@ -762,7 +762,7 @@ export class PgComicDramaRepository implements ComicDramaRepository {
            OR EXISTS (SELECT 1 FROM lot_comic_drama.cd_generation_requests gr
              WHERE gr.owner_id=s.owner_id AND gr.series_id=s.id AND gr.confirmed_at IS NOT NULL) AS in_progress
          FROM lot_comic_drama.cd_series s
-         WHERE s.owner_id=$1 AND s.deleted_at IS NULL AND ($2::boolean OR s.archived_at IS NULL)
+         WHERE s.owner_id=$1 AND s.deleted_at IS NULL AND (s.archived_at IS NOT NULL)=$2
        ),
        base AS (
          SELECT ${dramaSelectFields("d")},
@@ -771,10 +771,13 @@ export class PgComicDramaRepository implements ComicDramaRepository {
            EXISTS (SELECT 1 FROM ep_stats es WHERE es.drama_id=d.id AND NOT es.has_render AND es.in_progress) AS "hasInProgressEpisode",
            (SELECT count(*)::int FROM lot_comic_drama.cd_drama_cast dc WHERE dc.owner_id=d.owner_id AND dc.drama_id=d.id) AS "castCount"
          FROM lot_comic_drama.cd_dramas d
-         WHERE d.owner_id=$1 AND d.deleted_at IS NULL AND (d.archived_at IS NOT NULL)=$2
+         WHERE d.owner_id=$1 AND d.deleted_at IS NULL
+           AND (($2 AND (d.archived_at IS NOT NULL OR EXISTS (SELECT 1 FROM ep_stats es WHERE es.drama_id=d.id)))
+             OR (NOT $2 AND d.archived_at IS NULL))
            AND ($3='' OR strpos(lower(d.title),lower($3))>0 OR strpos(lower(d.synopsis),lower($3))>0 OR EXISTS (
              SELECT 1 FROM lot_comic_drama.cd_series s
-             WHERE s.owner_id=d.owner_id AND s.drama_id=d.id AND s.deleted_at IS NULL AND strpos(lower(s.title),lower($3))>0
+             WHERE s.owner_id=d.owner_id AND s.drama_id=d.id AND s.deleted_at IS NULL
+               AND (NOT $2 OR s.archived_at IS NOT NULL) AND strpos(lower(s.title),lower($3))>0
            ))
            AND ($4::timestamptz IS NULL OR (d.updated_at,d.id)<($4::timestamptz,$5::uuid))
        )
@@ -818,7 +821,7 @@ export class PgComicDramaRepository implements ComicDramaRepository {
            EXISTS (SELECT 1 FROM lot_comic_drama.cd_generation_requests gr
              WHERE gr.owner_id=s.owner_id AND gr.series_id=s.id AND gr.confirmed_at IS NOT NULL) AS "hasTakes"
          FROM lot_comic_drama.cd_series s
-         WHERE s.owner_id=$1 AND s.drama_id=ANY($2::uuid[]) AND s.deleted_at IS NULL AND ($3::boolean OR s.archived_at IS NULL)
+         WHERE s.owner_id=$1 AND s.drama_id=ANY($2::uuid[]) AND s.deleted_at IS NULL AND (s.archived_at IS NOT NULL)=$3
          ORDER BY s.episode_no ASC, s.created_at ASC, s.id ASC`,
         [owner, dramaIds, archived === "true"],
       );

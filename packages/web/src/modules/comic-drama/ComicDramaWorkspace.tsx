@@ -354,7 +354,7 @@ export function ComicDramaWorkspace({
     if (error instanceof ApiClientError && error.status === 409) return t("剧集已更新，请读取最新版本");
     return t("操作失败，请重试");
   };
-  async function run(operation: () => Promise<void>, report = setNotice) {
+  async function run(operation: () => Promise<void>, report: (message: string | null) => void = setNotice) {
     if (busyRef.current) return false;
     busyRef.current = true;
     setBusy(true);
@@ -856,18 +856,37 @@ export function ComicDramaWorkspace({
     episodes: drama.episodes,
     scriptContent: drama.scriptContent,
   });
+  const changeEpisode = async (entry: ComicDramaEpisodeBrief, action: "archive" | "remove") => {
+    await comicDramaApi[action](entry.id, entry.revision);
+    if (getDetail()?.series.id === entry.id) load(null);
+    if (sidebarSummary?.seriesId === entry.id) setSidebarSummary(null);
+    if (dramaView && dramaView.drama.id === entry.dramaId) {
+      const fresh = await comicDramaApi.getDrama(dramaView.drama.id).catch(() => null);
+      if (fresh) setDramaView(fresh);
+    }
+  };
+  const changeDrama = async (drama: ComicDramaTreeEntry, action: "archive" | "remove") => {
+    if (action === "archive") await comicDramaApi.archiveDrama(drama.id, drama.revision);
+    else await comicDramaApi.removeDrama(drama.id, drama.revision);
+    if (getDetail()?.series.dramaId === drama.id) load(null);
+    if (dramaView?.drama.id === drama.id) setDramaView(null);
+    if (sidebarSummary?.dramaId === drama.id) setSidebarSummary(null);
+    if (sidebarDrama?.dramaId === drama.id) setSidebarDrama(null);
+  };
   const handleChangeEpisode = async (entry: ComicDramaEpisodeBrief, action: "archive" | "remove") => {
     if (action === "remove" && !window.confirm(t(entry.clipCount > 0 ? "删除此剧集？已导出的正片不会删除。" : "删除此剧集？"))) return false;
     return run(async () => {
-      await comicDramaApi[action](entry.id, entry.revision);
-      if (getDetail()?.series.id === entry.id) load(null);
-      if (sidebarSummary?.seriesId === entry.id) setSidebarSummary(null);
-      if (dramaView && dramaView.drama.id === entry.dramaId) {
-        const fresh = await comicDramaApi.getDrama(dramaView.drama.id).catch(() => null);
-        if (fresh) setDramaView(fresh);
-      }
+      await changeEpisode(entry, action);
       setHistoryRefresh(v => v + 1);
     });
+  };
+  const removeArchived = async (entry: ComicDramaTreeEntry | ComicDramaEpisodeBrief) => {
+    let failure: string | null = null;
+    const removed = await run(
+      () => "episodes" in entry ? changeDrama(entry, "remove") : changeEpisode(entry, "remove"),
+      message => { failure = message; },
+    );
+    if (!removed) throw new Error(failure ?? t("操作失败，请重试"));
   };
 
   return <ComicUsdRateContext value={usdToCnyRate}><div className="comic-workspace">
@@ -1036,6 +1055,7 @@ export function ComicDramaWorkspace({
           open={id => void leave(() => { warnGeneratingIfSwitching(id); navigate(seriesPath(id)); })}
           derive={(id, action, inherit) => run(async () => saved(await comicDramaApi.derive(id, action, inherit)))}
           change={handleChangeEpisode}
+          removeArchived={removeArchived}
           onCreateDrama={() => showDramaDialog("create")}
           onOpenDrama={id => openDramaHub(id)}
           onOpenDramaEditor={dId => openDramaEditor(dId)}
@@ -1048,12 +1068,7 @@ export function ComicDramaWorkspace({
               : t("归档整部剧集？其下所有分集也将一并归档。");
             if (!window.confirm(msg)) return false;
             return run(async () => {
-              if (action === "archive") await comicDramaApi.archiveDrama(drama.id, drama.revision);
-              else await comicDramaApi.removeDrama(drama.id, drama.revision);
-              if (getDetail()?.series.dramaId === drama.id) load(null);
-              if (dramaView?.drama.id === drama.id) setDramaView(null);
-              if (sidebarSummary?.dramaId === drama.id) setSidebarSummary(null);
-              if (sidebarDrama?.dramaId === drama.id) setSidebarDrama(null);
+              await changeDrama(drama, action);
               setHistoryRefresh(v => v + 1);
             });
           }} />

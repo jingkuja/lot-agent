@@ -836,7 +836,7 @@ describe("P1 #5 & P1 #6: audition release, per-attempt stale callback guard, and
     const first = await submit();
     expect(first.status).toBe(200);
     expect(await first.json()).toMatchObject({ cached: false });
-    expect(ready).toHaveBeenCalledWith(ownerId, voiceId, false);
+    expect(ready).toHaveBeenCalledWith(ownerId, voiceId, "active", undefined);
     expect(provider.synthesize).toHaveBeenLastCalledWith(expect.objectContaining({
       model: "qwen-audio-3.0-tts-plus", voice: "provider-voice-id",
     }), expect.any(AbortSignal));

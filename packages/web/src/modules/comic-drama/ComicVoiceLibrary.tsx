@@ -4,6 +4,7 @@ import {
 } from "@lot-agent/core/comic-drama";
 import { ApiClientError, request } from "../../api/client.js";
 import { useI18n } from "../../i18n/index.js";
+import { ArchiveDeleteButton, ArchiveDeleteErrors, ArchiveDeleteItem, useArchiveDelete } from "./ArchiveDelete.js";
 import { ComicVoiceAuditionPanel } from "./ComicVoiceAudition.js";
 import { ComicVoiceDesignFields, voiceDesignPrompt } from "./ComicVoiceDesignFields.js";
 import { LibraryDialog, LibraryPagination, LibrarySearch, MediaPreview } from "./LibraryParts.js";
@@ -42,6 +43,18 @@ export function ComicVoiceLibrary({ tabs }: { tabs: ReactNode }) {
   const [description, setDescription] = useState<ComicLibraryVoice | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const reload = () => setRefresh(value => value + 1);
+  const deletion = useArchiveDelete({
+    scope: JSON.stringify([archived, query, page]),
+    entries: archived && rows ? rows.entries.filter(voice => voice.archived) : [],
+    remove: voice => comicLibraryApi.deleteArchivedVoice(voice.id),
+    describeError: voiceError,
+    blocked: !!busyId,
+    afterDelete: removed => {
+      setError("");
+      if (page > 1 && rows && !rows.more && rows.entries.every(row => removed.has(row.id))) setPage(page - 1);
+      reload();
+    },
+  });
   useEffect(() => {
     const controller = new AbortController();
     setFailed(false);
@@ -74,11 +87,15 @@ export function ComicVoiceLibrary({ tabs }: { tabs: ReactNode }) {
 
   return <>
     <header className="comic-heading comic-material-heading"><h1>{t("素材库")}</h1>
-      <button type="button" className="primary" disabled={!rows?.enabled} onClick={() => setCreating(true)}>＋ {t("创建音色")}</button>
+      <button type="button" className="primary" disabled={!rows?.enabled || deletion.busy} onClick={() => setCreating(true)}>
+        ＋ {t("创建音色")}
+      </button>
     </header>
     {tabs}
     <LibrarySearch query={query} search={value => { setQuery(value); setPage(1); }} archived={archived}
-      onArchived={value => { setArchived(value); setPage(1); }} placeholder={t("搜索音色名称或描述")} />
+      onArchived={value => { setArchived(value); setPage(1); }} placeholder={t("搜索音色名称或描述")}
+      disabled={deletion.busy} archiveAction={<ArchiveDeleteButton deletion={deletion} />} />
+    <ArchiveDeleteErrors deletion={deletion} />
     {rows && !rows.enabled && <p role="status">{t("漫剧音色服务尚未配置")}</p>}
     {error && <p className="comic-error" role="alert">{t(error)}</p>}
     {failed ? <button type="button" onClick={reload}>{t("重新读取")}</button> : rows ? <>
@@ -97,14 +114,15 @@ export function ComicVoiceLibrary({ tabs }: { tabs: ReactNode }) {
         </div>}
         <div className="comic-actions">
           {voice.status === "OK" && <button type="button" onClick={() => setAudition(voice)}>{t("试听音色")}</button>}
-          {(voice.status === "DEPLOYING" || voice.status === "unknown") && <button type="button" disabled={!!busyId}
+          {(voice.status === "DEPLOYING" || voice.status === "unknown") && <button type="button" disabled={deletion.busy}
             onClick={() => void update(voice, "refresh")}>{t("刷新音色状态")}</button>}
-          <button type="button" disabled={!!busyId} onClick={() => void update(voice, "archive")}>
+          <button type="button" disabled={deletion.busy} onClick={() => void update(voice, "archive")}>
             {t(voice.archived ? "取消归档" : "归档")}
           </button>
+          {archived && voice.archived && <ArchiveDeleteItem id={voice.id} name={voice.name} deletion={deletion} />}
         </div>
       </article>)}</div>
-      <LibraryPagination page={page} more={rows.more} change={setPage} />
+      <LibraryPagination page={page} more={rows.more} change={setPage} disabled={deletion.busy} />
     </> : <p role="status">{t("加载中…")}</p>}
     {creating && <CreateVoiceDialog close={() => { setCreating(false); reload(); }} created={() => {
       setArchived(false);

@@ -245,32 +245,38 @@ export function MediaVersions({ list, close }: { list: (signal: AbortSignal) => 
   </>;
 }
 
-export function LibraryPagination({ page, more, change }: { page: number; more: boolean; change: (page: number) => void }) {
+export function LibraryPagination({ page, more, change, disabled = false }: {
+  page: number; more: boolean; change: (page: number) => void; disabled?: boolean;
+}) {
   const { t } = useI18n();
   if (page === 1 && !more) return null;
   return <div className="comic-actions comic-library-pagination">
-    <button type="button" disabled={page === 1} onClick={() => change(page - 1)}>{t("上一页")}</button>
-    <button type="button" disabled={!more} onClick={() => change(page + 1)}>{t("下一页")}</button>
+    <button type="button" disabled={disabled || page === 1} onClick={() => change(page - 1)}>{t("上一页")}</button>
+    <button type="button" disabled={disabled || !more} onClick={() => change(page + 1)}>{t("下一页")}</button>
   </div>;
 }
 
-export function LibrarySearch({ query, search, archived, onArchived, placeholder, children }: {
+export function LibrarySearch({ query, search, archived, onArchived, placeholder, children, archiveAction, disabled = false }: {
   query: string;
   search: (value: string) => void;
   archived: boolean;
   onArchived: (value: boolean) => void;
   placeholder?: string;
   children?: ReactNode;
+  archiveAction?: ReactNode;
+  disabled?: boolean;
 }) {
   const { t } = useI18n();
   const label = placeholder ?? t("搜索名称或标签");
   return <form className="comic-history-controls" onSubmit={event => {
     event.preventDefault();
+    if (disabled) return;
     search(String(new FormData(event.currentTarget).get("query") ?? "").trim());
   }}>
-    <input key={query} aria-label={label} name="query" defaultValue={query} maxLength={120} placeholder={label} />
-    <button>{t("搜索")}</button>
+    <input key={query} aria-label={label} name="query" defaultValue={query} maxLength={120} placeholder={label} disabled={disabled} />
+    <button type="submit" disabled={disabled}>{t("搜索")}</button>
     {children}
-    <label><input type="checkbox" checked={archived} onChange={event => onArchived(event.target.checked)} />{t("已归档")}</label>
+    <label><input type="checkbox" checked={archived} disabled={disabled} onChange={event => onArchived(event.target.checked)} />{t("已归档")}</label>
+    {archived && archiveAction}
   </form>;
 }

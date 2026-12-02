@@ -17,12 +17,12 @@ import { readComicDictionary } from "./dictionary.js";
 import { writeComicCharacterVoice } from "./character-voice-store.js";
 import { assertComicDramaCompliance } from "./compliance.js";
 import { ComicEditConflict, type PgComicEdits } from "./edit-repository.js";
-import { ComicLibraryError, libraryMissing, libraryTransaction } from "./library-db.js";
+import { ComicLibraryError, libraryMissing, libraryTransaction, type ComicQuery } from "./library-db.js";
 import { insertComicMedia } from "./library-repository.js";
 import type { ComicMediaLibrary } from "./media-library.js";
 import { assertPreTtsAudioTools, stitchComicPreTtsWav } from "./pre-tts-audio.js";
 import { DEFAULT_TTS_MODEL } from "../models/media-defaults.js";
-import type { ComicVoices } from "./voices.js";
+import type { ComicVoiceAccess, ComicVoices } from "./voices.js";
 
 // Keep the stored preset IDs valid across the switch to Qwen system voices.
 const qwenVoiceIds: Record<ComicSpeechPresetId, string> = { alloy: "longanlingxin", nova: "longanlingxin", onyx: "longanlufeng" };
@@ -71,8 +71,8 @@ export class ComicEditSpeech {
     return { presetCatalog, presets: presetCatalog.map(preset => preset.id) };
   }
 
-  private async binding(owner: string, id: string) {
-    const { rows: [row] } = await this.pool.query<BindingRow>(`SELECT binding,voice_version AS version,clone_fingerprint AS fingerprint
+  private async binding(owner: string, id: string, db: ComicQuery = this.pool) {
+    const { rows: [row] } = await db.query<BindingRow>(`SELECT binding,voice_version AS version,clone_fingerprint AS fingerprint
       FROM ${cd}.cd_character_voice WHERE owner_id=$1 AND character_id=$2`, [owner, id]);
     return row && { ...row, binding: comicVoiceBindSchema.parse(row.binding) };
   }
@@ -83,7 +83,8 @@ export class ComicEditSpeech {
   }
 
   async settings(owner: string, id: string): Promise<ComicVoiceSettings> {
-    if (!(await this.pool.query(`SELECT 1 FROM ${cd}.cd_characters WHERE owner_id=$1 AND id=$2`, [owner, id])).rowCount) libraryMissing();
+    const character = await this.pool.query(`SELECT 1 FROM ${cd}.cd_characters WHERE owner_id=$1 AND id=$2 AND deleted_at IS NULL`, [owner, id]);
+    if (!character.rowCount) libraryMissing();
     const [current, clones] = await Promise.all([this.binding(owner, id), this.deps.clones?.list(owner) ?? []]);
     const boundId = current?.binding.kind === "library" ? current.binding.voiceId : null;
     return {
@@ -99,14 +100,15 @@ export class ComicEditSpeech {
     const exists = await this.pool.query(`SELECT 1 FROM ${cd}.cd_characters WHERE owner_id=$1 AND id=$2 AND archived_at IS NULL`, [owner, id]);
     if (!exists.rowCount) libraryMissing();
     if (binding.kind === "preset" && !this.deps.presetModel) throw unavailable();
-    if (binding.kind === "library") {
-      const current = (await this.binding(owner, id))?.binding;
-      await this.readyLibraryVoice(owner, binding.voiceId, current?.kind === "library" && current.voiceId === binding.voiceId);
-    }
     const fingerprint = binding.kind === "clone" ? digest(await this.ready(owner, binding.itemId)) : null;
     await libraryTransaction(this.pool, async db => {
       const locked = await db.query(`SELECT 1 FROM ${cd}.cd_characters WHERE owner_id=$1 AND id=$2 AND archived_at IS NULL FOR UPDATE`, [owner, id]);
       if (!locked.rowCount) libraryMissing();
+      if (binding.kind === "library") {
+        const current = (await this.binding(owner, id, db))?.binding;
+        const access = current?.kind === "library" && current.voiceId === binding.voiceId ? "bound" : "active";
+        await this.readyLibraryVoice(owner, binding.voiceId, access, db);
+      }
       await writeComicCharacterVoice(db, owner, id, binding, fingerprint);
     });
   }
@@ -138,7 +140,7 @@ export class ComicEditSpeech {
 
   private async resolve(owner: string, scope: ComicSpeechRequest["voice"]) {
     if (scope.kind === "library") {
-      const voice = await this.readyLibraryVoice(owner, scope.voiceId, false);
+      const voice = await this.readyLibraryVoice(owner, scope.voiceId, "active");
       return { voice, version: null, clone: false };
     }
     const binding = scope.kind === "character" ? await this.binding(owner, scope.characterId) : undefined;
@@ -149,7 +151,7 @@ export class ComicEditSpeech {
       return { voice, version: binding.version, clone: true };
     }
     if (selected?.kind === "library" && binding) {
-      const voice = await this.readyLibraryVoice(owner, selected.voiceId, true);
+      const voice = await this.readyLibraryVoice(owner, selected.voiceId, "bound");
       return { voice, version: binding.version, clone: false };
     }
     const targetModel = this.deps.presetModel;
@@ -160,9 +162,9 @@ export class ComicEditSpeech {
     throw unavailable();
   }
 
-  private async readyLibraryVoice(owner: string, voiceId: string, allowArchived: boolean) {
+  private async readyLibraryVoice(owner: string, voiceId: string, access: ComicVoiceAccess, lock?: ComicQuery) {
     if (!this.deps.libraryVoices) throw unavailable();
-    return this.deps.libraryVoices.ready(owner, voiceId, allowArchived);
+    return this.deps.libraryVoices.ready(owner, voiceId, access, lock);
   }
 
   private async readCacheRow(owner: string, fingerprint: string): Promise<CacheRow | undefined> {
@@ -210,10 +212,11 @@ export class ComicEditSpeech {
       const cloneVoice = await this.ready(owner, fields.voice.itemId);
       resolved = { voice: cloneVoice, version: null, clone: true };
     } else if (fields.voice.kind === "library") {
-      const voice = await this.readyLibraryVoice(owner, fields.voice.voiceId, true);
+      const voice = await this.readyLibraryVoice(owner, fields.voice.voiceId, "archived");
       resolved = { voice, version: null, clone: false };
     } else if (fields.voice.kind === "character") {
-      const exists = await this.pool.query(`SELECT 1 FROM ${cd}.cd_characters WHERE owner_id=$1 AND id=$2`, [owner, fields.voice.characterId]);
+      const exists = await this.pool.query(`SELECT 1 FROM ${cd}.cd_characters
+        WHERE owner_id=$1 AND id=$2 AND deleted_at IS NULL`, [owner, fields.voice.characterId]);
       if (!exists.rowCount) libraryMissing();
       resolved = await this.resolve(owner, { kind: "character", characterId: fields.voice.characterId });
     } else {

@@ -21,7 +21,7 @@ it("claims one remote create per owner and request, then reconciles an uncertain
   vi.stubEnv("QWEN_VOICE_TARGET_MODEL", targetModel);
   const row = {
     ...input, previewMediaId: null, archived: false, status: "unknown", targetModel,
-    credentialScope: "", prefix: "", voiceId: null as string | null,
+    credentialScope: "", prefix: "", voiceId: null as string | null, deleted: false,
   };
   const query = vi.fn(async (sql: string, params: string[]) => {
     if (params[0] !== owner) return { rows: [] };
@@ -30,6 +30,11 @@ it("claims one remote create per owner and request, then reconciles an uncertain
       if (row.prefix) return { rowCount: 0 };
       row.credentialScope = params[7];
       row.prefix = params[8];
+      return { rowCount: 1 };
+    }
+    if (sql.includes("SET deleted_at")) {
+      if (!row.archived || row.deleted) return { rowCount: 0 };
+      row.deleted = true;
       return { rowCount: 1 };
     }
     row.voiceId = params[2];
@@ -56,9 +61,19 @@ it("claims one remote create per owner and request, then reconciles an uncertain
   const refreshed = await voices.refresh(owner, input.id, signal);
   expect(refreshed).toMatchObject({ status: "OK", id: input.id });
   expect(refreshed).not.toHaveProperty("voiceId");
-  expect(await voices.ready(owner, input.id, false)).toEqual({ targetModel, voiceId: `${targetModel}-vd-${row.prefix}-a1b2` });
+  const identity = { targetModel, voiceId: `${targetModel}-vd-${row.prefix}-a1b2` };
+  expect(await voices.ready(owner, input.id, "active")).toEqual(identity);
   expect(fetcher.mock.calls.map(([, init]) => JSON.parse(init.body).input.action)).toEqual(["create_voice", "list_voice"]);
   await expect(submit()).resolves.toMatchObject({ status: "OK" });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+
+  await expect(voices.deleteArchived(owner, input.id)).rejects.toMatchObject({ code: "NOT_FOUND" });
+  row.archived = true;
+  await expect(voices.deleteArchived(owner, input.id)).resolves.toBeUndefined();
+  await expect(voices.ready(owner, input.id, "archived")).rejects.toMatchObject({ code: "EDIT_VOICE_UNAVAILABLE" });
+  await expect(voices.ready(owner, input.id, "bound")).resolves.toEqual(identity);
+  await expect(voices.refresh(owner, input.id, signal)).rejects.toMatchObject({ code: "NOT_FOUND" });
+  await expect(submit()).rejects.toMatchObject({ code: "NOT_FOUND" });
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
 

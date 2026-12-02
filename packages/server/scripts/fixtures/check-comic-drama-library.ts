@@ -54,6 +54,7 @@ export async function verifyComicLibrary(app: App, advanceClock: (ms: number) =>
   assert.notEqual(one.id, two.id);
   const list = await result<{ entries: Array<{ id: string }> }>(library("/materials?kind=scene"), 200);
   assert.deepEqual(list.entries.map(row => row.id), [one.id]);
+  await result(library(`/materials/${one.id}?archived=true`, "DELETE"), 404);
   await result(library(`/materials/${one.id}/files`, "POST", image2, "fixture-two", "image/png"), 404);
   await result(library(`/media/${one.mediaId}/links`, "GET", undefined, "fixture-two"), 404);
   const links = await result<ComicMediaLinks>(library(`/media/${one.mediaId}/links`), 200);
@@ -80,6 +81,10 @@ export async function verifyComicLibrary(app: App, advanceClock: (ms: number) =>
   assert.equal((await app.request(links.url)).status, 404);
   const renewed = await result<ComicMediaLinks>(library(`/media/${one.mediaId}/links`), 200);
   assert.deepEqual(Buffer.from(await (await app.request(renewed.url)).arrayBuffer()), image);
+  const archivedMaterial = `/materials/${one.id}?archived=true`;
+  await result(library(archivedMaterial, "DELETE", undefined, "fixture-two"), 404);
+  await result(library(archivedMaterial, "DELETE"), 200);
+  await result(library(`/materials/${one.id}/versions`), 404);
 
   const charData = { name: "林夏", aliases: ["小夏"], tags: [], roleKey: "lead", age: "24", personality: "勇敢", appearance: "短发" };
   const char = await result<{ id: string }>(library("/characters", "POST", charData), 201);
@@ -95,6 +100,13 @@ export async function verifyComicLibrary(app: App, advanceClock: (ms: number) =>
   const frontHistory = await result<ComicMediaVersion[]>(library(path + "/versions" + slot), 200);
   assert.deepEqual(frontHistory.map(entry => entry.version), [2, 1]);
   assert.equal((await library(path + "/versions" + slot, "GET", undefined, "fixture-two")).status, 404);
+  await result(library(path, "DELETE"), 404);
+  await result(library(path + "/archive", "POST"), 200);
+  await result(library(path, "DELETE", undefined, "fixture-two"), 404);
+  await result(library(path, "DELETE"), 200);
+  await result(library(path + "/versions" + slot), 404);
+  const archivedCharacters = await result<{ entries: Array<{ id: string }> }>(library("/characters?archived=true"), 200);
+  assert.ok(archivedCharacters.entries.every(entry => entry.id !== char.id));
 
   await result(library(mediaPath, "POST", Buffer.from("not its declared format"), "fixture-one", "image/png"), 415);
   await result(library(mediaPath, "POST", Buffer.alloc(20 * 1024 * 1024 + 1), "fixture-one", "image/png"), 413);

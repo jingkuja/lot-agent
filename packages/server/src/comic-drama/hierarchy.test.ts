@@ -270,7 +270,7 @@ function createHierarchyPool() {
       const dramaIds = new Set(params[1] as string[]);
       const archived = Boolean(params[2]);
       const matched = [...episodes.values()]
-        .filter(ep => ep.ownerId === owner && dramaIds.has(ep.dramaId) && !ep.deletedAt && (archived || !ep.archivedAt))
+        .filter(ep => ep.ownerId === owner && dramaIds.has(ep.dramaId) && !ep.deletedAt && Boolean(ep.archivedAt) === archived)
         .sort((a, b) => a.episodeNo - b.episodeNo)
         .map(ep => ({
           id: ep.id,
@@ -294,16 +294,16 @@ function createHierarchyPool() {
       const owner = String(params[0]);
       const archived = Boolean(params[1]);
       const q = String(params[2] ?? "").toLowerCase();
+      const visibleEpisodes = [...episodes.values()].filter(ep => ep.ownerId === owner && !ep.deletedAt && Boolean(ep.archivedAt) === archived);
       const matched = [...dramas.values()]
-        .filter(d => d.ownerId === owner && !d.deletedAt && Boolean(d.archivedAt) === archived)
+        .filter(d => d.ownerId === owner && !d.deletedAt && (archived
+          ? d.archivedAt || visibleEpisodes.some(ep => ep.dramaId === d.id) : !d.archivedAt))
         .filter(d => !q || d.title.toLowerCase().includes(q) || d.synopsis.toLowerCase().includes(q) ||
           [...episodes.values()].some(ep => ep.dramaId === d.id && !ep.deletedAt && ep.title.toLowerCase().includes(q)))
         .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
         .map(d => ({
           ...projectDrama(d),
-          episodeCount: [...episodes.values()].filter(
-            ep => ep.ownerId === owner && ep.dramaId === d.id && !ep.deletedAt && (archived || !ep.archivedAt),
-          ).length,
+          episodeCount: visibleEpisodes.filter(ep => ep.dramaId === d.id).length,
           exportedEpisodeCount: 0,
           hasInProgressEpisode: false,
         }));
@@ -543,6 +543,11 @@ describe("PgComicDramaRepository 3-tier hierarchy", () => {
     expect(tree.dramas).toHaveLength(1);
     expect(tree.dramas[0]?.episodeCount).toBe(2);
     expect(tree.dramas[0]?.clipCount).toBe(1);
+
+    store.episodes.get(ep2.series.id)!.archivedAt = new Date();
+    const separatelyArchived = await repo.listDramas(ownerId, { archived: "true" });
+    expect(separatelyArchived.dramas[0]).toMatchObject({ id: created.drama.id, archivedAt: null, episodeCount: 1 });
+    expect(separatelyArchived.dramas[0]?.episodes.map(entry => entry.id)).toEqual([ep2.series.id]);
 
     // Archive cascades to child episodes and clears current episode pointer
     await repo.archiveDrama(ownerId, created.drama.id, updatedDrama.revision);

@@ -3,9 +3,11 @@ import type {
   ComicCharacter, ComicDramaEditTaskEntry, ComicEditListEntry, ComicVideoHistory as VideoHistory, ComicVideoTake,
 } from "@lot-agent/core/comic-drama";
 import { useI18n } from "../../i18n/index.js";
+import { ArchiveDeleteButton, ArchiveDeleteErrors, ArchiveDeleteItem, useArchiveDelete } from "./ArchiveDelete.js";
 import { VideoTakeCard } from "./ComicVideoTakes.js";
 import { comicEditApi, editError } from "./edit-api.js";
 import { comicGenerationApi } from "./generation-api.js";
+import { comicGenerationError } from "./GenerationQuoteDialog.js";
 import { comicLibraryApi } from "./library-api.js";
 import { LibraryDialog } from "./LibraryParts.js";
 
@@ -45,9 +47,45 @@ export function ComicVideoHistory({ open, choose, openEdit, openDramaEdit, picke
   const [refresh, setRefresh] = useState(0);
   const [addingTake, setAddingTake] = useState<ComicVideoTake | null>(null);
   const [previewId, setPreviewId] = useState<string | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const [restoreError, setRestoreError] = useState("");
   const cursor = cursors.at(-1);
   const reload = () => setRefresh(value => value + 1);
   const showArchived = !picker && archivedTab;
+  const takeName = (take: ComicVideoTake) => [
+    take.dramaTitle, take.seriesTitle, take.ordinal === null ? null : t("分镜 {0}", [take.ordinal]), t("版本 {0}", [take.version]),
+  ].filter(Boolean).join(" · ");
+  const updateArchive = (removed: ReadonlySet<string>) => {
+    if (cursor && data && data !== "error" && !data.nextCursor && data.entries.every(take => removed.has(take.id))) {
+      setCursors(value => value.slice(0, -1));
+    }
+    reload();
+  };
+  const deletion = useArchiveDelete({
+    scope: JSON.stringify([showArchived, query, cursor]),
+    entries: showArchived && data && data !== "error" ? data.entries.map(take => ({ id: take.id, name: takeName(take) })) : [],
+    remove: take => comicGenerationApi.deleteVideoTake(take.id),
+    describeError: comicGenerationError,
+    blocked: restoring,
+    confirmMessage: (entries, batch) => batch ? t("确定删除所选 {0} 项？删除后无法恢复。", [entries.length])
+      : t("确定永久删除该视频版本吗？删除后无法恢复，对应视频文件将一并清理。"),
+    afterDelete: removed => {
+      setRestoreError("");
+      updateArchive(removed);
+    },
+  });
+  const restore = async (id: string) => {
+    setRestoring(true);
+    setRestoreError("");
+    try {
+      await comicGenerationApi.restoreVideoTake(id);
+      updateArchive(new Set([id]));
+    } catch (reason) {
+      setRestoreError(comicGenerationError(reason));
+    } finally {
+      setRestoring(false);
+    }
+  };
 
   useEffect(() => {
     const controller = new AbortController();
@@ -87,7 +125,10 @@ export function ComicVideoHistory({ open, choose, openEdit, openDramaEdit, picke
     <VideoTakeCard
       key={take.id}
       take={take}
-      archivedView={showArchived}
+      archivedActions={showArchived ? <>
+        <button type="button" className="primary" disabled={deletion.busy} onClick={() => void restore(take.id)}>{t("还原")}</button>
+        <ArchiveDeleteItem id={take.id} name={takeName(take)} deletion={deletion} label="永久删除" />
+      </> : undefined}
       open={showArchived ? undefined : () => open(take.seriesId, take.targetId)}
       choose={showArchived ? undefined : () => choose(take.id)}
       addToEdit={!showArchived && !picker && openEdit ? () => setAddingTake(take) : undefined}
@@ -103,11 +144,11 @@ export function ComicVideoHistory({ open, choose, openEdit, openDramaEdit, picke
         <h1>{t(picker ? "选择剪辑片源" : "历史成片")}</h1>
         {!picker && (
           <div className="comic-history-tabs" role="tablist" aria-label={t("成片分类")}>
-            <button type="button" role="tab" aria-selected={!archivedTab} onClick={() => {
-              setArchivedTab(false); setCursors([]); setPreviewId(null);
+            <button type="button" role="tab" disabled={deletion.busy} aria-selected={!archivedTab} onClick={() => {
+              setArchivedTab(false); setCursors([]); setPreviewId(null); setRestoreError("");
             }}>{t("全部成片")}</button>
-            <button type="button" role="tab" aria-selected={archivedTab} onClick={() => {
-              setArchivedTab(true); setCursors([]); setPreviewId(null);
+            <button type="button" role="tab" disabled={deletion.busy} aria-selected={archivedTab} onClick={() => {
+              setArchivedTab(true); setCursors([]); setPreviewId(null); setRestoreError("");
             }}>{t("已归档")}</button>
           </div>
         )}
@@ -119,7 +160,9 @@ export function ComicVideoHistory({ open, choose, openEdit, openDramaEdit, picke
     </header>
     <form className="comic-history-controls" onSubmit={event => {
       event.preventDefault();
+      if (deletion.busy) return;
       setCursors([]);
+      setRestoreError("");
       setQuery(filters(new FormData(event.currentTarget)));
       reload();
     }}>
@@ -135,8 +178,11 @@ export function ComicVideoHistory({ open, choose, openEdit, openDramaEdit, picke
       )}
       <label>{t("完成起始日期")}<input name="after" type="date" /></label>
       <label>{t("完成结束日期")}<input name="before" type="date" /></label>
-      <button type="submit">{t("筛选")}</button>
+      <button type="submit" disabled={deletion.busy}>{t("筛选")}</button>
+      {showArchived && <ArchiveDeleteButton deletion={deletion} />}
     </form>
+    <ArchiveDeleteErrors deletion={deletion} />
+    {restoreError && <p className="comic-error" role="alert">{t(restoreError)}</p>}
     {data === "error" ? <button type="button" onClick={reload}>{t("重新读取")}</button> : data ? <>
       {!data.entries.length ? <p className="comic-empty">{t(showArchived ? "暂无已归档的视频版本" : "暂无匹配的成片")}</p>
         : viewMode === "timeline" ? (
@@ -162,8 +208,10 @@ export function ComicVideoHistory({ open, choose, openEdit, openDramaEdit, picke
           </div>
         )}
       {(cursors.length > 0 || data.nextCursor) && <div className="comic-actions comic-library-pagination">
-        <button type="button" disabled={!cursors.length} onClick={() => setCursors(values => values.slice(0, -1))}>{t("上一页")}</button>
-        <button type="button" disabled={!data.nextCursor} onClick={() => {
+        <button type="button" disabled={deletion.busy || !cursors.length} onClick={() => setCursors(values => values.slice(0, -1))}>
+          {t("上一页")}
+        </button>
+        <button type="button" disabled={deletion.busy || !data.nextCursor} onClick={() => {
           if (data.nextCursor) setCursors(values => [...values, data.nextCursor!]);
         }}>{t("下一页")}</button>
       </div>}

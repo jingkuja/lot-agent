@@ -76,11 +76,13 @@ export const comicLibraryApi = {
   createVoice: (body: FormData, signal: AbortSignal) => request<ComicLibraryVoice>(root + "/voices", { method: "POST", body, signal }),
   refreshVoice: (id: string, signal?: AbortSignal) =>
     request<ComicLibraryVoice>(`${root}/voices/${encodeURIComponent(id)}/refresh`, { method: "POST", signal }),
+  deleteArchivedVoice: (id: string) => write<{ ok: true }>(`/voices/${encodeURIComponent(id)}`, "DELETE"),
   designCharacterVoice: (data: ComicCharacterVoiceDesignInput, signal: AbortSignal) =>
     request<ComicCharacterDesignVoice>(root + "/voices/character-design", { method: "POST", body: JSON.stringify(data), signal }),
   refreshCharacterVoice: (id: string, signal: AbortSignal) =>
     request<ComicCharacterDesignVoice>(`${root}/voices/character-design/${encodeURIComponent(id)}/refresh`, { method: "POST", signal }),
   archiveCharacter: (id: string) => write<{ ok: true }>(`/characters/${id}/archive`, "POST"),
+  deleteArchivedCharacter: (id: string) => write<{ ok: true }>(`/characters/${encodeURIComponent(id)}`, "DELETE"),
   outfit: (id: string, name: string) => write<ComicOutfit>(`/characters/${id}/outfits`, "POST", { name }),
   renameOutfit: (id: string, outfitId: string, name: string) => write<ComicOutfit>(`/characters/${id}/outfits/${outfitId}`, "PATCH", { name }),
   reorderOutfits: (id: string, outfitIds: string[]) => write<ComicOutfit[]>(`/characters/${id}/outfits/order`, "PUT", { outfitIds }),
@@ -101,7 +103,8 @@ export const comicLibraryApi = {
   materialVersions: (id: string, signal?: AbortSignal) => get<ComicMediaVersion[]>(`/materials/${id}/versions`, signal),
   archiveMaterial: (id: string) => write<{ ok: true }>(`/materials/${id}/archive`, "POST"),
   unarchiveMaterial: (id: string) => write<{ ok: true }>(`/materials/${id}/unarchive`, "POST"),
-  deleteMaterial: (id: string) => write<{ ok: true }>(`/materials/${id}`, "DELETE"),
+  deleteMaterial: (id: string, archivedOnly = false) =>
+    write<{ ok: true }>(`/materials/${id}${archivedOnly ? "?archived=true" : ""}`, "DELETE"),
   links: (id: string, signal?: AbortSignal) => get<ComicMediaLinks>(`/media/${id}/links`, signal),
   dictionary: (domain: ComicDictionaryDomain, signal?: AbortSignal) => get<ComicDictionaryEntry[]>(`/dictionary/${domain}`, signal),
   addEntry: async (domain: ComicDictionaryDomain, key: string, labels: ComicLabels) => {

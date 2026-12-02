@@ -203,6 +203,7 @@ export interface ComicLibraryRepository {
   createCharacter(owner: string, input: ComicCharacterInput): Promise<string>;
   editCharacter(owner: string, id: string, input: ComicCharacterInput): Promise<void>;
   archiveCharacter(owner: string, id: string): Promise<void>;
+  deleteArchivedCharacter(owner: string, id: string): Promise<void>;
   addOutfit(owner: string, id: string, name: string): Promise<ComicOutfit>;
   renameOutfit?(owner: string, characterId: string, outfitId: string, name: string): Promise<ComicOutfit>;
   reorderOutfits?(owner: string, characterId: string, outfitIds: string[]): Promise<ComicOutfit[]>;
@@ -220,5 +221,5 @@ export interface ComicLibraryRepository {
   materialVersions(owner: string, id: string): Promise<ComicMediaVersion[]>;
   archiveMaterial(owner: string, id: string): Promise<void>;
   unarchiveMaterial?(owner: string, id: string): Promise<void>;
-  deleteMaterial?(owner: string, id: string): Promise<void>;
+  deleteMaterial?(owner: string, id: string, archivedOnly?: boolean): Promise<void>;
 }

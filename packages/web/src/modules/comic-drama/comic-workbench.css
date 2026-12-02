@@ -1689,16 +1689,22 @@
 }
 
 .comic-character-card-meta small:empty { display: none; }
-.comic-page .comic-character-card-meta button {
-  border: 1px solid var(--border);
+.comic-page .comic-character-card-meta > button,
+.comic-page .comic-character-archive-actions > button {
   border-radius: 7px;
-  background: var(--bg-tool);
   min-height: 26px;
   padding: 3px 8px;
   font-size: 11.5px;
-  color: var(--text-secondary);
   box-shadow: none;
 }
+
+.comic-page .comic-character-card-meta > button {
+  border: 1px solid var(--border);
+  background: var(--bg-tool);
+  color: var(--text-secondary);
+}
+
+.comic-character-archive-actions { flex: 0 0 auto; }
 
 .comic-character-detail .comic-library-back { margin-bottom: 12px; }
 .comic-character-detail .comic-library-back svg { transform: rotate(180deg); }
@@ -2032,7 +2038,7 @@
     display: none;
   }
 
-  .comic-characters[data-character-open="true"] .comic-character-card-meta button {
+  .comic-characters[data-character-open="true"] .comic-character-card-meta > button {
     opacity: 0;
     min-height: 24px;
     padding: 2px 7px;
@@ -2043,8 +2049,14 @@
     transition: opacity 140ms ease;
   }
 
-  .comic-characters[data-character-open="true"] .comic-character-card:is(:hover, :focus-within) .comic-character-card-meta button {
+  .comic-characters[data-character-open="true"] .comic-character-card:is(:hover, :focus-within) .comic-character-card-meta > button {
     opacity: 1;
+  }
+
+  .comic-characters[data-character-open="true"] .comic-character-archive-actions {
+    padding: 2px;
+    border-radius: 8px;
+    background: var(--bg-card);
   }
 
   .comic-characters[data-character-open="true"] .comic-history-controls {

@@ -4,6 +4,7 @@ import type {
   ComicGenerationQuote,
 } from "@lot-agent/core/comic-drama";
 import { useI18n } from "../../i18n/index.js";
+import { ArchiveDeleteButton, ArchiveDeleteErrors, ArchiveDeleteItem, useArchiveDelete } from "./ArchiveDelete.js";
 import { comicDramaApi } from "./api.js";
 import { ComicStylePicker, type ComicStyleSelection } from "./ComicStylePicker.js";
 import { comicLibraryApi } from "./library-api.js";
@@ -40,6 +41,17 @@ export function CharacterLibrary({ characterId, open }: { characterId?: string; 
   const dramas = useComicDramaOptions(refresh);
   const roleName = (role: string | null) => roles.find(row => row.key === role)?.labels[locale] ?? role;
   const reloadList = () => setRefresh(i => i + 1);
+  const deletion = useArchiveDelete({
+    scope: JSON.stringify([archived, query, dramaFilter, page]),
+    entries: archived && list && list !== "error" ? list.entries.filter(character => character.archived) : [],
+    remove: character => comicLibraryApi.deleteArchivedCharacter(character.id),
+    describeError: libraryError,
+    afterDelete: removed => {
+      if (activeCharacter.current && removed.has(activeCharacter.current)) open();
+      if (page > 1 && list && list !== "error" && !list.more && list.entries.every(row => removed.has(row.id))) setPage(page - 1);
+      reloadList();
+    },
+  });
   const changeCharacter = useCallback((character: ComicCharacterDetail) => {
     setDetail(current => current && current !== "error" && current.id === character.id ? character : current);
     setRefresh(i => i + 1);
@@ -75,13 +87,17 @@ export function CharacterLibrary({ characterId, open }: { characterId?: string; 
     <section className="comic-character-gallery" aria-label={t("角色素材库")}>
       <header className="comic-heading comic-character-gallery-heading">
         <GalleryHeading>{t("角色素材库")}</GalleryHeading>
-        <button type="button" className="primary" onClick={() => setCreating(true)}><NewEpisodeIcon size={15} />{t("新建角色")}</button>
+        <button type="button" className="primary" disabled={deletion.busy} onClick={() => setCreating(true)}>
+          <NewEpisodeIcon size={15} />{t("新建角色")}
+        </button>
       </header>
       <LibrarySearch
         query={query}
         search={value => { setQuery(value); setPage(1); }}
         archived={archived}
         onArchived={value => { setArchived(value); setPage(1); }}
+        archiveAction={<ArchiveDeleteButton deletion={deletion} />}
+        disabled={deletion.busy}
         placeholder={t("搜索名称、标签或归属剧目")}
       >
         <label className="comic-character-drama-filter">
@@ -89,6 +105,7 @@ export function CharacterLibrary({ characterId, open }: { characterId?: string; 
           <select
             aria-label={t("按归属剧目筛选")}
             value={dramaFilter}
+            disabled={deletion.busy}
             onChange={event => { setDramaFilter(event.target.value); setPage(1); }}
           >
             <option value="">{t("全部剧目")}</option>
@@ -101,6 +118,7 @@ export function CharacterLibrary({ characterId, open }: { characterId?: string; 
           </select>
         </label>
       </LibrarySearch>
+      <ArchiveDeleteErrors deletion={deletion} />
       {list === "error" ? <button type="button" onClick={reloadList}>{t("重新读取")}</button> : list ? <>
         {list.entries.length === 0 && <div className="comic-empty">{t("暂无匹配的角色")}</div>}
         <div className="comic-character-grid">
@@ -121,10 +139,13 @@ export function CharacterLibrary({ characterId, open }: { characterId?: string; 
               </div>
               {!character.archived && <button type="button" aria-describedby={`comic-character-name-${character.id}`}
                 onClick={() => open(character.id)}>{t("编辑")}</button>}
+              {archived && character.archived && <span className="comic-actions comic-character-archive-actions">
+                <ArchiveDeleteItem id={character.id} name={character.name} deletion={deletion} />
+              </span>}
             </div>
           </article>)}
         </div>
-        <LibraryPagination page={page} more={list.more} change={setPage} />
+        <LibraryPagination page={page} more={list.more} change={setPage} disabled={deletion.busy} />
       </> : <p role="status">{t("加载中…")}</p>}
     </section>
     {characterId && <section className="comic-character-detail" ref={detailPane} tabIndex={-1} aria-label={t("角色素材")}>

@@ -1354,6 +1354,19 @@ details.comic-edit-card[open] > summary {
   cursor: pointer;
 }
 
+.comic-archive-checkbox {
+  flex: 0 0 auto;
+  inline-size: 16px;
+  block-size: 16px;
+  margin: 0 2px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.comic-archive-checkbox:disabled { cursor: default; }
+
+.comic-archive-errors { padding-inline-start: 28px; }
+
 .comic-library-controls label {
   flex: 0 1 240px;
   min-width: min(190px, 100%);
@@ -6226,13 +6239,13 @@ ul.comic-version-list pre {
   background: var(--bg-hover);
 }
 
-.comic-btn-danger {
+.comic-page button.comic-btn-danger {
   border-color: color-mix(in srgb, var(--error) 45%, var(--border-input));
   color: var(--error);
   background: color-mix(in srgb, var(--error) 6%, var(--bg-card));
 }
 
-.comic-btn-danger:hover {
+.comic-page button.comic-btn-danger:hover:not(:disabled) {
   background: color-mix(in srgb, var(--error) 13%, var(--bg-card));
   border-color: var(--error);
 }

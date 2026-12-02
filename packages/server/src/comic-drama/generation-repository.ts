@@ -303,7 +303,7 @@ export class PgComicGeneration {
   }
 
   async characterHistory(owner: string, id: string) {
-    const exists = await this.pool.query(`SELECT 1 FROM ${namespace}.cd_characters WHERE owner_id=$1 AND id=$2`, [owner, id]);
+    const exists = await this.pool.query(`SELECT 1 FROM ${namespace}.cd_characters WHERE owner_id=$1 AND id=$2 AND deleted_at IS NULL`, [owner, id]);
     if (!exists.rowCount) libraryMissing();
     const { rows } = await this.pool.query<ComicImageTake>(`SELECT ${takeColumns} ${joinTakes}
       WHERE t.owner_id=$1 AND r.character_id=$2

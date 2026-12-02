@@ -176,6 +176,41 @@ it("offers 12 preset cards, 4 commercial combo cards, custom style entry, and di
   }));
 });
 
+it("scopes bulk deletion to the current character archive filter", async () => {
+  vi.spyOn(comicDramaApi, "listDramaOptions").mockResolvedValue([]);
+  vi.spyOn(comicLibraryApi, "dictionary").mockResolvedValue([]);
+  const character = {
+    id: uuid(37), name: "草刺", aliases: [], tags: [], roleKey: null, age: "", appearance: "", personality: "", archived: true, cover: null,
+  };
+  let entries = [character, { ...character, id: uuid(38), name: "风铃" }];
+  vi.spyOn(comicLibraryApi, "characters").mockImplementation(async ({ archived, query }) => ({
+    entries: archived === "true" ? entries.filter(row => row.name.includes(query)) : [], more: false,
+  }));
+  const remove = vi.spyOn(comicLibraryApi, "deleteArchivedCharacter").mockImplementation(async id => {
+    entries = entries.filter(row => row.id !== id);
+    return { ok: true };
+  });
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  const host = await mount(createElement(CharacterLibrary, { open: vi.fn() }));
+  const batchButton = () => host.querySelector<HTMLButtonElement>("form button.comic-btn-danger");
+  expect(batchButton()).toBeNull();
+  await act(async () => { host.querySelector<HTMLInputElement>('form input[type="checkbox"]')!.click(); });
+  expect(batchButton()?.disabled).toBe(true);
+  await act(async () => { host.querySelector<HTMLInputElement>('[aria-label="选择「草刺」"]')!.click(); });
+  expect(batchButton()?.textContent).toBe("批量删除（1）");
+
+  await act(async () => {
+    host.querySelector<HTMLInputElement>('input[name="query"]')!.value = "风铃";
+    host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+  expect(batchButton()?.disabled).toBe(true);
+  await act(async () => { host.querySelector<HTMLInputElement>('[aria-label="选择「风铃」"]')!.click(); });
+  await act(async () => { batchButton()?.click(); });
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(remove.mock.calls).toEqual([[uuid(38)]]);
+  expect(host.textContent).toContain("暂无匹配的角色");
+});
+
 it.each([
   ["zh", "编辑", "编辑角色", "返回角色素材库"],
   ["en", "Edit", "Edit character", "Back to character library"],
@@ -576,19 +611,31 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
       }],
       nextCursor: null,
     };
-    vi.spyOn(comicDramaApi, "listDramas").mockResolvedValue(tree);
+    const archivedAt = "2026-11-30T12:00:00.000Z";
+    const archivedDrama = { ...tree.dramas[0], id: uuid(47), title: "已归档整剧", archivedAt, episodes: [
+      { ...episodes[0], id: uuid(48), dramaId: uuid(47), title: "归档整剧下的分集", archivedAt },
+    ] };
+    let archives = [{ ...tree.dramas[0], episodes: [{ ...episodes[1], archivedAt }] }, archivedDrama];
+    vi.spyOn(comicDramaApi, "listDramas").mockImplementation(async params => (
+      params.get("archived") === "true" ? { dramas: archives, nextCursor: null } : tree
+    ));
     vi.spyOn(api, "getProductLinks").mockResolvedValue({
       globle: 0, webUrl: "https://example.com", tokenhubUrl: "https://example.com",
     } as never);
 
     const open = vi.fn();
     const onAddEpisode = vi.fn();
+    const removeArchived = vi.fn(async (entry: ComicDramaTreeListing["dramas"][number] | ComicDramaEpisodeBrief) => {
+      archives = "episodes" in entry ? archives.filter(drama => drama.id !== entry.id)
+        : archives.filter(drama => drama.id !== entry.dramaId);
+    });
     const host = await mount(createElement(SeriesHistory, {
       busy: false,
       focusDramaId: dramaId,
       open,
       derive: vi.fn(async () => true),
       change: vi.fn(async () => true),
+      removeArchived,
       onCreateDrama: vi.fn(),
       onEditDrama: vi.fn(),
       onAddEpisode,
@@ -609,6 +656,19 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
     expect(group?.textContent).toContain("第一夜：风铃");
     expect(group?.textContent).toContain("第 2 集");
     expect(group?.textContent).toContain("第二夜：热咖啡");
+
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    await act(async () => { host.querySelector<HTMLInputElement>('form input[type="checkbox"]')!.click(); });
+    expect(host.querySelector('[aria-label="选择「雨夜便利店」"]')).toBeNull();
+    expect(host.querySelector('[aria-label="删除「雨夜便利店」"]')).toBeNull();
+    expect(host.querySelector('[aria-label="选择「第二夜：热咖啡」"]')).toBeTruthy();
+    await act(async () => {
+      for (const checkbox of host.querySelectorAll<HTMLInputElement>(".comic-archive-checkbox")) checkbox.click();
+    });
+    await act(async () => { host.querySelector<HTMLButtonElement>("form button.comic-btn-danger")!.click(); });
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(removeArchived.mock.calls.map(([entry]) => entry.id)).toEqual([episodes[1].id, archivedDrama.id]);
+    expect(host.querySelector(".comic-drama-tree")).toBeNull();
   });
 
   it("renders DramaHub 4-step preparation (outline -> cast -> script -> episodes) and clean episode creation flow", async () => {
@@ -1931,18 +1991,25 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
       seriesId: uuid(405), seriesTitle: "第一集", ordinal: 1, scene: "街角", clipSelectionRevision: 1,
     };
     const archivedTake = { ...activeTake, id: uuid(406), version: 1, adopted: false, archivedAt: "2026-11-30T12:00:00.000Z" };
+    const blockedTake = { ...archivedTake, id: uuid(407), version: 3 };
+    const removableTake = { ...archivedTake, id: uuid(408), version: 4 };
+    let archivedTakes = [archivedTake, blockedTake, removableTake];
 
     const historySpy = vi.spyOn(comicGenerationApi, "videoHistory").mockImplementation(async params => {
       const isArchived = params?.get("archived") === "true";
-      return { entries: [isArchived ? archivedTake : activeTake], nextCursor: null };
+      return { entries: isArchived ? archivedTakes : [activeTake], nextCursor: null };
     });
     vi.spyOn(comicLibraryApi, "characters").mockResolvedValue({
       entries: [], page: 1, pageSize: 20, total: 0, totalPages: 0,
     } as never);
     const archiveSpy = vi.spyOn(comicGenerationApi, "archiveVideoTake").mockResolvedValue({ ...activeTake, adopted: false, archivedAt: "2026-11-30T12:00:00.000Z" });
     const restoreSpy = vi.spyOn(comicGenerationApi, "restoreVideoTake").mockResolvedValue({ ...archivedTake, archivedAt: null });
-    const deleteSpy = vi.spyOn(comicGenerationApi, "deleteVideoTake").mockResolvedValue({ ok: true });
-    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const deleteSpy = vi.spyOn(comicGenerationApi, "deleteVideoTake").mockImplementation(async id => {
+      if (id === blockedTake.id) throw new ApiClientError("in use", 409, "TAKE_IN_USE");
+      archivedTakes = archivedTakes.filter(take => take.id !== id);
+      return { ok: true };
+    });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
 
     const cardHost = await mount(createElement(VideoTakeCard, {
       take: activeTake,
@@ -1993,6 +2060,20 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
       await Promise.resolve();
     });
     expect(deleteSpy).toHaveBeenCalledWith(archivedTake.id);
+
+    confirm.mockClear();
+    const batch = histHost.querySelector<HTMLButtonElement>("form button.comic-btn-danger")!;
+    await act(async () => {
+      for (const checkbox of histHost.querySelectorAll<HTMLInputElement>(".comic-archive-checkbox")) checkbox.click();
+    });
+    expect(batch.textContent).toBe("批量删除（2）");
+    await act(async () => { batch.click(); });
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(deleteSpy.mock.calls.map(([id]) => id)).toEqual([archivedTake.id, blockedTake.id, removableTake.id]);
+    expect(histHost.querySelector('ul[role="alert"]')?.textContent).toContain("该视频正在剪辑工程或导出任务中使用");
+    expect(histHost.querySelectorAll(".comic-video-card")).toHaveLength(1);
+    expect(histHost.querySelector<HTMLInputElement>(".comic-archive-checkbox")?.checked).toBe(true);
+    expect(batch.textContent).toBe("批量删除（1）");
   });
 
   it("allows per-episode style overrides in SeriesDialog while inheriting whole-drama defaults", async () => {

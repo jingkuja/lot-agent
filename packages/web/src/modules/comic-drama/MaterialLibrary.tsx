@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { comicMaterialKinds, type ComicMaterial, type ComicMaterialImageKind, type ComicMaterialKind } from "@lot-agent/core/comic-drama";
 import { useI18n } from "../../i18n/index.js";
+import { ArchiveDeleteButton, ArchiveDeleteErrors, ArchiveDeleteItem, useArchiveDelete } from "./ArchiveDelete.js";
 import { comicLibraryApi } from "./library-api.js";
 import { ChoiceSelect, comicListWords, LibraryDialog, libraryError, LibraryPagination, LibrarySearch, MediaPreview, MediaVersions, useComicChoices } from "./LibraryParts.js";
 import { comicGenerationApi } from "./generation-api.js";
@@ -41,8 +42,34 @@ export function MaterialLibrary({ initialVoiceTab = false }: { initialVoiceTab?:
   const [versionId, setVersionId] = useState<string | null>(null);
   const [generating, setGenerating] = useState<{ kind: ComicMaterialImageKind; material?: ComicMaterial } | null>(null);
   const [error, setError] = useState("");
+  const [restoring, setRestoring] = useState(false);
   const choices = useComicChoices(kind);
   const reload = () => setRefresh(i => i + 1);
+  const deletion = useArchiveDelete({
+    scope: JSON.stringify([tab, archived, query, page]),
+    entries: archived && tab !== "tasks" && tab !== "voice" && list && list !== "error" ? list.entries.filter(row => row.archived) : [],
+    remove: material => comicLibraryApi.deleteMaterial(material.id, true),
+    describeError: comicGenerationError,
+    blocked: restoring,
+    afterDelete: removed => {
+      setError("");
+      if (page > 1 && list && list !== "error" && !list.more && list.entries.every(row => removed.has(row.id))) setPage(page - 1);
+      reload();
+    },
+  });
+  const restore = async (material: ComicMaterial) => {
+    setRestoring(true);
+    setError("");
+    try {
+      await comicLibraryApi.unarchiveMaterial(material.id);
+      if (page > 1 && list && list !== "error" && !list.more && list.entries.length === 1) setPage(page - 1);
+      reload();
+    } catch (reason) {
+      setError(libraryError(reason));
+    } finally {
+      setRestoring(false);
+    }
+  };
   const generation = useGenerationHistory(comicGenerationApi.materialTakes, 5_000, 0, {
     shouldPoll: data => hasActiveComicTakes(data),
   });
@@ -62,14 +89,16 @@ export function MaterialLibrary({ initialVoiceTab = false }: { initialVoiceTab?:
     comicLibraryApi.materialVersions(versionId, signal) : Promise.resolve([]), [versionId]);
   const tabs = <nav className="comic-steps" aria-label={t("素材分类")}>
     {materialTabs.map(value => value === "voice" ? (
-      <button key={value} type="button" aria-pressed={tab === "voice"} onClick={() => setTab("voice")}>{t("人物配音")}</button>
+      <button key={value} type="button" aria-pressed={tab === "voice"} disabled={deletion.busy} onClick={() => setTab("voice")}>
+        {t("人物配音")}
+      </button>
     ) : value === "tasks" ? (
-      <button key={value} type="button" aria-pressed={tab === "tasks"} onClick={() => setTab("tasks")}>
+      <button key={value} type="button" aria-pressed={tab === "tasks"} disabled={deletion.busy} onClick={() => setTab("tasks")}>
         <span>{t("素材图片任务")}</span>
         {taskCount > 0 && <small className="comic-step-badge">{taskCount}</small>}
       </button>
     ) : (
-      <button key={value} type="button" aria-pressed={tab === value} onClick={() => {
+      <button key={value} type="button" aria-pressed={tab === value} disabled={deletion.busy} onClick={() => {
         setTab(value);
         setKind(value);
         setPage(1);
@@ -85,7 +114,7 @@ export function MaterialLibrary({ initialVoiceTab = false }: { initialVoiceTab?:
         {tab !== "tasks" && isImageKind(kind) && !archived && (
           <button type="button" onClick={() => setGenerating({ kind })}>{t("生成素材图片")}</button>
         )}
-        <button className="primary" onClick={() => setUploading("new")}>＋ {t("上传素材")}</button>
+        <button type="button" className="primary" disabled={deletion.busy} onClick={() => setUploading("new")}>＋ {t("上传素材")}</button>
       </div>
     </header>
     {tabs}
@@ -105,7 +134,9 @@ export function MaterialLibrary({ initialVoiceTab = false }: { initialVoiceTab?:
       </section>
     ) : <>
     <LibrarySearch query={query} search={value => { setQuery(value); setPage(1); }} archived={archived}
-      onArchived={value => { setArchived(value); setPage(1); }} />
+      onArchived={value => { setArchived(value); setPage(1); }} disabled={deletion.busy}
+      archiveAction={<ArchiveDeleteButton deletion={deletion} />} />
+    <ArchiveDeleteErrors deletion={deletion} />
     {error && <p className="comic-error" role="alert">{t(error)}</p>}
     {list === "error" ? <button onClick={reload}>{t("重新读取")}</button> : list ? <>
       {list.entries.length === 0 && <div className="comic-empty">{t("暂无匹配的素材")}</div>}
@@ -123,20 +154,18 @@ export function MaterialLibrary({ initialVoiceTab = false }: { initialVoiceTab?:
               if (window.confirm(t("归档此素材？"))) void comicLibraryApi.archiveMaterial(material.id)
                 .then(reload).catch(reason => setError(libraryError(reason)));
             }}>{t("归档")}</button>
-          </> : (
-            <button type="button" onClick={() => void comicLibraryApi.unarchiveMaterial(material.id)
-              .then(reload).catch(reason => setError(libraryError(reason)))}>{t("取消归档")}</button>
-          )}
+          </> : <button type="button" disabled={deletion.busy} onClick={() => void restore(material)}>{t("取消归档")}</button>}
           {!material.archived && isImageMaterial(material) && <button type="button" onClick={() => {
             setGenerating({ kind: material.kind, material });
           }}>{t("生成图片")}</button>}
-          <button type="button" onClick={() => {
-            if (window.confirm(t("彻底删除此素材？已被剪辑或画风参考使用的素材无法删除。"))) void comicLibraryApi.deleteMaterial(material.id)
-              .then(reload).catch(reason => setError(comicGenerationError(reason)));
-          }}>{t("删除")}</button>
+          {archived && material.archived ? <ArchiveDeleteItem id={material.id} name={material.name} deletion={deletion} />
+            : <button type="button" onClick={() => {
+              if (window.confirm(t("彻底删除此素材？已被剪辑或画风参考使用的素材无法删除。"))) void comicLibraryApi.deleteMaterial(material.id)
+                .then(reload).catch(reason => setError(comicGenerationError(reason)));
+            }}>{t("删除")}</button>}
         </div>
       </article>)}</div>
-      <LibraryPagination page={page} more={list.more} change={setPage} />
+      <LibraryPagination page={page} more={list.more} change={setPage} disabled={deletion.busy} />
     </> : <p role="status">{t("加载中…")}</p>}
     </>}
     {editing && <LibraryDialog title={t("编辑素材")} submitLabel={t("保存")} close={() => setEditing(null)} save={async form => {

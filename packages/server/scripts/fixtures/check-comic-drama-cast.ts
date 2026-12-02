@@ -87,6 +87,9 @@ export async function verifyComicCast(app: Hono<{ Variables: { userId: string } 
   const archivedCast = (await api<ComicDramaDetail>("/series/" + sequel.series.id)).cast[0];
   assert.equal(archivedCast.archived, true);
   assert.equal(archivedCast.snapshot.assets[0].media.id, oldImage.mediaId);
+  await api(characterPath, "DELETE");
+  const retainedCast = (await api<ComicDramaDetail>("/series/" + sequel.series.id)).cast[0];
+  assert.deepEqual(retainedCast, archivedCast);
 
   for (let i = 0; i < 25; i++) {
     await api("/series", "POST", { ...input, title: "W4 分页 " + i }, 201);

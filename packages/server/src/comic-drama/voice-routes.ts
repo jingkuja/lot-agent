@@ -59,5 +59,9 @@ export function createComicVoiceRoutes(voices: ComicVoices, accepting: () => voi
     await voices.archive(c.get("userId"), id(c.req.param("id")), input.data.archived);
     return c.json({ ok: true });
   });
+  app.delete("/voices/:id", async c => {
+    await voices.deleteArchived(c.get("userId"), id(c.req.param("id")));
+    return c.json({ ok: true });
+  });
   return app;
 }

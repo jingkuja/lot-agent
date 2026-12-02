@@ -10,7 +10,9 @@ import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { Pool } from "pg";
-import { COMIC_DRAMA_API_ROOT, COMIC_MEDIA_PATH, type ComicDramaContent, type ComicDramaDetail } from "@lot-agent/core/comic-drama";
+import {
+  COMIC_DRAMA_API_ROOT, COMIC_MEDIA_PATH, type ComicDramaContent, type ComicDramaDetail, type ComicDramaTreeListing,
+} from "@lot-agent/core/comic-drama";
 import { createComicDramaRoutes } from "../src/comic-drama/routes.js";
 import { PgComicDramaRepository } from "../src/comic-drama/repository.js";
 import { PgComicDictionary } from "../src/comic-drama/dictionary.js";
@@ -19,6 +21,8 @@ import { PgComicSettings } from "../src/comic-drama/settings-repository.js";
 import { ComicMediaLibrary } from "../src/comic-drama/media-library.js";
 import { PgComicRenders } from "../src/comic-drama/render-repository.js";
 import { createComicLibraryRoutes } from "../src/comic-drama/library-routes.js";
+import { createComicVoiceRoutes } from "../src/comic-drama/voice-routes.js";
+import { ComicVoices } from "../src/comic-drama/voices.js";
 import { comicFixturePng, verifyComicLibrary } from "./fixtures/check-comic-drama-library.js";
 import { verifyComicCast } from "./fixtures/check-comic-drama-cast.js";
 import { mountComicGenerationFixture, verifyComicGeneration } from "./fixtures/check-comic-drama-generation.js";
@@ -67,6 +71,7 @@ const files = new ComicMediaLibrary(fixtureMediaDir, library, {
 });
 const renders = new PgComicRenders(pool);
 app.route(COMIC_DRAMA_API_ROOT, createComicLibraryRoutes(library, new PgComicDictionary(pool), files, new PgComicSettings(pool)));
+app.route(COMIC_DRAMA_API_ROOT, createComicVoiceRoutes(new ComicVoices(pool, files), accepting));
 app.route(COMIC_MEDIA_PATH.slice(0, -1), files.publicRoutes({
   resolve: async token => token === "fixture-one" ? { userId: owner } : token === "fixture-two" ? { userId: other } : null,
 }, (id, key) => renders.hasFile(id, key)));
@@ -152,6 +157,11 @@ try {
   await json("/" + sequel.series.id + "/archive", "POST", { expectedRevision: sequel.series.revision });
   assert.deepEqual(await json("/current"), { seriesId: null });
   assert.equal((await req("/current", "PUT", { seriesId: sequel.series.id })).status, 404);
+  const archivedTree = await app.request(COMIC_DRAMA_API_ROOT + "/dramas?archived=true", { headers: { Authorization: "Bearer fixture-one" } });
+  assert.equal(archivedTree.status, 200);
+  const archivedDrama = ((await archivedTree.json()) as ComicDramaTreeListing).dramas.find(drama => drama.id === series.dramaId);
+  assert.equal(archivedDrama?.archivedAt, null);
+  assert.deepEqual(archivedDrama?.episodes.map(episode => episode.id), [sequel.series.id]);
   const history = await json<{ entries: Array<{ id: string }> }>("?query=" + encodeURIComponent(fields.title));
   assert.deepEqual(new Set(history.entries.map(entry => entry.id)), new Set([series.id, duplicate.series.id]));
   assert.equal((await req("/" + duplicate.series.id, "DELETE", { expectedRevision: duplicate.series.revision })).status, 200);
@@ -160,6 +170,21 @@ try {
 
   await verifyComicLibrary(app, ms => { clockOffset += ms; });
   await verifyComicCast(app);
+  const voiceId = randomUUID();
+  await pool.query(`INSERT INTO lot_comic_drama.cd_voices (owner_id,id,name,kind,target_model,credential_scope,prefix,status)
+    VALUES($1,$2,'Archive fixture','design','qwen-audio-3.0-tts-plus','fixture','archivefixture','failed')`, [owner, voiceId]);
+  const voiceRequest = (path: string, method: string, account = "fixture-one", body?: object) => app.request(COMIC_DRAMA_API_ROOT + path, {
+    method, headers: { Authorization: `Bearer ${account}`, "Content-Type": "application/json" }, body: body && JSON.stringify(body),
+  });
+  const voicePath = "/voices/" + voiceId;
+  assert.equal((await voiceRequest(voicePath, "DELETE")).status, 404);
+  assert.equal((await voiceRequest(voicePath, "PATCH", "fixture-one", { archived: true })).status, 200);
+  assert.equal((await voiceRequest(voicePath, "DELETE", "fixture-two")).status, 404);
+  assert.equal((await voiceRequest(voicePath, "DELETE")).status, 200);
+  assert.equal((await voiceRequest(voicePath, "PATCH", "fixture-one", { archived: false })).status, 404);
+  const voices = await (await voiceRequest("/voices?archived=true", "GET")).json() as { entries: { id: string }[] };
+  assert.ok(voices.entries.every(voice => voice.id !== voiceId));
+  console.log("PASS archive deletion PG/HTTP: owner and archive state checks, item visibility, and disabled restore");
   if (generation) await verifyComicGeneration(app, pool, generation);
   const videoFixture = generation ? await verifyComicVideo(app, pool, generation.video, ms => { clockOffset += ms; }) : null;
   if (videoFixture) await verifyComicSettlements(pool, owner, videoFixture.episode);

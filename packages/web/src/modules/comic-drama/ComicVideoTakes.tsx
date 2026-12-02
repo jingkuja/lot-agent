@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type {
   ComicDramaClip, ComicGenerationMode, ComicMediaLinks, ComicTake, ComicVideoReceipt, ComicVideoTake,
 } from "@lot-agent/core/comic-drama";
@@ -232,17 +232,18 @@ export function VideoTakePlayer({ mediaId, posterMediaId, version, player }: {
 }
 
 export function VideoTakeCard({
-  take, adopt, refresh, open, choose, addToEdit, selected = false, previewOpen, togglePreview, archivedView = false, onSwitchVideoModel,
+  take, adopt, refresh, open, choose, addToEdit, selected = false, previewOpen, togglePreview, archivedActions, onSwitchVideoModel,
 }: {
   take: ComicVideoTake; adopt?: () => Promise<unknown>; refresh: () => void; open?: () => void;
   choose?: () => void; addToEdit?: () => void; selected?: boolean; previewOpen?: boolean; togglePreview?: () => void;
-  archivedView?: boolean;
+  archivedActions?: ReactNode;
   onSwitchVideoModel?: () => void;
 }) {
   const { t, locale } = useI18n();
+  const archivedView = !!archivedActions;
   const [downloading, setDownloading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [lifecycleBusy, setLifecycleBusy] = useState<"archive" | "restore" | "delete" | null>(null);
+  const [archiving, setArchiving] = useState(false);
   const [receiptOpen, openReceipt] = useState(false);
   const [error, setError] = useState("");
   const [selectionConflict, setSelectionConflict] = useState(false);
@@ -286,32 +287,15 @@ export function VideoTakeCard({
     finally { setSaving(false); }
   };
   const performArchive = async () => {
-    if (lifecycleBusy) return;
+    if (archiving) return;
     if (take.adopted && !window.confirm(t("该版本当前为已采用版本，归档后将取消采用状态，可在历史成片的「已归档」中还原。确认归档？"))) {
       return;
     }
-    setLifecycleBusy("archive");
+    setArchiving(true);
     setError("");
     try { await comicGenerationApi.archiveVideoTake(take.id); refresh(); }
     catch (reason) { setError(comicGenerationError(reason)); }
-    finally { setLifecycleBusy(null); }
-  };
-  const performRestore = async () => {
-    if (lifecycleBusy) return;
-    setLifecycleBusy("restore");
-    setError("");
-    try { await comicGenerationApi.restoreVideoTake(take.id); refresh(); }
-    catch (reason) { setError(comicGenerationError(reason)); }
-    finally { setLifecycleBusy(null); }
-  };
-  const performDelete = async () => {
-    if (lifecycleBusy) return;
-    if (!window.confirm(t("确定永久删除该视频版本吗？删除后无法恢复，对应视频文件将一并清理。"))) return;
-    setLifecycleBusy("delete");
-    setError("");
-    try { await comicGenerationApi.deleteVideoTake(take.id); refresh(); }
-    catch (reason) { setError(comicGenerationError(reason)); }
-    finally { setLifecycleBusy(null); }
+    finally { setArchiving(false); }
   };
   const canArchive = !archivedView && !selected && ["ready", "failed", "cancelled", "released"].includes(take.state);
   const canReceipt = !selected && !["pending", "cancelled"].includes(take.state);
@@ -360,7 +344,7 @@ export function VideoTakeCard({
         {!archivedView && take.state === "ready" && (adopt || choose || addToEdit) && (
           <div className="comic-video-primary-actions">
             {adopt && (
-              <button type="button" className="primary" onClick={() => void performAdopt()} disabled={saving || lifecycleBusy !== null}>
+              <button type="button" className="primary" onClick={() => void performAdopt()} disabled={saving || archiving}>
                 {t("采用此版本")}
               </button>
             )}
@@ -368,16 +352,7 @@ export function VideoTakeCard({
             {addToEdit && <button type="button" onClick={addToEdit}>{t("加入剪辑台")}</button>}
           </div>
         )}
-        {archivedView && (
-          <div className="comic-video-primary-actions">
-            <button type="button" className="primary" disabled={lifecycleBusy !== null} onClick={() => void performRestore()}>
-              {t("还原")}
-            </button>
-            <button type="button" className="comic-btn-danger" disabled={lifecycleBusy !== null} onClick={() => void performDelete()}>
-              {t("永久删除")}
-            </button>
-          </div>
-        )}
+        {archivedView && <div className="comic-actions">{archivedActions}</div>}
         {take.state === "ready" && take.mediaId && (
           <div className="comic-video-tool-bar">
             {togglePreview && <button type="button" aria-expanded={!!previewOpen} onClick={togglePreview}>
@@ -412,7 +387,7 @@ export function VideoTakeCard({
               )}
             </div>
             {canArchive && (
-              <button type="button" className="comic-video-link-btn" disabled={lifecycleBusy !== null} onClick={() => void performArchive()}>
+              <button type="button" className="comic-video-link-btn" disabled={archiving} onClick={() => void performArchive()}>
                 {t("归档")}
               </button>
             )}

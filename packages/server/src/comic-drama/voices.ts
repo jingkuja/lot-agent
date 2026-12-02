@@ -13,21 +13,27 @@ import { inspectMedia } from "../marketing-video/media.js";
 import { designComicCharacterVoice } from "./character-voice-design.js";
 import { comicVoiceCredentialScope } from "./character-voice-store.js";
 import { assertComicDramaCompliance } from "./compliance.js";
-import { ComicLibraryError, libraryMissing, libraryTransaction } from "./library-db.js";
+import { ComicLibraryError, libraryMissing, libraryTransaction, type ComicQuery } from "./library-db.js";
 import { insertComicMedia } from "./library-repository.js";
 import type { ComicMediaLibrary } from "./media-library.js";
 
 const table = "lot_comic_drama.cd_voices";
 const columns = `id,name,kind,voice_prompt AS "voicePrompt",preview_text AS "previewText",preview_media_id AS "previewMediaId",
   status,archived_at IS NOT NULL AS archived,target_model AS "targetModel",voice_id AS "voiceId",
-  credential_scope AS "credentialScope",prefix`;
+  credential_scope AS "credentialScope",prefix,deleted_at IS NOT NULL AS deleted`;
 const pageSize = 24;
-type VoiceRow = ComicLibraryVoice & { targetModel: string; voiceId: string | null; credentialScope: string; prefix: string };
+type VoiceRow = ComicLibraryVoice & { targetModel: string; voiceId: string | null; credentialScope: string; prefix: string; deleted: boolean };
+export type ComicVoiceAccess = "active" | "archived" | "bound";
 const view = ({ id, name, kind, voicePrompt, previewText, previewMediaId, status, archived }: VoiceRow): ComicLibraryVoice =>
   ({ id, name, kind, voicePrompt, previewText, previewMediaId, status, archived });
 const characterDesignView = ({ id, name, status, previewMediaId, voiceId }: VoiceRow): ComicCharacterDesignVoice =>
   ({ id, name, status, previewMediaId, voiceId });
 const unavailable = () => new ComicLibraryError("EDIT_VOICE_UNAVAILABLE", 404);
+
+function visibleVoice(row: VoiceRow | undefined) {
+  if (!row || row.deleted) libraryMissing();
+  return row;
+}
 
 function enabled(config: ReturnType<typeof loadTwinVoiceConfig>) {
   return !!config.apiKey && /^qwen-audio-3\.[01]-tts-(plus|flash)$/.test(config.targetModel);
@@ -61,16 +67,16 @@ async function sampleData(sample: File, signal: AbortSignal) {
 export class ComicVoices {
   constructor(private readonly pool: Pool, private readonly media: ComicMediaLibrary) {}
 
-  private async find(owner: string, id: string) {
-    const { rows: [row] } = await this.pool.query<VoiceRow>(
-      `SELECT ${columns} FROM ${table} WHERE owner_id=$1 AND id=$2`, [owner, id],
+  private async find(owner: string, id: string, lock?: ComicQuery) {
+    const { rows: [row] } = await (lock ?? this.pool).query<VoiceRow>(
+      `SELECT ${columns} FROM ${table} WHERE owner_id=$1 AND id=$2 ${lock ? "FOR SHARE" : ""}`, [owner, id],
     );
     return row;
   }
 
   async list(owner: string, query: string, archived: boolean, page: number): Promise<ComicLibraryVoiceList> {
     const { rows } = await this.pool.query<VoiceRow>(
-      `SELECT ${columns} FROM ${table} WHERE owner_id=$1 AND (archived_at IS NOT NULL)=$2
+      `SELECT ${columns} FROM ${table} WHERE owner_id=$1 AND deleted_at IS NULL AND (archived_at IS NOT NULL)=$2
         AND (strpos(lower(name),lower($3))>0 OR strpos(lower(coalesce(voice_prompt,'')),lower($3))>0)
         ORDER BY created_at DESC,id DESC LIMIT $4 OFFSET $5`,
       [owner, archived, query, pageSize + 1, (page - 1) * pageSize],
@@ -92,10 +98,10 @@ export class ComicVoices {
     return { entries: await this.choices(owner, null), enabled: enabled(loadTwinVoiceConfig()) };
   }
 
-  async ready(owner: string, id: string, allowArchived: boolean) {
-    const row = await this.find(owner, id);
+  async ready(owner: string, id: string, access: ComicVoiceAccess, lock?: ComicQuery) {
+    const row = await this.find(owner, id, lock);
     const config = loadTwinVoiceConfig();
-    if (!row?.voiceId || row.status !== "OK" || (!allowArchived && row.archived)
+    if (!row?.voiceId || row.status !== "OK" || (row.archived && access === "active") || (row.deleted && access !== "bound")
       || !config.apiKey || row.credentialScope !== comicVoiceCredentialScope(config)) throw unavailable();
     return { targetModel: row.targetModel, voiceId: row.voiceId };
   }
@@ -110,6 +116,7 @@ export class ComicVoices {
   ) {
     const prior = await this.find(owner, input.id);
     if (prior) {
+      visibleVoice(prior);
       if (prior.kind !== "design") throw unavailable();
       return characterDesignView(prior);
     }
@@ -124,14 +131,14 @@ export class ComicVoices {
   }
 
   async refreshCharacterDesign(owner: string, id: string, signal: AbortSignal) {
-    const row = await this.find(owner, id);
-    if (row?.kind !== "design") libraryMissing();
+    const row = visibleVoice(await this.find(owner, id));
+    if (row.kind !== "design") libraryMissing();
     return characterDesignView(await this.refreshVoice(owner, row, signal));
   }
 
   private async createVoice(owner: string, input: ComicLibraryVoiceCreate, sample: File | undefined, signal: AbortSignal, accepting: () => void) {
     const prior = await this.find(owner, input.id);
-    if (prior) return prior;
+    if (prior) return visibleVoice(prior);
     accepting();
     const config = loadTwinVoiceConfig();
     if (!enabled(config)) throw new ComicLibraryError("COMIC_VOICE_UNCONFIGURED", 503);
@@ -175,7 +182,7 @@ export class ComicVoices {
         }
       }
     }
-    return await this.find(owner, input.id) ?? libraryMissing();
+    return visibleVoice(await this.find(owner, input.id));
   }
 
   private async savePreview(owner: string, id: string, { data, format }: { data: string; format: "wav" | "mp3" }, signal: AbortSignal) {
@@ -191,7 +198,7 @@ export class ComicVoices {
   }
 
   async refresh(owner: string, id: string, signal: AbortSignal) {
-    const row = await this.find(owner, id) ?? libraryMissing();
+    const row = visibleVoice(await this.find(owner, id));
     return view(await this.refreshVoice(owner, row, signal));
   }
 
@@ -205,14 +212,22 @@ export class ComicVoices {
       await this.pool.query(`UPDATE ${table} SET voice_id=$3,status=$4 WHERE owner_id=$1 AND id=$2
         AND status IN ('unknown','DEPLOYING') AND (voice_id IS NULL OR voice_id=$3)`, [owner, row.id, remote.voiceId, remote.status]);
     }
-    return await this.find(owner, row.id) ?? libraryMissing();
+    return visibleVoice(await this.find(owner, row.id));
   }
 
   async archive(owner: string, id: string, archived: boolean) {
     const result = await this.pool.query(
-      `UPDATE ${table} SET archived_at=CASE WHEN $3 THEN coalesce(archived_at,now()) ELSE NULL END WHERE owner_id=$1 AND id=$2`,
+      `UPDATE ${table} SET archived_at=CASE WHEN $3 THEN coalesce(archived_at,now()) ELSE NULL END
+       WHERE owner_id=$1 AND id=$2 AND deleted_at IS NULL`,
       [owner, id, archived],
     );
+    if (!result.rowCount) libraryMissing();
+  }
+
+  async deleteArchived(owner: string, id: string) {
+    // Retain the enrollment receipt and support characters that already use this voice.
+    const result = await this.pool.query(`UPDATE ${table} SET deleted_at=clock_timestamp()
+      WHERE owner_id=$1 AND id=$2 AND archived_at IS NOT NULL AND deleted_at IS NULL`, [owner, id]);
     if (!result.rowCount) libraryMissing();
   }
 }

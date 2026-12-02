@@ -67,6 +67,10 @@ export function createComicLibraryRoutes(
     await repo.archiveCharacter(c.get("userId"), id(c.req.param("id")));
     return c.json({ ok: true });
   });
+  app.delete("/characters/:id", async c => {
+    await repo.deleteArchivedCharacter(c.get("userId"), id(c.req.param("id")));
+    return c.json({ ok: true });
+  });
   app.post("/characters/:id/outfits", async c => {
     const data = comicOutfitInput.safeParse(await c.req.json().catch(() => null));
     if (!data.success) return c.json({ code: "INVALID_INPUT" }, 400);
@@ -156,7 +160,9 @@ export function createComicLibraryRoutes(
   });
   app.delete("/materials/:id", async c => {
     if (!repo.deleteMaterial) return c.json({ code: "NOT_FOUND" }, 404);
-    await repo.deleteMaterial(c.get("userId"), id(c.req.param("id")));
+    const archived = c.req.query("archived");
+    if (archived !== undefined && archived !== "true") return c.json({ code: "INVALID_INPUT" }, 400);
+    await repo.deleteMaterial(c.get("userId"), id(c.req.param("id")), archived === "true");
     return c.json({ ok: true });
   });
   app.get("/media/:id/links", async c => c.json(await files.links(c.get("userId"), id(c.req.param("id")))));

@@ -155,6 +155,7 @@ export const migrations: Migration[] = [
   comicDramaCharacterGender,
   comicDramaVideoTakeArchive,
   comicDramaStyleProfiles,
+  comicDramaLibraryDeletion,
 ];
 import { marketingShotDurations } from "./0041-marketing-shot-durations.js";
 
@@ -230,3 +231,4 @@ import { comicDramaVoices } from "./0110-comic-drama-voices.js";
 import { comicDramaCharacterGender } from "./0111-comic-drama-character-gender.js";
 import { comicDramaVideoTakeArchive } from "./0112-comic-drama-video-take-archive.js";
 import { comicDramaStyleProfiles } from "./0113-comic-drama-style-profiles.js";
+import { comicDramaLibraryDeletion } from "./0114-comic-drama-library-deletion.js";

@@ -97,7 +97,7 @@ export class PgComicLibrary implements ComicLibraryRepository {
          SELECT ${mediaValue} AS cover FROM ${tables}.cd_character_assets a JOIN ${tables}.cd_media f ON f.id=a.media_id
          WHERE a.character_id=c.id AND a.deleted_at IS NULL ORDER BY (a.kind='slot' AND a.key='front') DESC,f.created_at DESC,f.id DESC LIMIT 1
        ) hero ON true
-       WHERE c.owner_id=$1 AND (c.archived_at IS NOT NULL)=$2
+       WHERE c.owner_id=$1 AND c.deleted_at IS NULL AND (c.archived_at IS NOT NULL)=$2
          AND strpos(lower(c.name || ' ' || array_to_string(c.aliases,' ') || ' ' || array_to_string(c.tags,' ')
            || ' ' || coalesce(d.title,'')),lower($3))>0
          ${dramaFilter}
@@ -111,7 +111,7 @@ export class PgComicLibrary implements ComicLibraryRepository {
     const { rows } = await db.query<Omit<ComicCharacter, "cover">>(
       `SELECT ${characterColumns} FROM ${tables}.cd_characters c
        LEFT JOIN ${tables}.cd_dramas d ON d.owner_id=c.owner_id AND d.id=c.drama_id AND d.deleted_at IS NULL
-       WHERE c.owner_id=$1 AND c.id=$2 ${write ? "AND c.archived_at IS NULL FOR UPDATE OF c" : ""}`,
+       WHERE c.owner_id=$1 AND c.id=$2 AND c.deleted_at IS NULL ${write ? "AND c.archived_at IS NULL FOR UPDATE OF c" : ""}`,
       [owner, id],
     );
     if (!rows[0]) libraryMissing();
@@ -164,6 +164,13 @@ export class PgComicLibrary implements ComicLibraryRepository {
   async archiveCharacter(owner: string, id: string) {
     const result = await this.pool.query(`UPDATE ${tables}.cd_characters SET archived_at=now(),updated_at=clock_timestamp()
       WHERE owner_id=$1 AND id=$2 AND archived_at IS NULL`, [owner, id]);
+    if (!result.rowCount) libraryMissing();
+  }
+
+  async deleteArchivedCharacter(owner: string, id: string) {
+    // Keep existing cast snapshots and generation settlements linked to the character.
+    const result = await this.pool.query(`UPDATE ${tables}.cd_characters SET deleted_at=clock_timestamp()
+      WHERE owner_id=$1 AND id=$2 AND archived_at IS NOT NULL AND deleted_at IS NULL`, [owner, id]);
     if (!result.rowCount) libraryMissing();
   }
 
@@ -377,9 +384,10 @@ export class PgComicLibrary implements ComicLibraryRepository {
     if (!result.rowCount) libraryMissing();
   }
 
-  async deleteMaterial(owner: string, id: string) {
+  async deleteMaterial(owner: string, id: string, archivedOnly = false) {
     await libraryTransaction(this.pool, async db => {
-      const exists = await db.query(`SELECT 1 FROM ${tables}.cd_materials WHERE owner_id=$1 AND id=$2 FOR UPDATE`, [owner, id]);
+      const exists = await db.query(`SELECT 1 FROM ${tables}.cd_materials WHERE owner_id=$1 AND id=$2
+        AND (NOT $3::boolean OR archived_at IS NOT NULL) FOR UPDATE`, [owner, id, archivedOnly]);
       if (!exists.rowCount) libraryMissing();
       const inUse = await db.query(
         `SELECT 1 FROM ${tables}.cd_material_versions v
