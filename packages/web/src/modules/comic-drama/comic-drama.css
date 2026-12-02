@@ -1906,6 +1906,37 @@ div.comic-version-list article {
   overflow-wrap: anywhere;
 }
 
+.comic-cast-appearance-actions {
+  max-width: 100%;
+}
+
+.comic-page button.comic-cast-generate {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border-input));
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-card));
+}
+
+.comic-page button.comic-cast-generate:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 17%, var(--bg-card));
+}
+
+.comic-dialog .comic-cast-image-choice {
+  padding: 8px 12px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.comic-cast-image-choice > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.comic-cast-image-choice input[type="radio"] {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
 .comic-actor-add {
   margin-top: 10px;
 }

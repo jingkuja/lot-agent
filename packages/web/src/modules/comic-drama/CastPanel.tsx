@@ -1,13 +1,27 @@
-import { useEffect, useState } from "react";
-import type { ComicCastChange, ComicCharacterDetail, ComicSeriesCast } from "@lot-agent/core/comic-drama";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  comicCastAsset, comicCastDefaultAppearance, type ComicCastAsset, type ComicCastChange, type ComicCharacterDetail, type ComicSeriesCast,
+} from "@lot-agent/core/comic-drama";
 import { useI18n } from "../../i18n/index.js";
 import { comicDramaApi } from "./api.js";
-import { CharacterFormDialog, useComicDramaOptions } from "./CharacterFormDialog.js";
+import { CastAppearanceJobs } from "./CastAppearanceJobs.js";
+import { CharacterFormDialog, useComicDramaOptions, type CastImageAction } from "./CharacterFormDialog.js";
+import { CharacterImageGenerateDialog, CharacterImageUploadDialog } from "./CharacterImageDialogs.js";
+import { ReferenceFileIcon, SparklesIcon } from "./ComicStudioIcons.js";
+import type { ComicStyleSelection } from "./ComicStylePicker.js";
 import { comicLibraryApi } from "./library-api.js";
 import { LibraryDialog, LibraryPagination, MediaPreview, useComicChoices } from "./LibraryParts.js";
 
+type CastImageTarget = {
+  characterId: string;
+  name: string;
+  outfitId: string;
+  outfitName: string;
+};
+type CastImageDialog = CastImageTarget & { action: CastImageAction; defaultKey: string; assets: ComicCastAsset[] };
+
 export function CastPanel({
-  seriesId, dramaId, dramaTitle, revision, cast, disabled, change, scope = "episode", dramaCastCount = 0, onSyncDramaCast, onOpenLibrary,
+  seriesId, dramaId, dramaTitle, revision, cast, disabled, change, style, scope = "episode", dramaCastCount = 0, onSyncDramaCast, onOpenLibrary,
 }: {
   seriesId: string;
   dramaId?: string;
@@ -16,6 +30,7 @@ export function CastPanel({
   cast: ComicSeriesCast[];
   disabled: boolean;
   change: (action: ComicCastChange) => Promise<boolean>;
+  style?: ComicStyleSelection;
   scope?: "episode" | "drama";
   dramaCastCount?: number;
   onSyncDramaCast?: () => Promise<boolean>;
@@ -24,18 +39,22 @@ export function CastPanel({
   const { t, locale } = useI18n();
   const [edit, setEdit] = useState<ComicSeriesCast | "new" | null>(null);
   const [creating, setCreating] = useState(false);
-  const [createError, setCreateError] = useState("");
+  const creation = useRef<{ id: string; input: string } | null>(null);
+  const [castError, setCastError] = useState("");
+  const [uploadNotice, setUploadNotice] = useState("");
+  const [imageDialog, setImageDialog] = useState<CastImageDialog | null>(null);
+  const [requests, setRequests] = useState<Record<string, { requestId: string; target: CastImageTarget }>>({});
   const [refresh, setRefresh] = useState(0);
   const [status, setStatus] = useState<{ cast: ComicSeriesCast[]; revision: number } | "failed" | null>(null);
   const slots = useComicChoices("slot");
   const expressions = useComicChoices("expression");
   const isDrama = scope === "drama";
   const effectiveDramaId = dramaId ?? (isDrama ? seriesId : undefined);
+  const refreshCast = useCallback(() => setRefresh(value => value + 1), []);
   useEffect(() => {
-    const focus = () => setRefresh(value => value + 1);
-    window.addEventListener("focus", focus);
-    return () => window.removeEventListener("focus", focus);
-  }, []);
+    window.addEventListener("focus", refreshCast);
+    return () => window.removeEventListener("focus", refreshCast);
+  }, [refreshCast]);
   useEffect(() => {
     const controller = new AbortController();
     setStatus(null);
@@ -48,6 +67,26 @@ export function CastPanel({
     return () => controller.abort();
   }, [isDrama, seriesId, revision, refresh]);
   const current = status && status !== "failed" && status.revision === revision ? status.cast : cast;
+  const openImageDialog = (entry: ComicSeriesCast, action: CastImageAction) => {
+    const { characterId, name, outfitId, outfitName, assets } = entry.snapshot;
+    const currentAppearance = comicCastAsset(entry.snapshot, "slot", "character_sheet") ?? comicCastDefaultAppearance(entry.snapshot);
+    const defaultKey = action === "generate" ? currentAppearance?.key ?? entry.availableAppearance?.key ?? "character_sheet" : "character_sheet";
+    setUploadNotice("");
+    setImageDialog({
+      action, characterId, name, outfitId, outfitName, defaultKey,
+      assets: entry.availableAppearance ? [...assets, entry.availableAppearance] : assets,
+    });
+  };
+  const syncImage = async (characterId: string) => {
+    setCastError("");
+    if (await change({ action: "sync", characterId })) setUploadNotice("");
+    else setCastError(t("同步造型失败，请重试"));
+  };
+  const activeOutfits = new Set(current.map(entry => entry.snapshot.outfitId));
+  const detachedRequests = Object.values(requests).filter(({ target }) => !activeOutfits.has(target.outfitId));
+  const closeImageDialog = () => setImageDialog(null);
+  const imageDestination = imageDialog ? { kind: "slot", outfitId: imageDialog.outfitId } as const : null;
+  const imageContext = imageDialog ? `${imageDialog.name} · ${imageDialog.outfitName}` : undefined;
   return <section>
     <header className="comic-cast-heading">
       <div>
@@ -63,12 +102,20 @@ export function CastPanel({
         {onOpenLibrary && (
           <button type="button" onClick={() => onOpenLibrary()}>{t("管理角色库")}</button>
         )}
-        <button disabled={disabled} type="button" onClick={() => setRefresh(value => value + 1)}>{t("检查更新")}</button>
-        <button disabled={disabled} type="button" onClick={() => { setCreateError(""); setCreating(true); }}>＋ {t("新增角色")}</button>
-        <button disabled={disabled} type="button" className="primary" onClick={() => setEdit("new")}>＋ {t("选择角色")}</button>
+        <button disabled={disabled} type="button" onClick={refreshCast}>{t("检查更新")}</button>
+        <button disabled={disabled} type="button" onClick={() => {
+          creation.current = null;
+          setCastError("");
+          setUploadNotice("");
+          setCreating(true);
+        }}>＋ {t("新增角色")}</button>
+        <button disabled={disabled} type="button" className="primary" onClick={() => {
+          setCastError(""); setEdit("new");
+        }}>＋ {t("选择角色")}</button>
       </div>
     </header>
-    {createError && <p className="comic-error" role="alert">{createError}</p>}
+    {castError && <p className="comic-error" role="alert">{castError}</p>}
+    {uploadNotice && <p className="comic-generation-note" role="status">{uploadNotice}</p>}
     {status === "failed" && <p className="comic-error" role="alert">{t("角色更新检查失败，请重试")}</p>}
     {status && status !== "failed" && status.revision !== revision && <p className="comic-error" role="status">
       {t(isDrama ? "其他窗口修改了整部剧，请刷新查看" : "其他窗口修改了本集，请刷新查看")}
@@ -105,7 +152,7 @@ export function CastPanel({
           {!disabled && <div className="comic-actions">
             {!archived && <>
               <button type="button" onClick={() => setEdit(entry)}>{t("更换造型")}</button>
-              <button type="button" disabled={!hasUpdates} onClick={() => void change({ action: "sync", characterId: snapshot.characterId })}>
+              <button type="button" disabled={!hasUpdates} onClick={() => void syncImage(snapshot.characterId)}>
                 {t("同步最新造型")}
               </button>
               {onOpenLibrary && (
@@ -118,9 +165,25 @@ export function CastPanel({
                 : t("移除角色，同时从本集分镜移除此角色？");
               if (window.confirm(confirmMsg)) void change({ action: "remove", characterId: snapshot.characterId });
             }}>{t(isDrama ? "移出本剧" : "移出本集")}</button>
+            {!archived && <div className="comic-actions comic-cast-appearance-actions">
+              <button type="button" onClick={() => openImageDialog(entry, "upload")}>
+                <ReferenceFileIcon />{t("上传角色卡")}
+              </button>
+              <button type="button" className="comic-cast-generate" onClick={() => openImageDialog(entry, "generate")}>
+                <SparklesIcon size={15} />{t(snapshot.assets.some(asset => asset.kind === "slot") || entry.availableAppearance
+                  ? "AI 重新生成形象" : "AI 生成形象")}
+              </button>
+            </div>}
           </div>}
+          {!archived && <CastAppearanceJobs key={snapshot.outfitId} characterId={snapshot.characterId} outfitId={snapshot.outfitId}
+            requestId={requests[snapshot.outfitId]?.requestId} lockedAssets={snapshot.assets} disabled={disabled} onReady={refreshCast} />}
         </article>;
       })}
+      {detachedRequests.map(({ requestId, target }) => <article key={target.outfitId} className="comic-cast-card">
+        <h3>{target.name} · {target.outfitName}</h3>
+        <CastAppearanceJobs characterId={target.characterId} outfitId={target.outfitId}
+          requestId={requestId} disabled={disabled} onReady={refreshCast} />
+      </article>)}
     </div>
     {edit && <CastDialog edit={edit} currentDramaId={effectiveDramaId} cast={current} close={() => setEdit(null)} change={change} />}
     {creating && (
@@ -132,17 +195,47 @@ export function CastPanel({
           defaultChecked: true,
         }}
         close={() => setCreating(false)}
-        save={async (input, opts) => {
-          const { id } = await comicLibraryApi.createCharacter(input);
-          const outfit = await comicLibraryApi.outfit(id, opts?.outfitName || t("默认造型"));
+        save={async (input, opts, signal) => {
+          const previous = creation.current;
+          const formInput = JSON.stringify(input);
+          const id = previous?.id ?? (await comicLibraryApi.createCharacter(input)).id;
+          if (signal.aborted) return;
+          if (previous && previous.input !== formInput) await comicLibraryApi.editCharacter(id, input);
+          if (signal.aborted) return;
+          creation.current = { id, input: formInput };
+          const outfitName = opts?.outfitName || t("默认造型");
+          const existingOutfit = previous && (await comicLibraryApi.character(id, signal)).outfits.find(outfit => outfit.name === outfitName);
+          if (signal.aborted) return;
+          const outfit = existingOutfit ?? await comicLibraryApi.outfit(id, outfitName);
+          if (signal.aborted) return;
           if (opts?.addToCast) {
             const ok = await change({ action: "add", characterId: id, outfitId: outfit.id });
-            if (!ok) setCreateError(t("角色已创建，但加入角色表失败，请点击选择角色手动添加"));
+            if (signal.aborted) return;
+            if (!ok) setCastError(t("角色已创建，但加入角色表失败，请点击选择角色手动添加"));
           }
-          setRefresh(value => value + 1);
+          if (opts?.imageAction) {
+            setImageDialog({ action: opts.imageAction, characterId: id, name: input.name, outfitId: outfit.id,
+              outfitName: outfit.name, assets: [], defaultKey: "character_sheet" });
+          }
+          refreshCast();
         }}
       />
     )}
+    {imageDialog && imageDestination && (imageDialog.action === "upload" ? (
+      <CharacterImageUploadDialog characterId={imageDialog.characterId} destination={imageDestination} title={t("上传角色卡")}
+        context={imageContext} defaultKey={imageDialog.defaultKey} close={closeImageDialog} uploaded={() => {
+          setUploadNotice(t("「{0}」的角色卡已上传", [imageDialog.name]));
+          refreshCast();
+        }} />
+    ) : (
+      <CharacterImageGenerateDialog characterId={imageDialog.characterId} destination={imageDestination}
+        title={t(imageDialog.assets.some(asset => asset.kind === "slot") ? "AI 重新生成形象" : "AI 生成形象")}
+        context={imageContext} defaultKey={imageDialog.defaultKey} close={closeImageDialog}
+        assets={imageDialog.assets} outfitName={imageDialog.outfitName} initialStyle={style} submitted={result => {
+          const { characterId, name, outfitId, outfitName } = imageDialog;
+          setRequests(current => ({ ...current, [outfitId]: { requestId: result.id, target: { characterId, name, outfitId, outfitName } } }));
+        }} />
+    ))}
   </section>;
 }
 
@@ -164,6 +257,7 @@ function CastDialog({ edit, currentDramaId, cast, close, change }: {
   const [list, setList] = useState<Awaited<ReturnType<typeof comicLibraryApi.characters>> | "error" | null>(null);
   const [character, setCharacter] = useState<ComicCharacterDetail | "error" | null>(null);
   const characterDetails = character && character !== "error" && character.id === characterId ? character : null;
+  const needsOutfit = edit === "new" && !!characterDetails && characterDetails.outfits.length === 0;
   const excluded = new Set(cast.map(entry => entry.snapshot.characterId));
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -196,9 +290,16 @@ function CastDialog({ edit, currentDramaId, cast, close, change }: {
   }, [characterId]);
 
   return <LibraryDialog title={t(edit === "new" ? "选择角色" : "更换造型")} submitLabel={t("锁定造型")} close={close}
-    save={async () => {
-      if (!characterDetails || !outfitId) throw new Error("Missing cast selection");
-      const ok = await change({ action: edit === "new" ? "add" : "outfit", characterId, outfitId });
+    submitDisabled={!characterDetails || (!outfitId && !needsOutfit)} save={async (_form, signal) => {
+      let selectedOutfitId = outfitId;
+      if (needsOutfit) {
+        const outfit = await comicLibraryApi.outfit(characterId, t("默认造型"));
+        if (signal.aborted) return;
+        setCharacter({ ...characterDetails, outfits: [outfit] });
+        setOutfitId(outfit.id);
+        selectedOutfitId = outfit.id;
+      }
+      const ok = await change({ action: edit === "new" ? "add" : "outfit", characterId, outfitId: selectedOutfitId });
       if (!ok) throw new Error("Cast mutation failed");
     }}>
     {edit === "new" && <>
@@ -242,11 +343,12 @@ function CastDialog({ edit, currentDramaId, cast, close, change }: {
         setCharacterId(""); setOutfitId(""); setPage(next);
       }} />}
     </>}
-    <label>{t("造型套装")}<select aria-label={t("造型套装")} value={outfitId} required onChange={event => setOutfitId(event.target.value)}>
-      <option value="">{t("请选择")}</option>
-      {characterDetails?.outfits.map(outfit => <option value={outfit.id} key={outfit.id}>{outfit.name}</option>)}
-    </select></label>
-    {characterDetails && !characterDetails.outfits.length && <small>{t("请先在角色素材库建立造型套装")}</small>}
+    {needsOutfit ? <small>{t("加入时会为此角色创建默认造型。")}</small> : <label>{t("造型套装")}
+      <select aria-label={t("造型套装")} value={outfitId} required onChange={event => setOutfitId(event.target.value)}>
+        <option value="">{t("请选择")}</option>
+        {characterDetails?.outfits.map(outfit => <option value={outfit.id} key={outfit.id}>{outfit.name}</option>)}
+      </select>
+    </label>}
     {edit !== "new" && <small>{t("更换造型后，分镜中缺失的槽位会清空。")}</small>}
     {(list === "error" || character === "error") && <p className="comic-error" role="alert">{t("读取角色失败，请重试")}</p>}
   </LibraryDialog>;

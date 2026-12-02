@@ -456,6 +456,10 @@ export function DramaHub({
             dramaTitle={drama.title}
             revision={drama.revision}
             cast={cast}
+            style={{
+              styleKey: drama.styleKey, styleProfile: drama.styleProfile ?? null,
+              styleReferenceMediaId: drama.styleReferenceMediaId ?? null, styleReferenceMedia: drama.styleReferenceMedia ?? null,
+            }}
             disabled={locked || !!issue}
             change={changeDramaCast}
             onOpenLibrary={onOpenCharacters}

@@ -67,7 +67,7 @@ const referenceKindLabels = {
 } as const;
 
 export function GenerationQuoteDialog({
-  quote, label, close, confirm, submitted, editClip, reviewKeyframe, onSwitchToReferences, describeSkipped,
+  quote, label, close, confirm, submitted, editClip, reviewKeyframe, onSwitchToReferences, describeSkipped, emptyHint,
 }: {
   quote: ComicGenerationQuote;
   label: (id: string) => string;
@@ -76,6 +76,7 @@ export function GenerationQuoteDialog({
   reviewKeyframe?: (id: string) => void;
   onSwitchToReferences?: () => void;
   describeSkipped?: (item: ComicGenerationQuote["skipped"][number]) => string | null;
+  emptyHint?: string;
   confirm: (confirmationId: string) => Promise<ComicImageRequest>;
   submitted: (result: ComicImageRequest) => void;
 }) {
@@ -203,7 +204,7 @@ export function GenerationQuoteDialog({
       const hasAudioDrivenConflict = quote.skipped.some(item =>
         item.reason === "REFERENCE_MODE_CONFLICT" || item.reason === "AUDIO_ONLY_UNSUPPORTED");
       return <div className="comic-quote-empty-guide" role="note">
-        <small>{t(allMissingKeyframe
+        <small>{emptyHint ?? t(allMissingKeyframe
           ? "所选分镜均尚未确认首帧，暂无法预估费用或提交生成。请先确认首帧，或改用「直接参考生成」。"
           : hasAudioDrivenConflict && onSwitchToReferences
             ? "音频驱动口型模式需携带参考音频提交，与「基于确认首帧」冲突；请改用「直接参考生成」。"

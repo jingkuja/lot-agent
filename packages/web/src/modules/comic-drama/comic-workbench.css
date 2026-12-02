@@ -53,36 +53,44 @@
   min-width: 0;
 }
 
-.comic-storyboard-aside {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+.comic-storyboard-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: inherit;
   min-width: 0;
 }
 
-@container (max-width: 699px) {
-  .comic-storyboard-aside {
-    display: contents;
+.comic-storyboard-aside {
+  min-width: 0;
+}
+
+@container (min-width: 640px) {
+  .comic-storyboard[data-has-clip="true"] .comic-storyboard-overview {
+    grid-template-columns: minmax(0, 1fr) clamp(232px, 32cqi, 288px);
   }
-  .comic-storyboard-monitor { order: 1; }
-  .comic-filmstrip { order: 2; }
-  .comic-storyboard-main { order: 3; }
-  .comic-storyboard-references { order: 4; }
-  .comic-filmstrip-track { max-height: 220px; }
+
+  .comic-storyboard[data-has-clip="true"] .comic-filmstrip {
+    /* Let the monitor set the row height and scroll the list within it. */
+    contain: size;
+  }
+
+  .comic-storyboard[data-has-clip="true"] .comic-filmstrip-track {
+    max-height: none;
+  }
 }
 
 @container (min-width: 700px) {
   .comic-storyboard[data-has-clip="true"] {
     grid-template-columns: clamp(236px, 29cqi, 292px) minmax(0, 1fr);
     grid-template-areas:
-      "monitor monitor"
+      "overview overview"
       "aside editor";
     align-items: start;
     gap: 12px;
   }
 
-  .comic-storyboard[data-has-clip="true"] .comic-storyboard-monitor {
-    grid-area: monitor;
+  .comic-storyboard[data-has-clip="true"] .comic-storyboard-overview {
+    grid-area: overview;
   }
 
   .comic-storyboard[data-has-clip="true"] .comic-storyboard-aside {
@@ -500,7 +508,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 8px 10px;
+  padding: 7px 10px;
 }
 
 .comic-monitor-title {
@@ -577,7 +585,7 @@
   min-height: 0;
   display: grid;
   place-items: center;
-  padding: 8px;
+  padding: 6px;
   border-block: 1px solid var(--border);
   background: color-mix(in srgb, var(--bg) 62%, var(--bg-sidebar));
 }
@@ -586,9 +594,8 @@
   position: relative;
   display: grid;
   place-items: center;
-  width: min(100%, 640px);
+  width: min(100%, 448px, calc(max(160px, 34dvh) * 16 / 9));
   aspect-ratio: 16 / 9;
-  max-height: 204px;
   overflow: hidden;
   border-radius: 8px;
   background: var(--ink-deep);
@@ -632,13 +639,13 @@
   flex-wrap: wrap;
   justify-content: space-between;
   gap: 6px;
-  padding: 6px 10px;
+  padding: 5px 10px;
   color: var(--text-muted);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 
-/* Left Rail Flat Storyboard Clip List + Quick Search + Hover Popover */
+/* Storyboard Clip List */
 .comic-filmstrip {
   display: flex;
   flex-direction: column;
@@ -663,7 +670,8 @@
 .comic-filmstrip-title {
   display: flex;
   align-items: baseline;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 2px 6px;
   min-width: 0;
 }
 
@@ -690,6 +698,7 @@
   background: color-mix(in srgb, var(--accent) 8%, var(--bg-card));
   color: var(--accent);
   font-weight: 650;
+  white-space: nowrap;
 }
 
 .comic-page .comic-filmstrip button.comic-filmstrip-more {
@@ -832,7 +841,8 @@
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 3px;
-  max-height: 260px;
+  min-height: 0;
+  max-height: 220px;
   overflow-y: auto;
   overflow-x: hidden;
   margin: 0;

@@ -189,21 +189,21 @@ export function Storyboard({
     reorder(ids);
   };
   return <div className="comic-storyboard" data-has-clip={Boolean(clip)}>
-    {clip && activeDraft && (
-      <StoryboardMonitor
-        clip={clip}
-        scene={activeDraft.scene}
-        durationMs={activeDraft.durationMs}
-        audioModeLabel={activeAudioMode ? t(audioModeSummaryLabels[activeAudioMode]) : undefined}
-        aspectRatio={series?.aspectRatio}
-        videoModelLabel={videoModelLabel}
-        previewKind={previewKind}
-        onPreviewKindChange={onPreviewKindChange}
-        onGenerateMode={!disabled && onOpenGeneration ? videoMode => onOpenGeneration(clip.id, videoMode) : undefined}
-        locked={locked}
-      />
-    )}
-    <div className="comic-storyboard-aside">
+    <div className="comic-storyboard-overview">
+      {clip && activeDraft && (
+        <StoryboardMonitor
+          clip={clip}
+          scene={activeDraft.scene}
+          durationMs={activeDraft.durationMs}
+          audioModeLabel={activeAudioMode ? t(audioModeSummaryLabels[activeAudioMode]) : undefined}
+          aspectRatio={series?.aspectRatio}
+          videoModelLabel={videoModelLabel}
+          previewKind={previewKind}
+          onPreviewKindChange={onPreviewKindChange}
+          onGenerateMode={!disabled && onOpenGeneration ? videoMode => onOpenGeneration(clip.id, videoMode) : undefined}
+          locked={locked}
+        />
+      )}
       <section className="comic-filmstrip" aria-label={t("分镜列表")}>
         <header className="comic-filmstrip-bar">
           <div className="comic-filmstrip-heading">
@@ -314,22 +314,6 @@ export function Storyboard({
           )
         )}
       </section>
-      {clip && activeDraft && (
-        <StoryboardReferences
-          draft={activeDraft}
-          cast={cast}
-          styleMediaId={series?.styleReferenceMediaId}
-          aspectRatio={series?.aspectRatio}
-          videoModelLabel={videoModelLabel}
-          audioModeLabel={activeAudioMode ? t(audioModeSummaryLabels[activeAudioMode]) : undefined}
-          defaultVideoMode={Boolean(clip.progress?.keyframeApproved)}
-          disabled={disabled}
-          locked={locked}
-          edit={focusReferences}
-          onQuickAction={kind => setQuickRefAction({ kind, token: Date.now() })}
-          onGenerate={onOpenGeneration ? videoMode => onOpenGeneration(clip.id, videoMode) : undefined}
-        />
-      )}
     </div>
     <div className="comic-storyboard-main">
       {breakdownBusy && (
@@ -566,6 +550,24 @@ export function Storyboard({
         </>
       )}
     </div>
+    {clip && activeDraft && (
+      <div className="comic-storyboard-aside">
+        <StoryboardReferences
+          draft={activeDraft}
+          cast={cast}
+          styleMediaId={series?.styleReferenceMediaId}
+          aspectRatio={series?.aspectRatio}
+          videoModelLabel={videoModelLabel}
+          audioModeLabel={activeAudioMode ? t(audioModeSummaryLabels[activeAudioMode]) : undefined}
+          defaultVideoMode={Boolean(clip.progress?.keyframeApproved)}
+          disabled={disabled}
+          locked={locked}
+          edit={focusReferences}
+          onQuickAction={kind => setQuickRefAction({ kind, token: Date.now() })}
+          onGenerate={onOpenGeneration ? videoMode => onOpenGeneration(clip.id, videoMode) : undefined}
+        />
+      </div>
+    )}
   </div>;
 }
 

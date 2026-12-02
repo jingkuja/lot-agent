@@ -5,6 +5,9 @@ import { comicDramaApi } from "./api.js";
 import { ChoiceSelect, comicListWords, LibraryDialog } from "./LibraryParts.js";
 
 export const comicCharacterGenderLabels = { male: "男性", female: "女性", other: "其他" } as const;
+export type CastImageAction = "upload" | "generate";
+
+const appearanceChoices = [["upload", "上传角色卡"], ["generate", "AI 生成形象"], ["later", "稍后添加"]] as const;
 
 export function useComicDramaOptions(refresh = 0) {
   const [options, setOptions] = useState<ComicDramaOption[]>([]);
@@ -31,20 +34,22 @@ export function CharacterFormDialog({
   defaultDramaTitle?: string | null;
   quickCast?: { label: string; defaultChecked?: boolean };
   close: () => void;
-  save: (input: ComicCharacterInput, opts?: { outfitName: string; addToCast: boolean }) => Promise<void>;
+  save: (input: ComicCharacterInput, opts: { outfitName: string; addToCast: boolean; imageAction?: CastImageAction } | undefined,
+    signal: AbortSignal) => Promise<void>;
 }) {
   const { t } = useI18n();
   const dramas = useComicDramaOptions();
   const initialDramaId = character ? (character.dramaId ?? "") : (defaultDramaId ?? "");
   const initialDramaTitle = character ? character.dramaTitle : defaultDramaTitle;
   const [dramaId, setDramaId] = useState(initialDramaId);
+  const [imageAction, setImageAction] = useState<(typeof appearanceChoices)[number][0]>("later");
   const hasSelectedInList = !dramaId || dramas.some(item => item.id === dramaId);
   return (
     <LibraryDialog
       title={t(character ? "编辑角色" : "新建角色")}
-      submitLabel={t("保存")}
+      submitLabel={t(quickCast && imageAction !== "later" ? "保存并继续" : "保存")}
       close={close}
-      save={form => {
+      save={(form, signal) => {
         const field = (name: string) => String(form.get(name) ?? "").trim();
         const input: ComicCharacterInput = {
           name: field("name"),
@@ -61,15 +66,25 @@ export function CharacterFormDialog({
           return save(input, {
             outfitName: field("outfitName") || t("默认造型"),
             addToCast: form.get("addToCast") === "on",
-          });
+            imageAction: imageAction === "later" ? undefined : imageAction,
+          }, signal);
         }
-        return save(input);
+        return save(input, undefined, signal);
       }}
     >
       <label>
         {t("角色名称")}
         <input name="name" autoFocus required maxLength={120} defaultValue={character?.name} />
       </label>
+      {quickCast && <fieldset className="comic-cast-image-choice">
+        <legend className="comic-legend">{t("角色形象")}</legend>
+        <div>
+          {appearanceChoices.map(([key, label]) => <label key={key} className="comic-sequel-option">
+            <input type="radio" name="imageAction" value={key} checked={imageAction === key} onChange={() => setImageAction(key)} />
+            {t(label)}
+          </label>)}
+        </div>
+      </fieldset>}
       <label>
         {t("归属剧目")}
         <select name="dramaId" aria-label={t("归属剧目")} value={dramaId} onChange={event => setDramaId(event.target.value)}>

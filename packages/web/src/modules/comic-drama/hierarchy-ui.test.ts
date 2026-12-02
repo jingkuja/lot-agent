@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   comicSystemDictionary,
   type ComicDirectorProposal, type ComicDramaClip, type ComicDramaDetail, type ComicDramaEpisodeBrief, type ComicDramaSeries,
-  type ComicDramaTreeListing, type ComicDramaView,
+  type ComicDramaTreeListing, type ComicDramaView, type ComicImageTake, type ComicSeriesCast,
 } from "@lot-agent/core/comic-drama";
 import { api, ApiClientError } from "../../api/client.js";
 import { LanguageProvider } from "../../i18n/index.js";
@@ -104,6 +104,65 @@ const makeEpisodes = (dramaId: string): ComicDramaEpisodeBrief[] => [
     status: "in_progress",
   },
 ];
+
+it("regenerates an episode cast appearance using the locked outfit and waits for explicit sync", async () => {
+  vi.useFakeTimers();
+  try {
+    const characterId = uuid(404), outfitId = uuid(405), requestId = uuid(406);
+    const media = { id: uuid(407), mime: "image/png", sizeBytes: 1024, width: 512, height: 512, durationMs: null, hasThumbnail: true } as const;
+    const entry: ComicSeriesCast = {
+      archived: false, hasUpdates: false,
+      snapshot: {
+        schemaVersion: 1, characterId, outfitId, name: "Lily", outfitName: "Raincoat", aliases: [],
+        age: "", personality: "", appearance: "", roleKey: null, assets: [{ kind: "slot", key: "front", version: 1, media }],
+      },
+    };
+    const target = { kind: "slot", outfitId, key: "front" } as const;
+    const running: ComicImageTake = {
+      id: uuid(408), requestId, targetId: characterId, characterTarget: target, state: "running", mediaId: null,
+      error: null, clipRevision: null, createdAt: "2026-11-20T10:00:00.000Z", mode: null, progress: 0, cancelRequested: false, canRecover: false,
+    };
+    let generated = false;
+    vi.spyOn(comicDramaApi, "cast").mockImplementation(async () => ({ seriesRevision: 1, cast: [{ ...entry, hasUpdates: generated }] }));
+    vi.spyOn(comicLibraryApi, "dictionary").mockImplementation(async domain => [...comicSystemDictionary[domain]]);
+    vi.spyOn(comicLibraryApi, "links").mockResolvedValue({ url: "/fixture.png", thumbnailUrl: "/fixture-thumb.png" });
+    vi.spyOn(comicLibraryApi, "settings").mockResolvedValue({ preferences: {}, stylePresets: [] });
+    vi.spyOn(comicGenerationApi, "characterTakes").mockResolvedValueOnce([]).mockResolvedValueOnce([running]).mockImplementation(async () => {
+      generated = true;
+      return [{ ...running, state: "ready", mediaId: uuid(409) }];
+    });
+    const preview = vi.spyOn(comicGenerationApi, "preview").mockResolvedValue({
+      confirmationId: requestId, expiresAt: null, skipped: [], currency: "CNY", totalMicros: 1_000,
+      items: [{ clipId: characterId, modelId: "fixture-image", unit: "image", quantity: 1, amountMicros: 1_000 }],
+    });
+    const confirm = vi.spyOn(comicGenerationApi, "confirm").mockResolvedValue({
+      id: requestId, taskId: uuid(410), kind: "image", active: true, takes: [running],
+    });
+    const change = vi.fn(async () => true);
+    const host = await mount(createElement(CastPanel, {
+      seriesId: uuid(411), revision: 1, cast: [entry], disabled: false, change,
+      style: { styleKey: "live_action", styleProfile: null, styleReferenceMediaId: null },
+    }), "en");
+    const button = (label: string) => [...host.querySelectorAll("button")].find(item => item.textContent === label)!;
+    expect(button("Upload character sheet")).toBeTruthy();
+    expect(button("Sync latest appearance").disabled).toBe(true);
+    await act(async () => { button("Regenerate appearance with AI").click(); });
+    await act(async () => { button("Preview cost").click(); });
+    expect(preview).toHaveBeenCalledWith({ resource: "characters", id: characterId }, { ...target, styleKey: "live_action" }, expect.any(AbortSignal));
+    expect(confirm).not.toHaveBeenCalled();
+    await act(async () => { button("Confirm cost and generate").click(); });
+    expect(confirm).toHaveBeenCalledWith({ resource: "characters", id: characterId }, requestId);
+    expect(host.querySelector('.comic-take-status[data-state="running"]')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(host.textContent).toContain("Image saved");
+    expect(host.querySelector(".comic-cast-assets figcaption")?.textContent).toContain("Version 1");
+    expect(change).not.toHaveBeenCalled();
+    await act(async () => { button("Sync latest appearance").click(); });
+    expect(change).toHaveBeenCalledWith({ action: "sync", characterId });
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it.each([
   ["zh", "真人写实", "适用题材", "都市、霸总、古装、悬疑"],
@@ -824,6 +883,7 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
       }],
     };
     vi.spyOn(comicDramaApi, "dramaCast").mockResolvedValue({ cast: view.cast, dramaRevision: 1 });
+    vi.spyOn(comicGenerationApi, "characterTakes").mockResolvedValue([]);
 
     const hubHost = await mount(createElement(DramaHub, {
       view,
@@ -863,6 +923,7 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
 
     const createCharSpy = vi.spyOn(comicLibraryApi, "createCharacter").mockResolvedValue({ id: uuid(302) });
     const createOutfitSpy = vi.spyOn(comicLibraryApi, "outfit").mockResolvedValue({ id: uuid(402), name: "默认造型" });
+    const upload = vi.spyOn(comicLibraryApi, "characterUpload").mockResolvedValue({ mediaId: uuid(403), version: 1 });
     const changeCastSpy = vi.fn(async () => true);
 
     act(() => root?.unmount());
@@ -890,6 +951,8 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
     expect(dramaSelect?.value).toBe(dramaId);
     const charNameInput = castHost.querySelector('input[name="name"]') as HTMLInputElement | null;
     if (charNameInput) charNameInput.value = "林夏";
+    expect(castHost.querySelectorAll('input[name="imageAction"]')).toHaveLength(3);
+    act(() => castHost.querySelector<HTMLInputElement>('input[name="imageAction"][value="upload"]')!.click());
     const charForm = castHost.querySelector("dialog form") as HTMLFormElement | null;
     await act(async () => {
       charForm?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
@@ -899,6 +962,16 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
     expect(createCharSpy).toHaveBeenCalledWith(expect.objectContaining({ name: "林夏", dramaId }));
     expect(createOutfitSpy).toHaveBeenCalledWith(uuid(302), "默认造型");
     expect(changeCastSpy).toHaveBeenCalledWith({ action: "add", characterId: uuid(302), outfitId: uuid(402) });
+    const uploadDialog = castHost.querySelector<HTMLDialogElement>('dialog[aria-label="上传角色卡"]')!;
+    expect(uploadDialog.querySelector<HTMLSelectElement>('select[name="key"]')?.value).toBe("character_sheet");
+    const files = new DataTransfer();
+    files.items.add(new File(["fixture"], "card.png", { type: "image/png" }));
+    uploadDialog.querySelector<HTMLInputElement>('input[name="file"]')!.files = files.files;
+    await act(async () => { uploadDialog.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    expect(upload).toHaveBeenCalledWith(uuid(302), { kind: "slot", key: "character_sheet", outfitId: uuid(402) }, expect.any(File),
+      expect.any(AbortSignal));
+    expect(changeCastSpy).toHaveBeenCalledTimes(1);
+    expect(castHost.textContent).toContain("「林夏」的角色卡已上传");
 
     // 3. Step 3: DramaHub "AI 生成剧本" opens dialog with episodeCount & notes and populates script
     act(() => root?.unmount());
@@ -2321,7 +2394,7 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
     expect(charHostEn.querySelector(".comic-character-assets-heading")?.textContent).toContain("2 look(s)");
   });
 
-  it("places Storyboard stage above vertical clip rail & editor with quick search, jumpbar, and drawer cast fix", async () => {
+  it("groups storyboard preview and clip list above the editor with quick search, jumpbar, and drawer cast fix", async () => {
     vi.spyOn(comicLibraryApi, "dictionary").mockImplementation(async (domain) => [
       ...(comicSystemDictionary[domain] ?? []),
     ] as never);
@@ -2438,13 +2511,12 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
     }), "zh");
 
     const board = sbZh.querySelector(".comic-storyboard")!;
-    const children = [...board.children];
-    expect(children[0]?.classList.contains("comic-storyboard-monitor")).toBe(true);
-    expect(children[1]?.classList.contains("comic-storyboard-aside")).toBe(true);
-    expect(children[2]?.classList.contains("comic-storyboard-main")).toBe(true);
-    const asideChildren = [...(children[1]?.children ?? [])];
-    expect(asideChildren[0]?.classList.contains("comic-filmstrip")).toBe(true);
-    expect(asideChildren[1]?.classList.contains("comic-storyboard-references")).toBe(true);
+    const [overview, main, aside] = board.children;
+    expect(overview?.classList.contains("comic-storyboard-overview")).toBe(true);
+    expect(overview?.firstElementChild?.classList.contains("comic-storyboard-monitor")).toBe(true);
+    expect(overview?.lastElementChild?.classList.contains("comic-filmstrip")).toBe(true);
+    expect(main?.classList.contains("comic-storyboard-main")).toBe(true);
+    expect(aside?.querySelector(".comic-storyboard-references")).not.toBeNull();
 
     const filmstripBarText = sbZh.querySelector(".comic-filmstrip-bar")?.textContent ?? "";
     expect(filmstripBarText).toContain("添加分镜");

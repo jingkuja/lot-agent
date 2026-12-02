@@ -1448,6 +1448,10 @@ export function ComicDramaWorkspace({
               })() : stage === "选角" ? (
                 <CastPanel key={series.id} seriesId={series.id} dramaId={series.dramaId} dramaTitle={dramaTitle} revision={series.revision}
                   cast={detail.cast} dramaCastCount={detail.dramaCastCount ?? 0}
+                  style={{
+                    styleKey: series.styleKey, styleProfile: series.styleProfile ?? null,
+                    styleReferenceMediaId: series.styleReferenceMediaId ?? null, styleReferenceMedia: series.styleReferenceMedia ?? null,
+                  }}
                   onSyncDramaCast={() => changeContent((id, revision) => comicDramaApi.syncEpisodeCastFromDrama(id, revision))}
                   onOpenLibrary={charId => void leave(() => navigate(COMIC_DRAMA_ROOT + "/characters" + (charId ? "/" + charId : "")))}
                   disabled={locked || !!editor.issue} change={change => changeContent((id, revision) => comicDramaApi.changeCast(id, revision, change))} />

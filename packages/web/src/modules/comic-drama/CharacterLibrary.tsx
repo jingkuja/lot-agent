@@ -1,27 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type {
-  ComicCharacterAsset, ComicCharacterDetail, ComicCharacterGenerateRequest, ComicCharacterUpload,
-  ComicGenerationQuote,
-} from "@lot-agent/core/comic-drama";
+import type { ComicCharacterAsset, ComicCharacterDetail, ComicCharacterUpload } from "@lot-agent/core/comic-drama";
 import { useI18n } from "../../i18n/index.js";
 import { ArchiveDeleteButton, ArchiveDeleteErrors, ArchiveDeleteItem, useArchiveDelete } from "./ArchiveDelete.js";
-import { comicDramaApi } from "./api.js";
-import { ComicStylePicker, type ComicStyleSelection } from "./ComicStylePicker.js";
 import { comicLibraryApi } from "./library-api.js";
 import { comicGenerationApi } from "./generation-api.js";
 import { CharacterFormDialog, comicCharacterGenderLabels, useComicDramaOptions } from "./CharacterFormDialog.js";
+import { CharacterImageGenerateDialog, CharacterImageUploadDialog } from "./CharacterImageDialogs.js";
 import { ComicCharacterVoice } from "./ComicCharacterVoice.js";
 import {
   ArrowRightIcon, CharactersIcon, EditPencilIcon, MicVoiceIcon, NewEpisodeIcon, SmileIcon, SparklesIcon,
 } from "./ComicStudioIcons.js";
-import { GenerationQuoteDialog } from "./GenerationQuoteDialog.js";
 import { ComicTakeStatus, hasActiveComicTakes, ImageTakeActions, useGenerationHistory } from "./GenerationHistory.js";
 import {
-  ChoiceSelect, libraryError, LibraryDialog, LibraryPagination, LibrarySearch, MediaPreview, MediaVersions, useComicChoices,
+  libraryError, LibraryDialog, LibraryPagination, LibrarySearch, MediaPreview, MediaVersions, useComicChoices,
 } from "./LibraryParts.js";
 import { SaveMediaAsMaterialDialog } from "./SaveMediaAsMaterialDialog.js";
-
-const images = "image/jpeg,image/png,image/webp";
 
 export function CharacterLibrary({ characterId, open }: { characterId?: string; open: (id?: string) => void }) {
   const { locale, t } = useI18n();
@@ -179,36 +172,13 @@ function CharacterAssets({ character, roleName, changed, onArchive }: {
   const [dialog, setDialog] = useState<"edit" | "outfit" | "renameOutfit" | "upload" | "generate" | "voice" | null>(null);
   const [versionTarget, setVersionTarget] = useState<ComicCharacterUpload | null>(null);
   const [saveMaterial, setSaveMaterial] = useState<{ mediaId: string; name: string } | null>(null);
-  const [fee, setFee] = useState<{ quote: ComicGenerationQuote; label: string } | null>(null);
-  const [generationRefs, setGenerationRefs] = useState<string[]>([]);
-  const emptyStyleSelection: ComicStyleSelection = {
-    styleKey: "",
-    styleProfile: null,
-    styleReferenceMediaId: null,
-    styleReferenceMedia: null,
-  };
-  const [styleSelection, setStyleSelection] = useState<ComicStyleSelection>(emptyStyleSelection);
-  const styleTouched = useRef(false);
-  useEffect(() => {
-    if (dialog !== "generate" || !character.dramaId) return;
-    const controller = new AbortController();
-    void comicDramaApi.getDrama(character.dramaId, controller.signal).then(({ drama }) => {
-      if (controller.signal.aborted || styleTouched.current) return;
-      setStyleSelection({
-        styleKey: drama.styleKey,
-        styleProfile: drama.styleProfile ?? null,
-        styleReferenceMediaId: drama.styleReferenceMediaId ?? null,
-        styleReferenceMedia: drama.styleReferenceMedia ?? null,
-      });
-    }).catch(() => {});
-    return () => controller.abort();
-  }, [dialog, character.dramaId]);
   const [error, setError] = useState("");
   const slots = useComicChoices("slot");
   const expressions = useComicChoices("expression");
   const choices = kind === "slot" ? slots : expressions;
   const outfitIndex = character.outfits.findIndex(entry => entry.id === outfitId);
   const outfit = character.outfits[outfitIndex >= 0 ? outfitIndex : 0];
+  const destination = kind === "expression" ? { kind } as const : outfit ? { kind, outfitId: outfit.id } as const : null;
   const activeOutfitIndex = outfit ? character.outfits.findIndex(entry => entry.id === outfit.id) : -1;
   const rows = character.assets.filter(asset => asset.kind === kind && (kind === "expression" || asset.outfitId === outfit?.id));
   const outfitCovers = new Map<string, ComicCharacterAsset>();
@@ -225,12 +195,7 @@ function CharacterAssets({ character, roleName, changed, onArchive }: {
     }
   }
   const cover = character.cover ?? outfitCovers.values().next().value?.media;
-  const openGenerate = () => {
-    setGenerationRefs([]);
-    styleTouched.current = false;
-    setStyleSelection(emptyStyleSelection);
-    setDialog("generate");
-  };
+  const openGenerate = () => setDialog("generate");
   const archiveCharacter = () => {
     if (window.confirm(t("归档此角色？"))) {
       void comicLibraryApi.archiveCharacter(character.id).then(onArchive).catch(reason => setError(libraryError(reason)));
@@ -261,7 +226,6 @@ function CharacterAssets({ character, roleName, changed, onArchive }: {
     try { await comicLibraryApi.deleteCharacterAsset(character.id, target); await reload(); }
     catch (reason) { setError(libraryError(reason)); }
   };
-  const generationScope = { resource: "characters", id: character.id } as const;
   const loadTakes = useCallback((signal: AbortSignal) => comicGenerationApi.characterTakes(character.id, signal), [character.id]);
   const generation = useGenerationHistory(loadTakes, 5_000, 0, {
     shouldPoll: data => hasActiveComicTakes(data),
@@ -318,7 +282,7 @@ function CharacterAssets({ character, roleName, changed, onArchive }: {
           <button type="button" className="comic-hero-tool-btn" onClick={() => setDialog("voice")}>
             <MicVoiceIcon size={15} /><span>{t("绑定角色音色")}</span>
           </button>
-          <button type="button" className="comic-hero-tool-btn comic-hero-tool-btn--accent" onClick={openGenerate}>
+          <button type="button" className="comic-hero-tool-btn comic-hero-tool-btn--accent" disabled={!destination} onClick={openGenerate}>
             <SparklesIcon size={15} /><span>{t(kind === "slot" ? "生成造型" : "生成表情")}</span>
           </button>
           <button type="button" className="comic-hero-tool-btn comic-hero-tool-btn--muted" onClick={archiveCharacter}>
@@ -445,69 +409,12 @@ function CharacterAssets({ character, roleName, changed, onArchive }: {
       }}>
       <label>{t("套装名称")}<input name="name" autoFocus required maxLength={120} defaultValue={outfit.name} /></label>
     </LibraryDialog>}
-    {dialog === "upload" && <LibraryDialog title={t("上传角色图片")} submitLabel={t("上传")} close={() => setDialog(null)}
-      save={async (form, signal) => {
-        const key = String(form.get("key") ?? "");
-        const target: ComicCharacterUpload = kind === "slot" && outfit ? { kind, key, outfitId: outfit.id } : { kind: "expression", key };
-        await comicLibraryApi.characterUpload(character.id, target, form.get("file") as File, signal);
-        if (!signal.aborted) await reload();
-      }}>
-      <label>{t(kind === "slot" ? "造型槽位" : "表情")}
-        <ChoiceSelect name="key" domain={kind} required empty={t("请选择")} />
-      </label>
-      <label>{t("选择文件")}<input name="file" type="file" accept={images} required /></label>
-      <small>{t("JPG、PNG 或 WebP，最多 20 MB。同一槽位上传新版会保留历史。")}</small>
-    </LibraryDialog>}
-    {dialog === "generate" && <LibraryDialog title={t(kind === "slot" ? "生成造型" : "生成表情")} submitLabel={t("预览费用")} wide
-      close={() => setDialog(null)} save={async (form, signal) => {
-        const key = String(form.get("key") ?? "");
-        const styleKey = styleSelection.styleKey || undefined;
-        const target: ComicCharacterUpload = kind === "slot" && outfit ? { kind, key, outfitId: outfit.id } : { kind: "expression", key };
-        const req: ComicCharacterGenerateRequest = {
-          ...target,
-          ...(styleKey ? { styleKey } : {}),
-          ...(styleKey && styleSelection.styleProfile ? { styleProfile: styleSelection.styleProfile } : {}),
-          ...(styleKey && styleSelection.styleReferenceMediaId ? { styleReferenceMediaId: styleSelection.styleReferenceMediaId } : {}),
-          ...(generationRefs.length ? { referenceMediaIds: generationRefs } : {}),
-        };
-        const quote = await comicGenerationApi.preview(generationScope, req, signal);
-        if (!signal.aborted) setFee({ quote, label: takeLabel(target) });
-      }}>
-      <label>{t(kind === "slot" ? "造型槽位" : "表情")}
-        <ChoiceSelect name="key" domain={kind} aria-label={t(kind === "slot" ? "造型槽位" : "表情")} required empty={t("请选择")} autoFocus />
-      </label>
-      <div className="comic-style-field">
-        <span className="comic-field-label">{t("画风")}</span>
-        <ComicStylePicker
-          compact
-          allowEmpty
-          emptyLabel="不指定画风"
-          refHeading="风格参考图"
-          value={styleSelection}
-          onChange={next => {
-            styleTouched.current = true;
-            setStyleSelection(next);
-          }}
-        />
-      </div>
-      {character.assets.length > 0 && <fieldset>
-        <legend className="comic-legend">{t("参考图（最多选 4 张）")}</legend>
-        <div className="comic-ref-checklist">
-          {character.assets.map(asset => {
-            const name = (asset.kind === "slot" ? slots : expressions).find(item => item.key === asset.key)?.labels[locale] ?? asset.key;
-            const mediaId = asset.media.id;
-            const selected = generationRefs.includes(mediaId);
-            return <label key={asset.media.id} className="comic-video-replace">
-              <input type="checkbox" checked={selected} disabled={!selected && generationRefs.length >= 4}
-                onChange={() => setGenerationRefs(current => selected ? current.filter(id => id !== mediaId) : [...current, mediaId])} />
-              <span>{name} · {t("版本 {0}", [asset.version])}</span>
-            </label>;
-          })}
-        </div>
-      </fieldset>}
-    </LibraryDialog>}
-    {fee && <GenerationQuoteDialog quote={fee.quote} label={() => fee.label} close={() => setFee(null)}
-      confirm={id => comicGenerationApi.confirm(generationScope, id)} submitted={generation.refresh} />}
+    {dialog === "upload" && destination && <CharacterImageUploadDialog characterId={character.id} destination={destination}
+      title={t("上传角色图片")} close={() => setDialog(null)} uploaded={reload} />}
+    {dialog === "generate" && destination && <CharacterImageGenerateDialog characterId={character.id} destination={destination}
+      title={t(kind === "slot" ? "生成造型" : "生成表情")} assets={character.assets}
+      outfitName={kind === "slot" ? outfit?.name : undefined} styleDramaId={character.dramaId}
+      close={() => setDialog(null)} submitted={generation.refresh} />}
     {saveMaterial && <SaveMediaAsMaterialDialog mediaId={saveMaterial.mediaId} defaultName={saveMaterial.name}
       close={() => setSaveMaterial(null)} />}
     {versionTarget && <MediaVersions list={versions} close={() => setVersionTarget(null)} />}
