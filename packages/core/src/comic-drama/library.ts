@@ -36,7 +36,8 @@ function entries(rows: ReadonlyArray<readonly [string, string, string, string]>)
 export const comicSystemDictionary: Record<ComicDictionaryDomain, readonly ComicDictionaryEntry[]> = {
   role: entries([["lead", "主角", "Lead", "Tokoh utama"], ["support", "配角", "Supporting", "Tokoh pendukung"],
     ["antagonist", "反派", "Antagonist", "Antagonis"], ["extra", "路人", "Extra", "Figuran"]]),
-  slot: entries([["front", "正面全身", "Front view", "Tampak depan"], ["side", "侧身", "Side view", "Tampak samping"],
+  slot: entries([["character_sheet", "定妆照", "Character sheet", "Lembar karakter"],
+    ["front", "正面全身", "Front view", "Tampak depan"], ["side", "侧身", "Side view", "Tampak samping"],
     ["back", "背面", "Back view", "Tampak belakang"], ["face", "高清人脸", "Face close-up", "Wajah jarak dekat"],
     ["turnaround", "三视图", "Turnaround", "Tiga sudut"], ["half_body", "半身", "Half body", "Setengah badan"]]),
   expression: entries([["calm", "平静", "Calm", "Tenang"], ["smile", "微笑", "Smile", "Senyum"], ["laugh", "大笑", "Laugh", "Tertawa"],

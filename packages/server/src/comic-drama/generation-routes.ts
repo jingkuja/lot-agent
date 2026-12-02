@@ -436,7 +436,9 @@ export function createComicGenerationRoutes(deps: Dependencies) {
     const target: ComicCharacterUpload = req.kind === "slot"
       ? { kind: "slot", key: req.key, outfitId: req.outfitId }
       : { kind: "expression", key: req.key };
-    const price = await quotePrice(owner, undefined, { size: COMIC_IMAGE_SIZES["1:1"], signal });
+    const isCharacterSheet = target.kind === "slot" && target.key === "character_sheet";
+    const aspectRatio = isCharacterSheet ? "16:9" : "1:1";
+    const price = await quotePrice(owner, undefined, { size: COMIC_IMAGE_SIZES[aspectRatio], signal });
     const hasStyleIntent = Boolean(req.styleKey || req.styleProfile || req.customStyleId || req.styleReferenceMediaId);
     const { stamp, input } = await libraryTransaction(pool, async db => {
       const stamp = await repo.characterStamp(db, owner, scope.id);
@@ -465,7 +467,7 @@ export function createComicGenerationRoutes(deps: Dependencies) {
         { field: "character.personality", text: role.personality },
         ...(outfit ? [{ field: "character.outfit", text: outfit.name }] : []),
       ]);
-      const asset = ["face", "front"].flatMap(key => role.assets.filter(item => item.kind === "slot" && item.key === key
+      const asset = ["face", "front", "character_sheet"].flatMap(key => role.assets.filter(item => item.kind === "slot" && item.key === key
         && (!outfit || item.outfitId === outfit.id) && (target.kind !== "slot" || target.key !== key)))[0];
       const references: ComicGenerationImage[] = [];
       const seen = new Set<string>();
@@ -490,9 +492,21 @@ export function createComicGenerationRoutes(deps: Dependencies) {
       }
       if (asset) pushMedia(asset.media, asset.version);
       const hasStyleReference = !!resolvedStyle?.reference && references[0]?.mediaId === resolvedStyle.reference.media.id;
-      const layoutRule = target.kind === "slot" && target.key === "turnaround"
-        ? "Use a plain background. Do not include text or watermarks."
-        : "Use a plain background and a single full-bleed image. No multi-panel comic grid, borders, speech bubbles, text, or watermarks.";
+      const openingLine = isCharacterSheet
+        ? [
+          "Create ONE single horizontal 16:9 character reference sheet (casting and costume design sheet) showing four views of the exact same character together in one unified image:",
+          "on the left side (about 40% of the canvas width), a large, sharp front-facing close-up headshot portrait of the character's head and upper shoulders looking straight at the camera;",
+          "on the right side (about 60% of the canvas width), three full-body standing views arranged side-by-side in a neat horizontal row from left to right — front view, side profile view, and back view — each fully visible from head to toe on the same baseline with arms relaxed at the sides.",
+          "Keep the character's facial features, hairstyle, skin tone, body proportions, and every outfit detail identical across the headshot and all three full-body views under even studio lighting.",
+        ].join(" ")
+        : target.kind === "slot"
+          ? `Create an original character image, ${label}.`
+          : `Create a character close-up showing ${label}.`;
+      const layoutRule = isCharacterSheet
+        ? "Place all four views directly on one seamless pure white studio background (#FFFFFF) with no dividing lines, boxes, borders, panel frames, text labels, or watermarks."
+        : target.kind === "slot" && target.key === "turnaround"
+          ? "Use a plain background. Do not include text or watermarks."
+          : "Use a plain background and a single full-bleed image. No multi-panel comic grid, borders, speech bubbles, text, or watermarks.";
       const stylePromptLine = resolvedStyle
         ? compileComicStylePrompt(
           {
@@ -504,10 +518,11 @@ export function createComicGenerationRoutes(deps: Dependencies) {
           "character",
         )
         : null;
+      const genderPart = role.gender ? ` Gender: ${role.gender}.` : "";
       const prompt = [
-        target.kind === "slot" ? `Create an original character image, ${label}.` : `Create a character close-up showing ${label}.`,
+        openingLine,
         ...(stylePromptLine ? [stylePromptLine] : []),
-        `Character: ${role.name}. Age: ${role.age}. Appearance: ${role.appearance}. Personality: ${role.personality}.`,
+        `Character: ${role.name}.${genderPart} Age: ${role.age}. Appearance: ${role.appearance}. Personality: ${role.personality}.`,
         ...(outfit ? [`Outfit: ${outfit.name}.`] : []),
         ...(hasStyleReference ? ["Use the first reference image for rendering, palette, and lighting only."] : []),
         ...(references.length > Number(hasStyleReference) ? [
@@ -517,7 +532,7 @@ export function createComicGenerationRoutes(deps: Dependencies) {
         layoutRule,
       ].join("\n");
       const input: ComicImageTakeInput = { schemaVersion: 1, promptVersion: 1, characterId: scope.id, target,
-        aspectRatio: "1:1", modelId: price?.modelId ?? "unpriced", references, prompt };
+        aspectRatio, modelId: price?.modelId ?? "unpriced", references, prompt };
       return { stamp, input };
     });
     return repo.quote(owner, scope, stamp, price, [input], []);

@@ -478,10 +478,13 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
       reorder: vi.fn(),
     }), "zh");
 
-    expect(host.querySelector("h2")?.textContent).toBe("分镜 2");
+    expect(host.querySelector(".comic-storyboard-main h2")?.textContent).toBe("分镜 2");
     expect(host.querySelector(".comic-clip-origin")?.textContent).toContain("雨夜便利店");
     expect(host.querySelector(".comic-clip-origin")?.textContent).toContain("第 2 集");
     expect(host.querySelector(".comic-clip-origin")?.textContent).toContain("第二夜：热咖啡");
+    expect(host.querySelector(".comic-elements-card")?.textContent).toContain("基础元素");
+    expect(host.querySelector(".comic-refs-card")?.textContent).toContain("参考文件");
+    expect(host.querySelector(".comic-filmstrip")?.textContent).toContain("生成或选择素材");
 
     act(() => root?.unmount());
     document.body.replaceChildren();
@@ -2070,5 +2073,122 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
     expect(modes[1].getAttribute("aria-pressed")).toBe("false");
     expect(host.textContent).toContain("视频版本 · 分镜 1");
     expect(host.querySelector<HTMLSelectElement>('select[aria-label="视频生成方式"]')?.value).toBe("from_keyframe");
+  });
+
+  it("renders numbered storyboard references, quick-generate bar, right-drawer asset filters, and character outfit showcase", async () => {
+    vi.spyOn(comicLibraryApi, "dictionary").mockImplementation(async domain => [...comicSystemDictionary[domain]]);
+    vi.spyOn(comicDramaApi, "listDramaOptions").mockResolvedValue([]);
+    vi.spyOn(comicLibraryApi, "links").mockImplementation(async id => ({ url: `/media/${id}`, thumbnailUrl: `/thumb/${id}` }));
+
+    const seriesId = uuid(910);
+    const clipId = uuid(911);
+    const actorId = uuid(912);
+    const slotMediaId = uuid(913);
+    const sceneMediaId = uuid(914);
+    const kfMediaId = uuid(915);
+    const videoMediaId = uuid(916);
+    const mockImg = (id: string) => ({
+      id, mime: "image/png" as const, sizeBytes: 1024, width: 1024, height: 1024, durationMs: null, hasThumbnail: true,
+    });
+    const detail: ComicDramaDetail = {
+      series: {
+        id: seriesId, dramaId: uuid(917), parentId: null, title: "第一集", logline: "", seriesGroup: "都市夜话",
+        episodeNo: 1, styleKey: "thick_painting", styleReferenceMediaId: uuid(918), aspectRatio: "9:16",
+        videoModel: "doubao-seedance-2-0", revision: 1, archivedAt: null,
+      },
+      clips: [{
+        id: clipId, ordinal: 1, revision: 1, selectionRevision: 1,
+        draft: {
+          schemaVersion: 1, durationMs: 5000, scene: "会议室对峙",
+          sceneRef: { materialId: uuid(919), mediaId: sceneMediaId, name: "会议室" },
+          cast: [{ characterId: actorId, slotKey: "front", expressionKey: null }],
+          shots: [{ id: uuid(920), framingKey: "medium", movementKey: "fixed", description: "双人对峙", durationShare: 100 }],
+          lines: [],
+        },
+        progress: {
+          keyframeState: "ready", keyframeMediaId: kfMediaId, keyframeApproved: true, keyframeStale: false,
+          videoState: "ready", videoTakeCount: 1, adoptedVideoTakeId: uuid(921), adoptedVideoVersion: 1,
+          adoptedVideoMediaId: videoMediaId, adoptedStale: false, castSnapshotStale: false,
+        },
+      }],
+      script: null,
+      cast: [{
+        snapshot: {
+          schemaVersion: 1, characterId: actorId, name: "Seraphina", aliases: [], age: "25",
+          personality: "冷静", appearance: "西装", roleKey: "lead", outfitId: uuid(922), outfitName: "日常造型",
+          assets: [{ kind: "slot", key: "front", version: 1, media: mockImg(slotMediaId) }],
+        },
+        archived: false,
+        hasUpdates: false,
+      }],
+    };
+    vi.spyOn(comicDramaApi, "get").mockResolvedValue(detail);
+    vi.spyOn(comicDramaApi, "open").mockResolvedValue(detail);
+    vi.spyOn(comicDramaApi, "currentSummary").mockResolvedValue({ seriesId, summary: null });
+    vi.spyOn(comicDramaApi, "currentDrama").mockResolvedValue({ seriesId, dramaId: null, drama: null, episodeCount: 1, castCount: 1 });
+    vi.spyOn(comicDirectorApi, "state").mockResolvedValue({ conversationId: null, proposals: [] });
+    vi.spyOn(api, "getManagedBalance").mockResolvedValue({ balance: 0, totalUsed: 0, totalRecharged: 0, usedRatio: 0 });
+    vi.spyOn(comicGenerationApi, "costRate").mockResolvedValue({ usdToCnyRate: 7 });
+    vi.spyOn(comicGenerationApi, "creditPauses").mockResolvedValue([]);
+    const videosSpy = vi.spyOn(comicGenerationApi, "videos").mockResolvedValue([]);
+
+    const wsHost = await mount(createElement(ComicDramaWorkspace, {
+      user: { id: uuid(923), name: "User", username: null, phone: null, apiKeys: [], activeKeyIndex: 0 },
+      pathname: "/comic-drama/series/" + seriesId, active: true, models: [],
+      navigate: vi.fn(), replacePath: vi.fn(), onOpenAssistant: vi.fn(), onOpenDigitalEmployee: vi.fn(), onLogout: vi.fn(),
+    }), "zh");
+
+    expect(wsHost.querySelector(".comic-elements-card")?.textContent).toContain("基础元素");
+    expect(wsHost.querySelector(".comic-refs-numbered-grid")?.textContent).toContain("图 1");
+    expect(wsHost.querySelector(".comic-refs-numbered-grid")?.textContent).toContain("图 2");
+    expect(wsHost.querySelector(".comic-refs-numbered-grid")?.textContent).toContain("图 3");
+    expect(wsHost.querySelector(".comic-refs-generate-bar")?.textContent).toContain("视频生成");
+    expect(wsHost.querySelector(".comic-refs-generate-bar")?.textContent).toContain("首帧生成");
+    expect(wsHost.querySelector(".comic-clip-inspector")?.textContent).toContain("分镜素材");
+    expect(videosSpy).not.toHaveBeenCalled();
+
+    const filterBtns = [...wsHost.querySelectorAll<HTMLButtonElement>(".comic-inspector-filters button")];
+    expect(filterBtns.map(btn => btn.textContent)).toEqual(["全部", "图片", "视频"]);
+    await act(async () => { filterBtns[1]!.click(); });
+    expect(wsHost.querySelectorAll(".comic-inspector-asset-card")).toHaveLength(1);
+    expect(wsHost.querySelector(".comic-inspector-asset-card")?.textContent).toContain("已确认首帧");
+
+    act(() => root?.unmount());
+    document.body.replaceChildren();
+
+    const charId = uuid(930);
+    const outfitId1 = uuid(931);
+    const outfitId2 = uuid(932);
+    const charDetail = {
+      id: charId, name: "Seraphina Vane", gender: "female" as const, age: "25", aliases: ["Sera"], tags: [],
+      roleKey: "lead", appearance: "长发", personality: "冷静", archived: false, cover: null,
+      outfits: [{ id: outfitId1, name: "睡衣" }, { id: outfitId2, name: "日常造型" }],
+      assets: [
+        { kind: "slot" as const, key: "front", outfitId: outfitId1, version: 1, media: mockImg(uuid(933)) },
+        { kind: "slot" as const, key: "side", outfitId: outfitId1, version: 1, media: mockImg(uuid(934)) },
+      ],
+    };
+    vi.spyOn(comicLibraryApi, "characters").mockResolvedValue({ entries: [charDetail], more: false });
+    vi.spyOn(comicLibraryApi, "character").mockResolvedValue(charDetail);
+    vi.spyOn(comicGenerationApi, "characterTakes").mockResolvedValue([]);
+
+    const charHostZh = await mount(createElement(CharacterLibrary, { characterId: charId, open: vi.fn() }), "zh");
+    expect(charHostZh.querySelector(".comic-character-hero-actions")?.textContent).toContain("表情管理");
+    expect(charHostZh.querySelector(".comic-character-assets-heading")?.textContent).toContain("共 2 个造型");
+    const outfitCards = charHostZh.querySelectorAll(".comic-outfit-card");
+    expect(outfitCards).toHaveLength(2);
+    expect(outfitCards[0]?.textContent).toContain("睡衣");
+    expect(outfitCards[0]?.textContent).toContain("2");
+    const exprBtn = [...charHostZh.querySelectorAll<HTMLButtonElement>(".comic-character-hero-actions button")]
+      .find(btn => btn.textContent?.includes("表情管理"))!;
+    await act(async () => { exprBtn.click(); });
+    expect(charHostZh.querySelector(".comic-character-assets-heading")?.textContent).toContain("共 0 张表情");
+
+    act(() => root?.unmount());
+    document.body.replaceChildren();
+
+    const charHostEn = await mount(createElement(CharacterLibrary, { characterId: charId, open: vi.fn() }), "en");
+    expect(charHostEn.querySelector(".comic-character-hero-actions")?.textContent).toContain("Expressions");
+    expect(charHostEn.querySelector(".comic-character-assets-heading")?.textContent).toContain("2 look(s)");
   });
 });

@@ -31,6 +31,25 @@ it("keeps existing custom styles on matching keys and honors user order ahead of
   expect(ordered[1].key).toBe("thick_painting");
 });
 
+it("places character_sheet first in slot dictionary even when older slots have saved sort order", async () => {
+  const query = vi.fn().mockResolvedValueOnce({
+    rows: [
+      { key: "front", labels: null, inactive: false, sort: 1 },
+      { key: "side", labels: null, inactive: false, sort: 2 },
+    ],
+  }).mockResolvedValueOnce({
+    rows: [
+      { key: "front", labels: null, inactive: false, sort: 1 },
+      { key: "character_sheet", labels: null, inactive: false, sort: 2 },
+    ],
+  });
+  const db = { query } as ComicQuery;
+  const legacyOrdered = await readComicDictionary(db, owner, "slot");
+  expect(legacyOrdered[0].key).toBe("character_sheet");
+  const explicitlyOrdered = await readComicDictionary(db, owner, "slot");
+  expect(explicitlyOrdered.slice(0, 2).map(entry => entry.key)).toEqual(["front", "character_sheet"]);
+});
+
 it("freezes the selected rendering style in character and material image previews", async () => {
   const query = vi.fn(async (sql: string, parameters?: string[]) => {
     if (sql.includes("cd_style_presets") && parameters?.[1] === "3d_cartoon") {
@@ -234,4 +253,71 @@ it("resolves composed style profiles, enforces ownership on custom refs, and det
     materialId: null, mediaId: dramaStyleMediaId, version: 1, styleSource: "series", styleSourceId: seriesId,
   }], [])).rejects.toMatchObject({ code: "QUOTE_STALE", status: 409 });
   void ({} as PgComicVideo);
+});
+
+it("builds a single-image 16:9 four-view prompt for character_sheet and reuses it as fallback reference", async () => {
+  const sheetMedia = { ...media, id: "abcdef01-2345-4567-8abc-000000000021", width: 1536, height: 864 };
+  const query = vi.fn(async (sql: string) => {
+    if (sql.includes("cd_characters")) return { rows: [{ stamp: "character-revision" }] };
+    return { rows: [] };
+  });
+  const pool = { query, connect: async () => ({ query, release: vi.fn() }) } as unknown as Pool;
+  const character: ComicCharacterDetail = {
+    id: characterId,
+    name: "Lin",
+    age: "24",
+    personality: "Calm",
+    appearance: "Long dark wavy hair, fair skin",
+    aliases: [],
+    tags: [],
+    gender: "female",
+    roleKey: "lead",
+    archived: false,
+    cover: null,
+    assets: [{ kind: "slot", key: "character_sheet", outfitId, version: 1, media: sheetMedia }],
+    outfits: [{ id: outfitId, name: "Blush pink silk pajamas" }],
+  };
+  const quote = vi.spyOn(PgComicGeneration.prototype, "quote").mockResolvedValue({
+    confirmationId: null, expiresAt: null, items: [], skipped: [], currency: "CNY", totalMicros: null,
+  });
+  const quotePrice = vi.fn(async () => ({ modelId: "gpt-image-2.5-flare", amountMicros: 1000 }));
+  const app = new Hono<{ Variables: { userId: string } }>();
+  app.use("*", async (c, next) => { c.set("userId", owner); await next(); });
+  app.route("/", createComicGenerationRoutes({
+    pool,
+    library: {
+      validateCharacterAsset: vi.fn(),
+      getCharacter: vi.fn().mockResolvedValue(character),
+    } as unknown as PgComicLibrary,
+    series: {} as PgComicDramaRepository,
+    media: { assertAvailable: vi.fn() } as unknown as ComicMediaLibrary,
+    quotePrice,
+    queue: { publishNewTask: vi.fn(), canResumePersisted: vi.fn(), resumePersisted: vi.fn() },
+  }));
+
+  const res = await app.request(`/characters/${characterId}/generation-preview`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ kind: "slot", key: "character_sheet", outfitId, styleKey: "live_action" }),
+  });
+  expect(res.status).toBe(200);
+  expect(quotePrice).toHaveBeenCalledWith(owner, undefined, expect.objectContaining({ size: "1536x864" }));
+  const [sheetInput] = quote.mock.calls[0]![4];
+  expect(sheetInput).toMatchObject({ aspectRatio: "16:9", target: { kind: "slot", key: "character_sheet", outfitId }, references: [] });
+  expect(sheetInput.prompt).toContain("ONE single horizontal 16:9 character reference sheet");
+  expect(sheetInput.prompt).toContain("close-up headshot portrait");
+  expect(sheetInput.prompt).toContain("front view, side profile view, and back view");
+  expect(sheetInput.prompt).toContain("seamless pure white studio background (#FFFFFF)");
+  expect(sheetInput.prompt).toContain("Gender: female.");
+  expect(sheetInput.prompt).toContain("Outfit: Blush pink silk pajamas.");
+
+  const exprRes = await app.request(`/characters/${characterId}/generation-preview`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ kind: "expression", key: "smile" }),
+  });
+  expect(exprRes.status).toBe(200);
+  expect(quotePrice).toHaveBeenLastCalledWith(owner, undefined, expect.objectContaining({ size: "1024x1024" }));
+  const [exprInput] = quote.mock.calls[1]![4];
+  expect(exprInput).toMatchObject({ aspectRatio: "1:1", references: [{ mediaId: sheetMedia.id }] });
 });

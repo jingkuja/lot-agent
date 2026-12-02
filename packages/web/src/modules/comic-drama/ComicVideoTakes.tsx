@@ -189,8 +189,8 @@ function VideoReceipt({ takeId, close }: { takeId: string; close: () => void }) 
   </dialog>;
 }
 
-function VideoTakePlayer({ mediaId, posterMediaId, version, player }: {
-  mediaId: string; posterMediaId?: string | null; version: number; player: React.RefObject<HTMLVideoElement | null>;
+export function VideoTakePlayer({ mediaId, posterMediaId, version, player }: {
+  mediaId: string; posterMediaId?: string | null; version?: number | null; player: React.RefObject<HTMLVideoElement | null>;
 }) {
   const { t } = useI18n();
   const [links, setLinks] = useState<ComicMediaLinks | "error" | null>(null);
@@ -216,6 +216,7 @@ function VideoTakePlayer({ mediaId, posterMediaId, version, player }: {
     return () => controller.abort();
   }, [attempt, mediaId]);
   useEffect(() => {
+    setPosterUrl(undefined);
     if (!posterMediaId) return;
     const controller = new AbortController();
     void comicLibraryApi.links(posterMediaId, controller.signal).then(result => {
@@ -227,7 +228,7 @@ function VideoTakePlayer({ mediaId, posterMediaId, version, player }: {
   if (links === "error") return <button type="button" onClick={retry}>{t("重新获取预览")}</button>;
   if (!links) return <p role="status">{t("加载中…")}</p>;
   return <video ref={attachPlayer} controls playsInline poster={posterUrl} preload="metadata"
-    aria-label={t("视频预览 · 版本 {0}", [version])} onError={() => setLinks("error")} />;
+    aria-label={version == null ? t("视频预览") : t("视频预览 · 版本 {0}", [version])} onError={() => setLinks("error")} />;
 }
 
 export function VideoTakeCard({

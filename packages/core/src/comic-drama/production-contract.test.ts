@@ -5,8 +5,8 @@ import {
   comicCharacterGenerateSchema, comicCharacterInput, comicCharacterSearch, comicDictionaryOrder, comicDirectorApplySchema, comicDirectorChatInputSchema,
   comicDirectorDismissSchema, comicDirectorInputSchema, comicDramaClipDraftSchema, comicDramaOutlinePolishSchema,
   comicDramaSchema, comicDramaScriptGenerateSchema, comicDramaSeriesSchema, comicFrozenGenerationSchema,
-  comicGenerationPreviewSchema, comicImageOptions, comicNewMaterialGenerateSchema, comicPreTtsFitsDuration, comicRenderDurationToleranceMs,
-  comicRenderIssue, comicStyleComboPresets, comicStyleDefinitions, comicStyleProfileSchema, comicSystemDictionary,
+  comicGenerationPreviewSchema, comicImageOptions, comicImageTakeInput, comicNewMaterialGenerateSchema, comicPreTtsFitsDuration,
+  comicRenderDurationToleranceMs, comicRenderIssue, comicStyleComboPresets, comicStyleDefinitions, comicStyleProfileSchema, comicSystemDictionary,
   comicSpeechReleaseSchema, comicTimelineSchema, comicUserPreferencesSchema, comicVideoOptions,
   comicVideoProfile, comicVideoPromptNotices, comicVideoSearchSchema, comicVoiceAuditionReleaseSchema, comicVoiceAuditionSchema,
   compileComicStylePrompt, computeComicPreTtsTiming,
@@ -1057,5 +1057,21 @@ describe("P1 audio modes, 24fps export policy, real-time checks, and one-click m
     }, "video");
     expect(customPrompt).toContain("35mm Kodak film look (apply strictly to visual rendering, palette, lighting, and texture)");
     expect(customPrompt).toContain("Motion and continuity:");
+  });
+
+  it("includes the character_sheet slot first and accepts 16:9 character generation inputs", () => {
+    const sheet = comicSystemDictionary.slot[0];
+    expect(sheet).toMatchObject({ key: "character_sheet", labels: { zh: "定妆照", en: "Character sheet", id: "Lembar karakter" }, system: true });
+    expect(comicCharacterGenerateSchema.safeParse({ kind: "slot", key: "character_sheet", outfitId: uuid(3) }).success).toBe(true);
+    expect(comicImageTakeInput.safeParse({
+      schemaVersion: 1,
+      promptVersion: 1,
+      characterId: uuid(2),
+      target: { kind: "slot", key: "character_sheet", outfitId: uuid(3) },
+      modelId: "gpt-image-2.5-flare",
+      aspectRatio: "16:9",
+      references: [],
+      prompt: "Create ONE single horizontal 16:9 character reference sheet.",
+    }).success).toBe(true);
   });
 });

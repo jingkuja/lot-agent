@@ -10,6 +10,9 @@ import { comicLibraryApi } from "./library-api.js";
 import { comicGenerationApi } from "./generation-api.js";
 import { CharacterFormDialog, comicCharacterGenderLabels, useComicDramaOptions } from "./CharacterFormDialog.js";
 import { ComicCharacterVoice } from "./ComicCharacterVoice.js";
+import {
+  ArrowRightIcon, CharactersIcon, EditPencilIcon, MicVoiceIcon, NewEpisodeIcon, SmileIcon, SparklesIcon,
+} from "./ComicStudioIcons.js";
 import { GenerationQuoteDialog } from "./GenerationQuoteDialog.js";
 import { ComicTakeStatus, hasActiveComicTakes, ImageTakeActions, useGenerationHistory } from "./GenerationHistory.js";
 import {
@@ -28,41 +31,51 @@ export function CharacterLibrary({ characterId, open }: { characterId?: string; 
   const [refresh, setRefresh] = useState(0);
   const [list, setList] = useState<Awaited<ReturnType<typeof comicLibraryApi.characters>> | "error" | null>(null);
   const [detail, setDetail] = useState<ComicCharacterDetail | "error" | null>(null);
+  const [detailRetry, setDetailRetry] = useState(0);
   const [creating, setCreating] = useState(false);
+  const detailPane = useRef<HTMLElement>(null);
+  const activeCharacter = useRef(characterId);
+  activeCharacter.current = characterId;
   const roles = useComicChoices("role");
   const dramas = useComicDramaOptions(refresh);
   const roleName = (role: string | null) => roles.find(row => row.key === role)?.labels[locale] ?? role;
-  const reload = () => setRefresh(i => i + 1);
+  const reloadList = () => setRefresh(i => i + 1);
+  const changeCharacter = useCallback((character: ComicCharacterDetail) => {
+    setDetail(current => current && current !== "error" && current.id === character.id ? character : current);
+    setRefresh(i => i + 1);
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
-    if (characterId) {
-      setDetail(null);
-      void comicLibraryApi.character(characterId, controller.signal).then(character => {
-        if (!controller.signal.aborted) setDetail(character);
-      }).catch(() => { if (!controller.signal.aborted) setDetail("error"); });
-    } else {
-      setList(null);
-      void comicLibraryApi.characters({
-        query,
-        archived: String(archived),
-        page: String(page),
-        ...(dramaFilter ? { dramaId: dramaFilter } : {}),
-      }, controller.signal).then(rows => {
-        if (!controller.signal.aborted) setList(rows);
-      }).catch(() => { if (!controller.signal.aborted) setList("error"); });
-    }
+    setList(null);
+    void comicLibraryApi.characters({
+      query,
+      archived: String(archived),
+      page: String(page),
+      ...(dramaFilter ? { dramaId: dramaFilter } : {}),
+    }, controller.signal).then(rows => {
+      if (!controller.signal.aborted) setList(rows);
+    }).catch(() => { if (!controller.signal.aborted) setList("error"); });
     return () => controller.abort();
-  }, [characterId, query, dramaFilter, archived, page, refresh]);
+  }, [query, dramaFilter, archived, page, refresh]);
+  useEffect(() => {
+    if (!characterId) return;
+    const controller = new AbortController();
+    setDetail(null);
+    void comicLibraryApi.character(characterId, controller.signal).then(character => {
+      if (!controller.signal.aborted) setDetail(character);
+    }).catch(() => { if (!controller.signal.aborted) setDetail("error"); });
+    return () => controller.abort();
+  }, [characterId, detailRetry]);
+  useEffect(() => {
+    if (characterId) detailPane.current?.focus();
+  }, [characterId]);
 
-  return <>
-    {characterId ? <>
-      <div className="comic-library-back"><button type="button" onClick={() => open()}>{t("返回角色素材库")}</button></div>
-      {detail === "error" ? <button onClick={reload}>{t("重新读取")}</button> : detail?.id === characterId ?
-        <CharacterAssets key={detail.id} character={detail} roleName={roleName(detail.roleKey)} changed={setDetail} onArchive={() => open()} /> :
-        <p role="status">{t("加载中…")}</p>}
-    </> : <>
-      <header className="comic-heading"><h1>{t("角色素材库")}</h1>
-        <button className="primary" onClick={() => setCreating(true)}>＋ {t("新建角色")}</button>
+  const GalleryHeading = characterId ? "h2" : "h1";
+  return <div className="comic-characters" data-character-open={Boolean(characterId)}>
+    <section className="comic-character-gallery" aria-label={t("角色素材库")}>
+      <header className="comic-heading comic-character-gallery-heading">
+        <GalleryHeading>{t("角色素材库")}</GalleryHeading>
+        <button type="button" className="primary" onClick={() => setCreating(true)}><NewEpisodeIcon size={15} />{t("新建角色")}</button>
       </header>
       <div className="comic-character-filter-bar">
         <LibrarySearch
@@ -89,37 +102,52 @@ export function CharacterLibrary({ characterId, open }: { characterId?: string; 
           </select>
         </label>
       </div>
-      {list === "error" ? <button onClick={reload}>{t("重新读取")}</button> : list ? <>
+      {list === "error" ? <button type="button" onClick={reloadList}>{t("重新读取")}</button> : list ? <>
         {list.entries.length === 0 && <div className="comic-empty">{t("暂无匹配的角色")}</div>}
-        <div className="comic-library-grid">
-          {list.entries.map(character => <article className="comic-library-card" key={character.id}>
-            {character.cover ? <MediaPreview key={character.cover.id} media={character.cover} title={character.name} thumbOnly /> :
-              <div className="comic-media-well comic-character-initial" aria-hidden="true">{Array.from(character.name)[0]}</div>}
-            <div className="comic-character-card-heading">
-              <button type="button" className="comic-library-title" id={`comic-character-name-${character.id}`} onClick={() => open(character.id)}>
+        <div className="comic-character-grid">
+          {list.entries.map(character => <article className="comic-character-card" key={character.id}>
+            <div className="comic-character-portrait">
+              <span className="comic-character-monogram" aria-hidden="true">{Array.from(character.name)[0]}</span>
+              {character.cover?.hasThumbnail && <MediaPreview key={character.cover.id}
+                media={character.cover} title={character.name} decorative thumbOnly />}
+              <button type="button" className="comic-library-title" id={`comic-character-name-${character.id}`}
+                aria-current={character.id === characterId || undefined} onClick={() => open(character.id)}>
                 {character.name}
               </button>
+            </div>
+            <div className="comic-character-card-meta">
+              <div>
+                <small title={character.dramaTitle ?? undefined}>{character.dramaTitle ? `《${character.dramaTitle}》` : t("通用角色")}</small>
+                <small>{[roleName(character.roleKey), ...character.aliases].filter(Boolean).join(" / ")}</small>
+              </div>
               {!character.archived && <button type="button" aria-describedby={`comic-character-name-${character.id}`}
                 onClick={() => open(character.id)}>{t("编辑")}</button>}
             </div>
-            <small className="comic-drama-origin-tag" data-unassigned={character.dramaTitle ? undefined : "true"}>
-              {character.dramaTitle ? `《${character.dramaTitle}》` : t("通用角色")}
-            </small>
-            <small>{[roleName(character.roleKey), ...character.aliases].filter(Boolean).join(" · ")}</small>
           </article>)}
         </div>
         <LibraryPagination page={page} more={list.more} change={setPage} />
       </> : <p role="status">{t("加载中…")}</p>}
-    </>}
+    </section>
+    {characterId && <section className="comic-character-detail" ref={detailPane} tabIndex={-1} aria-label={t("角色素材")}>
+      <div className="comic-library-back"><button type="button" onClick={() => open()}>
+        <ArrowRightIcon size={14} />{t("返回角色素材库")}
+      </button></div>
+      {detail === "error" ? <button type="button" onClick={() => setDetailRetry(i => i + 1)}>{t("重新读取")}</button> : detail?.id === characterId ?
+        <CharacterAssets key={detail.id} character={detail} roleName={roleName(detail.roleKey)} changed={changeCharacter} onArchive={() => {
+          reloadList();
+          if (activeCharacter.current === detail.id) open();
+        }} /> : <p role="status">{t("加载中…")}</p>}
+    </section>}
     {creating && <CharacterFormDialog
       defaultDramaId={dramaFilter && dramaFilter !== "unassigned" ? dramaFilter : null}
       close={() => setCreating(false)}
       save={async input => {
         const { id } = await comicLibraryApi.createCharacter(input);
+        reloadList();
         open(id);
       }}
     />}
-  </>;
+  </div>;
 }
 
 function CharacterAssets({ character, roleName, changed, onArchive }: {
@@ -163,6 +191,31 @@ function CharacterAssets({ character, roleName, changed, onArchive }: {
   const outfit = character.outfits[outfitIndex >= 0 ? outfitIndex : 0];
   const activeOutfitIndex = outfit ? character.outfits.findIndex(entry => entry.id === outfit.id) : -1;
   const rows = character.assets.filter(asset => asset.kind === kind && (kind === "expression" || asset.outfitId === outfit?.id));
+  const outfitCovers = new Map<string, ComicCharacterAsset>();
+  const outfitCounts = new Map<string, number>();
+  let expressionCount = 0;
+  for (const asset of character.assets) {
+    if (asset.kind === "slot" && asset.outfitId) {
+      outfitCounts.set(asset.outfitId, (outfitCounts.get(asset.outfitId) ?? 0) + 1);
+      if (asset.key === "front" || !outfitCovers.has(asset.outfitId)) {
+        outfitCovers.set(asset.outfitId, asset);
+      }
+    } else if (asset.kind === "expression") {
+      expressionCount += 1;
+    }
+  }
+  const cover = character.cover ?? outfitCovers.values().next().value?.media;
+  const openGenerate = () => {
+    setGenerationRefs([]);
+    styleTouched.current = false;
+    setStyleSelection(emptyStyleSelection);
+    setDialog("generate");
+  };
+  const archiveCharacter = () => {
+    if (window.confirm(t("归档此角色？"))) {
+      void comicLibraryApi.archiveCharacter(character.id).then(onArchive).catch(reason => setError(libraryError(reason)));
+    }
+  };
   const reload = async () => changed(await comicLibraryApi.character(character.id));
   const moveOutfit = async (delta: number) => {
     if (activeOutfitIndex < 0) return;
@@ -215,88 +268,144 @@ function CharacterAssets({ character, roleName, changed, onArchive }: {
       { kind: "slot", key: asset.key, outfitId: asset.outfitId } : { kind: "expression", key: asset.key });
   };
   return <>
-    <header className="comic-heading"><div>
-      <div className="comic-cut-badges">
-        {roleName && <small>{roleName}</small>}
-        <small className="comic-drama-origin-tag" data-unassigned={character.dramaTitle ? undefined : "true"}>
-          {t("归属剧目")} · {character.dramaTitle ? `《${character.dramaTitle}》` : t("通用角色")}
-        </small>
+    <header className="comic-character-profile-header">
+      <div className="comic-character-profile-cover">
+        {cover?.hasThumbnail ? <MediaPreview key={cover.id} media={cover} title={character.name} openOriginal /> :
+          <div className="comic-character-monogram" aria-hidden="true">{Array.from(character.name)[0]}</div>}
       </div>
-      <h1>{character.name}</h1>
-      {character.aliases.length > 0 && <p>{t("别名")} · {character.aliases.join(" / ")}</p>}
-    </div>
-    {character.archived ? <span>{t("已归档")}</span> : <div className="comic-actions">
-      <button onClick={() => setDialog("edit")}>{t("编辑角色")}</button>
-      <button onClick={() => setDialog("voice")}>{t("绑定角色音色")}</button>
-      <button onClick={() => {
-        if (window.confirm(t("归档此角色？"))) void comicLibraryApi.archiveCharacter(character.id).then(onArchive).catch(reason => setError(libraryError(reason)));
-      }}>{t("归档")}</button>
-    </div>}</header>
-    {(character.gender || character.age || character.personality || character.appearance || character.tags.length > 0) &&
-      <dl className="comic-character-profile">
-        {character.gender && <><dt>{t("性别")}</dt><dd>{t(comicCharacterGenderLabels[character.gender])}</dd></>}
-        {character.age && <><dt>{t("年龄")}</dt><dd>{character.age}</dd></>}
-        {character.personality && <><dt>{t("性格")}</dt><dd>{character.personality}</dd></>}
-        {character.appearance && <><dt>{t("外貌设定")}</dt><dd>{character.appearance}</dd></>}
-        {character.tags.length > 0 && <><dt>{t("标签")}</dt><dd>{character.tags.join(" / ")}</dd></>}
-      </dl>}
-    {error && <p className="comic-error" role="alert">{t(error)}</p>}
-    <nav className="comic-steps" aria-label={t("角色素材")}>
-      <button aria-pressed={kind === "slot"} onClick={() => setKind("slot")}>{t("造型套装")}</button>
-      <button aria-pressed={kind === "expression"} onClick={() => setKind("expression")}>{t("表情")}</button>
-    </nav>
-    <div className="comic-library-controls">
-      {kind === "slot" && <>
-        {outfit && <label>{t("套装")}
-          <select value={outfit.id} onChange={event => setOutfit(event.target.value)}>
-            {character.outfits.map(entry => <option value={entry.id} key={entry.id}>{entry.name}</option>)}
-          </select>
-        </label>}
-        {!character.archived && <button type="button" onClick={() => setDialog("outfit")}>＋ {t("新增套装")}</button>}
-        {!character.archived && outfit && <>
-          <button type="button" onClick={() => setDialog("renameOutfit")}>{t("重命名套装")}</button>
-          <button type="button" disabled={activeOutfitIndex <= 0} onClick={() => void moveOutfit(-1)}>{t("上移")}</button>
-          <button type="button" disabled={activeOutfitIndex < 0 || activeOutfitIndex >= character.outfits.length - 1}
-            onClick={() => void moveOutfit(1)}>{t("下移")}</button>
-          <button type="button" onClick={() => void removeOutfit()}>{t("删除套装")}</button>
-        </>}
-      </>}
-      {!character.archived && <button className="primary" disabled={kind === "slot" && !outfit}
-        onClick={() => setDialog("upload")}>＋ {t("上传角色图片")}</button>}
-      {!character.archived && <button disabled={kind === "slot" && !outfit}
-        onClick={() => {
-          setGenerationRefs([]);
-          styleTouched.current = false;
-          setStyleSelection(emptyStyleSelection);
-          setDialog("generate");
-        }}>{t(kind === "slot" ? "生成造型" : "生成表情")}</button>}
-    </div>
-    {(needsAttention.length > 0 || generation.failed) && <section className="comic-edit-card comic-character-jobs">
-      <header><h2>{t("角色图片任务")}</h2>
-        {generation.failed && <button type="button" onClick={generation.refresh}>{t("重新读取")}</button>}
-      </header>
-      <ul className="comic-generation-status-list">{needsAttention.map(take => <li key={take.id}>
-        <strong>{take.characterTarget ? takeLabel(take.characterTarget) : character.name}</strong>
-        <ComicTakeStatus take={take} />
-        <ImageTakeActions take={take} refreshed={generation.refresh} />
-      </li>)}</ul>
-    </section>}
-    {rows.length === 0 && <div className="comic-empty">{t(kind === "slot" && !outfit ? "先创建一套造型" : "暂无角色图片")}</div>}
-    <div className="comic-library-grid">{rows.map(asset => {
-      const label = choices.find(entry => entry.key === asset.key)?.labels[locale] ?? asset.key;
-      return <article className="comic-library-card" key={asset.media.id}>
-        <MediaPreview media={asset.media} title={label} openOriginal />
-        <strong>{label}</strong>
-        <small>{t("版本 {0}", [asset.version])}</small>
-        <div className="comic-actions">
-          <button type="button" onClick={() => showVersions(asset)}>{t("版本历史")}</button>
-          <button type="button" onClick={() => setSaveMaterial({ mediaId: asset.media.id, name: `${character.name} · ${label}` })}>
-            {t("另存为素材")}
+      <div className="comic-character-profile-copy">
+        <h1>{character.name}</h1>
+        <p className="comic-character-byline">
+          {roleName && <span>{roleName}</span>}
+          <span>{character.dramaTitle ? `《${character.dramaTitle}》` : t("通用角色")}</span>
+          {character.archived && <span>{t("已归档")}</span>}
+        </p>
+        <dl className="comic-character-profile">
+          {character.aliases.length > 0 && <><dt>{t("别名")}</dt><dd>{character.aliases.join(" / ")}</dd></>}
+          {character.gender && <><dt>{t("性别")}</dt><dd>{t(comicCharacterGenderLabels[character.gender])}</dd></>}
+          {character.age && <><dt>{t("年龄")}</dt><dd>{character.age}</dd></>}
+          {character.personality && <><dt>{t("性格")}</dt><dd>{character.personality}</dd></>}
+          {character.appearance && <><dt>{t("外貌设定")}</dt><dd>{character.appearance}</dd></>}
+          {character.tags.length > 0 && <><dt>{t("标签")}</dt><dd>{character.tags.join(" / ")}</dd></>}
+        </dl>
+        {!character.archived && <div className="comic-character-hero-actions">
+          <button type="button" className="comic-hero-tool-btn" onClick={() => setDialog("edit")}>
+            <EditPencilIcon size={15} /><span>{t("编辑角色")}</span>
           </button>
-          {!character.archived && <button type="button" onClick={() => void removeAsset(asset)}>{t("删除")}</button>}
-        </div>
-      </article>;
-    })}</div>
+          <button type="button" className="comic-hero-tool-btn" aria-pressed={kind === "expression"} onClick={() => setKind("expression")}>
+            <SmileIcon size={15} /><span>{t("表情管理")}</span>
+          </button>
+          <button type="button" className="comic-hero-tool-btn" onClick={() => setDialog("voice")}>
+            <MicVoiceIcon size={15} /><span>{t("绑定角色音色")}</span>
+          </button>
+          <button type="button" className="comic-hero-tool-btn comic-hero-tool-btn--accent" onClick={openGenerate}>
+            <SparklesIcon size={15} /><span>{t(kind === "slot" ? "生成造型" : "生成表情")}</span>
+          </button>
+          <button type="button" className="comic-hero-tool-btn comic-hero-tool-btn--muted" onClick={archiveCharacter}>
+            <span>{t("归档")}</span>
+          </button>
+        </div>}
+      </div>
+    </header>
+    {error && <p className="comic-error" role="alert">{t(error)}</p>}
+    <div className="comic-character-assets-bar">
+      <div className="comic-character-assets-heading">
+        <h2>{t(kind === "slot" ? "角色造型" : "角色表情")}</h2>
+        <small>{t(kind === "slot" ? "共 {0} 个造型" : "共 {0} 张表情", [kind === "slot" ? character.outfits.length : expressionCount])}</small>
+      </div>
+      <div className="comic-character-assets-controls">
+        <nav className="comic-steps comic-character-kind-tabs" aria-label={t("角色素材")}>
+          <button type="button" aria-pressed={kind === "slot"} onClick={() => setKind("slot")}>
+            {t("造型套装")} <small className="comic-step-badge">{character.outfits.length}</small>
+          </button>
+          <button type="button" aria-pressed={kind === "expression"} onClick={() => setKind("expression")}>
+            {t("表情")} <small className="comic-step-badge">{expressionCount}</small>
+          </button>
+        </nav>
+        {!character.archived && (kind === "slot" ? (
+          <button type="button" className="primary" onClick={() => setDialog("outfit")}>
+            <NewEpisodeIcon size={15} />{t("新增套装")}
+          </button>
+        ) : (
+          <div className="comic-actions">
+            <button type="button" onClick={() => setDialog("upload")}>
+              <NewEpisodeIcon size={15} />{t("上传角色图片")}
+            </button>
+            <button type="button" className="primary" onClick={openGenerate}>
+              <SparklesIcon size={14} />{t("生成表情")}
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+    {kind === "slot" && character.outfits.length > 0 && <div className="comic-outfit-grid">
+      {character.outfits.map(entry => {
+        const image = outfitCovers.get(entry.id)?.media;
+        const count = outfitCounts.get(entry.id) ?? 0;
+        const selected = entry.id === outfit?.id;
+        return <button type="button" className="comic-outfit-card" key={entry.id} aria-pressed={selected}
+          onClick={() => setOutfit(entry.id)}>
+          <span className="comic-outfit-image">
+            <CharactersIcon size={24} />
+            {image?.hasThumbnail && <MediaPreview key={image.id} media={image} title={entry.name} decorative thumbOnly />}
+            {count > 0 && (
+              <span className="comic-outfit-badge">
+                <SparklesIcon size={11} />
+                <span>{count}</span>
+              </span>
+            )}
+          </span>
+          <span className="comic-outfit-caption">
+            <strong>{entry.name}</strong>
+            {selected ? <small>{t("当前选中")}</small> : count > 0 ? <small>{t("{0} 张", [count])}</small> : null}
+          </span>
+        </button>;
+      })}
+    </div>}
+    <section className="comic-character-asset-tray">
+      {(outfit || kind === "expression") && <div className="comic-character-asset-tools">
+        <h2>{kind === "slot" && outfit ? outfit.name : t("角色表情")}</h2>
+        {!character.archived && <div className="comic-actions">
+          {kind === "slot" && outfit && <>
+            <button type="button" onClick={() => setDialog("renameOutfit")}>{t("重命名套装")}</button>
+            <button type="button" disabled={activeOutfitIndex <= 0} onClick={() => void moveOutfit(-1)}>{t("上移")}</button>
+            <button type="button" disabled={activeOutfitIndex < 0 || activeOutfitIndex >= character.outfits.length - 1}
+              onClick={() => void moveOutfit(1)}>{t("下移")}</button>
+            <button type="button" onClick={() => void removeOutfit()}>{t("删除套装")}</button>
+          </>}
+          <button type="button" onClick={() => setDialog("upload")}><NewEpisodeIcon size={15} />{t("上传角色图片")}</button>
+          <button type="button" className="primary" onClick={openGenerate}>
+            <SparklesIcon size={14} />{t(kind === "slot" ? "生成造型" : "生成表情")}
+          </button>
+        </div>}
+      </div>}
+      {(needsAttention.length > 0 || generation.failed) && <section className="comic-edit-card comic-character-jobs">
+        <header><h2>{t("角色图片任务")}</h2>
+          {generation.failed && <button type="button" onClick={generation.refresh}>{t("重新读取")}</button>}
+        </header>
+        <ul className="comic-generation-status-list">{needsAttention.map(take => <li key={take.id}>
+          <strong>{take.characterTarget ? takeLabel(take.characterTarget) : character.name}</strong>
+          <ComicTakeStatus take={take} />
+          <ImageTakeActions take={take} refreshed={generation.refresh} />
+        </li>)}</ul>
+      </section>}
+      {rows.length === 0 && <div className="comic-empty">{t(kind === "slot" && !outfit ? "先创建一套造型" : "暂无角色图片")}</div>}
+      <div className="comic-library-grid comic-character-assets-grid">{rows.map(asset => {
+        const label = choices.find(entry => entry.key === asset.key)?.labels[locale] ?? asset.key;
+        return <article className="comic-library-card" key={asset.media.id}>
+          <MediaPreview media={asset.media} title={label} openOriginal />
+          <strong>{label}</strong>
+          <small>{t("版本 {0}", [asset.version])}</small>
+          <div className="comic-actions">
+            <button type="button" onClick={() => showVersions(asset)}>{t("版本历史")}</button>
+            <button type="button" onClick={() => setSaveMaterial({ mediaId: asset.media.id, name: `${character.name} · ${label}` })}>
+              {t("另存为素材")}
+            </button>
+            {!character.archived && <button type="button" onClick={() => void removeAsset(asset)}>{t("删除")}</button>}
+          </div>
+        </article>;
+      })}</div>
+    </section>
     {dialog === "voice" && <ComicCharacterVoice character={character} close={() => setDialog(null)}
       onBound={() => { void reload().catch(reason => setError(libraryError(reason))); }} />}
     {dialog === "edit" && <CharacterFormDialog character={character} close={() => setDialog(null)}

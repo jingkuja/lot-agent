@@ -26,7 +26,9 @@ export async function readComicDictionary(
     }),
     ...rows.flatMap(row => row.labels && !keys.has(row.key) ? [{ key: row.key, labels: row.labels, inactive: row.inactive, system: false }] : []),
   ];
-  const rank = (key: string) => byKey.get(key)?.sort ?? (key === preferredDefaultKey ? Number.MAX_SAFE_INTEGER : Infinity);
+  const rank = (key: string) => byKey.get(key)?.sort
+    ?? (domain === "slot" && key === "character_sheet" ? 0
+      : key === preferredDefaultKey ? Number.MAX_SAFE_INTEGER : Infinity);
   return merged.sort((a, b) => rank(a.key) - rank(b.key));
 }
 

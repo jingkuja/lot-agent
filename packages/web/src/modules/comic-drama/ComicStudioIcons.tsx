@@ -150,6 +150,122 @@ export function ArrowDownIcon({ size = 14 }: IconProps) {
   );
 }
 
+export function ElementsGridIcon({ size = 15 }: IconProps) {
+  return (
+    <Icon size={size}>
+      <rect x="4" y="4" width="6.5" height="6.5" rx="1.5" />
+      <rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5" />
+      <rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5" />
+      <rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5" />
+    </Icon>
+  );
+}
+
+export function SceneFrameIcon({ size = 15 }: IconProps) {
+  return (
+    <Icon size={size}>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+      <circle cx="9" cy="9.5" r="1.4" />
+      <path d="m4 17 5-4.5 3.5 3 2.5-2 5 3.5" />
+    </Icon>
+  );
+}
+
+export function PropCubeIcon({ size = 15 }: IconProps) {
+  return (
+    <Icon size={size}>
+      <path d="m12 3.5 7.5 4.2v8.6L12 20.5l-7.5-4.2V7.7L12 3.5Z" />
+      <path d="m4.5 7.7 7.5 4.3 7.5-4.3M12 12v8.5" />
+    </Icon>
+  );
+}
+
+export function AudioWaveIcon({ size = 15 }: IconProps) {
+  return (
+    <Icon size={size}>
+      <path d="M11 5.5 6.8 9H4v6h2.8L11 18.5V5.5Z" />
+      <path d="M15.2 9.2a4.2 4.2 0 0 1 0 5.6M18 6.8a7.4 7.4 0 0 1 0 10.4" />
+    </Icon>
+  );
+}
+
+export function ReferenceFileIcon({ size = 15 }: IconProps) {
+  return (
+    <Icon size={size}>
+      <rect x="4" y="6" width="13" height="14" rx="2" />
+      <path d="M8 6V4.5A1.5 1.5 0 0 1 9.5 3H18a2 2 0 0 1 2 2v11.5a1.5 1.5 0 0 1-1.5 1.5H17" />
+    </Icon>
+  );
+}
+
+export function CopyIcon({ size = 14 }: IconProps) {
+  return (
+    <Icon size={size}>
+      <rect x="9" y="9" width="11" height="11" rx="2" />
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+    </Icon>
+  );
+}
+
+export function TrashIcon({ size = 14 }: IconProps) {
+  return (
+    <Icon size={size}>
+      <path d="M4 7h16M9 4h6M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12" />
+    </Icon>
+  );
+}
+
+export function EditPencilIcon({ size = 15 }: IconProps) {
+  return (
+    <Icon size={size}>
+      <path d="M15.5 4.5 19.5 8.5 8.5 19.5H4.5v-4L15.5 4.5Z" />
+      <path d="m13 7 4 4" />
+    </Icon>
+  );
+}
+
+export function SmileIcon({ size = 15 }: IconProps) {
+  return (
+    <Icon size={size}>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M9 14.5c.8 1.2 1.9 1.8 3 1.8s2.2-.6 3-1.8" />
+      <circle cx="9.2" cy="10" r="0.8" fill="currentColor" stroke="none" />
+      <circle cx="14.8" cy="10" r="0.8" fill="currentColor" stroke="none" />
+    </Icon>
+  );
+}
+
+export function MicVoiceIcon({ size = 15 }: IconProps) {
+  return (
+    <Icon size={size}>
+      <rect x="9" y="3.5" width="6" height="10" rx="3" />
+      <path d="M6 10.5a6 6 0 0 0 12 0M12 16.5v4M9 20.5h6" />
+    </Icon>
+  );
+}
+
+export function CheckCircleIcon({ size = 15 }: IconProps) {
+  return (
+    <Icon size={size}>
+      <circle cx="12" cy="12" r="9" fill="currentColor" fillOpacity="0.16" />
+      <path d="m8.5 12.2 2.4 2.4 4.8-5" />
+    </Icon>
+  );
+}
+
+export function GripDotsIcon({ size = 12 }: IconProps) {
+  return (
+    <Icon size={size}>
+      <circle cx="9" cy="6.5" r="1.1" fill="currentColor" stroke="none" />
+      <circle cx="15" cy="6.5" r="1.1" fill="currentColor" stroke="none" />
+      <circle cx="9" cy="12" r="1.1" fill="currentColor" stroke="none" />
+      <circle cx="15" cy="12" r="1.1" fill="currentColor" stroke="none" />
+      <circle cx="9" cy="17.5" r="1.1" fill="currentColor" stroke="none" />
+      <circle cx="15" cy="17.5" r="1.1" fill="currentColor" stroke="none" />
+    </Icon>
+  );
+}
+
 /** Editorial storyboard drafting-desk artwork rendered with theme CSS variables only. */
 export function StudioDeskArtwork() {
   return (

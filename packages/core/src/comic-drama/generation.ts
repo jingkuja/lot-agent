@@ -120,7 +120,7 @@ export const comicImageTakeInput = z.union([
   comicFrozenGenerationSchema.refine(input => input.mode === "keyframe"),
   z.object({
     schemaVersion: z.literal(1), promptVersion: z.literal(1), characterId: id, target: comicCharacterUpload,
-    modelId: z.string().min(1), aspectRatio: z.literal("1:1"), references: z.array(image), prompt: z.string().min(1),
+    modelId: z.string().min(1), aspectRatio: z.enum(["9:16", "16:9", "1:1"]), references: z.array(image), prompt: z.string().min(1),
   }).strict(),
   comicMaterialTakeInput,
 ]);

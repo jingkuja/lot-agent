@@ -105,42 +105,62 @@ export function MediaOriginalDialog({ media, title, close }: {
   </dialog>;
 }
 
-export function MediaPreview({ media, title, thumbOnly = false, openOriginal = false }: {
+export function MediaPreview({ media, title, thumbOnly = false, openOriginal = false, decorative = false }: {
   media: Pick<ComicMedia, "id" | "hasThumbnail" | "durationMs"> & Partial<Pick<ComicMedia, "mime">>;
-  title: string; thumbOnly?: boolean; openOriginal?: boolean;
+  title: string; thumbOnly?: boolean; openOriginal?: boolean; decorative?: boolean;
 }) {
   const { t } = useI18n();
   const [attempt, remake] = useState(0);
   const [state, setState] = useState<ComicMediaLinks | "error" | null>(null);
   const [viewerOpen, setViewerOpen] = useState(false);
   const recovered = useRef(false);
+  const placeholder = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     const controller = new AbortController();
-    setState(null);
-    void comicLibraryApi.links(media.id, controller.signal).then(links => {
-      if (!controller.signal.aborted) setState(links);
-    }).catch(() => { if (!controller.signal.aborted) setState("error"); });
+    const load = () => {
+      setState(null);
+      void comicLibraryApi.links(media.id, controller.signal).then(links => {
+        if (!controller.signal.aborted) setState(links);
+      }).catch(() => { if (!controller.signal.aborted) setState("error"); });
+    };
+    const thumbnail = placeholder.current;
+    if (decorative && thumbnail && typeof IntersectionObserver !== "undefined") {
+      const observer = new IntersectionObserver(entries => {
+        if (controller.signal.aborted || !entries.some(entry => entry.isIntersecting)) return;
+        observer.disconnect();
+        load();
+      }, { rootMargin: "160px" });
+      observer.observe(thumbnail);
+      return () => { controller.abort(); observer.disconnect(); };
+    }
+    load();
     return () => controller.abort();
-  }, [media.id, attempt]);
+  }, [media.id, attempt, decorative]);
   const failure = () => {
     if (recovered.current) { setState("error"); return; }
     recovered.current = true;
     remake(i => i + 1);
   };
-  if (state === "error") return <button type="button" onClick={() => {
-    recovered.current = false;
-    remake(i => i + 1);
-  }}>{t("重新获取预览")}</button>;
-  if (!state) return <div className="comic-media-well" aria-label={t("加载中…")} />;
+  if (state === "error") {
+    if (decorative) return null;
+    return <button type="button" onClick={() => {
+      recovered.current = false;
+      remake(i => i + 1);
+    }}>{t("重新获取预览")}</button>;
+  }
+  const Well = decorative ? "span" : "div";
+  if (!state) return decorative ? <span ref={placeholder} className="comic-media-well" /> :
+    <div className="comic-media-well" aria-label={t("加载中…")} />;
   if (media.hasThumbnail) {
-    const image = <img src={state.thumbnailUrl ?? undefined} alt={title} loading="lazy" onLoad={() => { recovered.current = false; }} onError={failure} />;
+    const image = <img src={state.thumbnailUrl ?? undefined} alt={decorative ? "" : title} loading="lazy"
+      draggable={decorative ? false : undefined} onLoad={() => { recovered.current = false; }} onError={failure} />;
     return openOriginal
       ? <>
           <button type="button" aria-label={t("查看原图")} className="comic-media-well comic-media-trigger"
             onClick={() => setViewerOpen(true)}>{image}</button>
           {viewerOpen && <MediaOriginalDialog media={media} title={title} close={() => setViewerOpen(false)} />}
         </>
-      : <div className="comic-media-well">{image}</div>;
+      : <Well className="comic-media-well">{image}</Well>;
   }
   if (thumbOnly) return null;
   if (media.mime?.startsWith("video/")) return <div className="comic-media-well">

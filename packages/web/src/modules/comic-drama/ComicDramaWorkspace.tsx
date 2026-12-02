@@ -14,7 +14,7 @@ import { useI18n } from "../../i18n/index.js";
 import { comicDramaApi } from "./api.js";
 import { computeComicBatchPlan } from "./batch-plan.js";
 import { comicEditApi, editError } from "./edit-api.js";
-import { ComicClipOriginBadge, ComicWorkspaceHierarchyBar } from "./ComicHierarchyBar.js";
+import { ComicWorkspaceHierarchyBar } from "./ComicHierarchyBar.js";
 import { DramaDialog } from "./DramaDialog.js";
 import { DramaHub, type DramaHubTab } from "./DramaHub.js";
 import {
@@ -28,6 +28,7 @@ import { CharacterLibrary } from "./CharacterLibrary.js";
 import { MaterialLibrary } from "./MaterialLibrary.js";
 import { ComicSettingsPage } from "./ComicSettingsPage.js";
 import { Storyboard } from "./Storyboard.js";
+import type { MonitorPreviewKind } from "./StoryboardPreview.js";
 import { ComicImageGeneration } from "./ComicImageGeneration.js";
 import { ComicVideoHistory } from "./ComicVideoHistory.js";
 import { ComicEditorSource } from "./ComicEditorSource.js";
@@ -51,6 +52,7 @@ import {
 import { comicDirectorApi, comicDirectorError } from "./director-api.js";
 import { useComicDramaDraft } from "./useComicDramaDraft.js";
 import "./comic-drama.css";
+import "./comic-workbench.css";
 
 const dramasPath = COMIC_DRAMA_ROOT + "/dramas";
 const dramaPath = (id: string) => dramasPath + "/" + id;
@@ -151,9 +153,11 @@ export function ComicDramaWorkspace({
   const [quickAction, setQuickAction] = useState<{ mode: ComicGenerationMode; token: number; autoPreview?: boolean } | null>(null);
   const editStoryboardClip = (clipId: string) => { setSelected(clipId); setStage("分镜"); };
   const [selected, setSelected] = useState<string | null>(null);
+  const [monitorPreviewKind, setMonitorPreviewKind] = useState<MonitorPreviewKind>("auto");
   const [latest, setLatest] = useState<ComicDramaDetail | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(true);
-  const [drawerTab, setDrawerTab] = useState<"detail" | "director">("director");
+  const [drawerTab, setDrawerTab] = useState<"detail" | "director" | null>(null);
+  const activeDrawerTab = drawerTab ?? (stage === "分镜" ? "detail" : "director");
   const [enhanceIntent, setEnhanceIntent] = useState<DirectorEnhanceIntent | null>(null);
   const [scriptSelection, setScriptSelection] = useState<{ start: number; end: number } | null>(null);
   const clearEnhanceIntent = useCallback(() => setEnhanceIntent(null), []);
@@ -617,6 +621,12 @@ export function ComicDramaWorkspace({
     setQuickAction({ mode: "from_keyframe", token: Date.now(), autoPreview: false });
     navigate(seriesPath(id));
   });
+  const openClipGeneration = (clipId: string, videoMode: boolean) => void leave(() => {
+    setSelected(clipId);
+    setOpenKeyframes(!videoMode);
+    setStage("生成");
+    setQuickAction({ mode: videoMode ? "from_keyframe" : "keyframe", token: Date.now(), autoPreview: false });
+  });
   const choose = (id: string) => void leave(() => navigate(editorSourcePrefix + id));
   const openEdit = (id: string) => navigate(editorPath + "/" + id);
   const openDramaEditor = (dId: string, epId?: string) =>
@@ -790,6 +800,10 @@ export function ComicDramaWorkspace({
     : sidebarSummary;
 
   const activeClip = detail ? (detail.clips.find(clip => clip.id === selected) ?? detail.clips[0] ?? null) : null;
+  const activeClipId = activeClip?.id ?? null;
+  useEffect(() => {
+    setMonitorPreviewKind("auto");
+  }, [activeClipId]);
   const episodeSummary = detail?.summary;
   const dramaTitle = dramaView?.drama.title ?? detail?.drama?.title ?? series?.seriesGroup ?? series?.title ?? "";
   const episodeNo = series?.episodeNo ?? 1;
@@ -1129,30 +1143,6 @@ export function ComicDramaWorkspace({
           />
         ) : <>
           <header className="comic-heading comic-episode-slate">
-            <ComicWorkspaceHierarchyBar
-              dramaTitle={dramaTitle}
-              episodeCount={siblingEpisodes.length || 1}
-              episodeId={series.id}
-              episodeNo={episodeNo}
-              episodeTitle={series.title}
-              episodes={siblingEpisodes}
-              activeClipOrdinal={activeClip?.ordinal ?? null}
-              activeClipScene={activeClipScene}
-              totalClips={detail.clips.length}
-              locked={locked}
-              onSelectEpisode={targetId => void leave(() => {
-                warnGeneratingIfSwitching(targetId);
-                navigate(seriesPath(targetId));
-              })}
-              onAddEpisode={() => { if (activeDramaPreset) showDialog("addEpisode", activeDramaPreset); }}
-              onOpenDrama={() => openDramaHub(series.dramaId, "outline")}
-              onEditDrama={() => {
-                if (detail.drama) showDramaDialog("edit", detail.drama);
-                else showDialog("edit");
-              }}
-              onOpenDramaHistory={() => void leave(() => navigate(historyPath))}
-              onFocusClip={activeClip ? () => editStoryboardClip(activeClip.id) : undefined}
-            />
             <div className="comic-episode-meta">
               {editingTitle && !locked ? (
                 <input
@@ -1199,6 +1189,30 @@ export function ComicDramaWorkspace({
                 </div>;
               })()}
             </div>
+            <ComicWorkspaceHierarchyBar
+              dramaTitle={dramaTitle}
+              episodeCount={siblingEpisodes.length || 1}
+              episodeId={series.id}
+              episodeNo={episodeNo}
+              episodeTitle={series.title}
+              episodes={siblingEpisodes}
+              activeClipOrdinal={activeClip?.ordinal ?? null}
+              activeClipScene={activeClipScene}
+              totalClips={detail.clips.length}
+              locked={locked}
+              onSelectEpisode={targetId => void leave(() => {
+                warnGeneratingIfSwitching(targetId);
+                navigate(seriesPath(targetId));
+              })}
+              onAddEpisode={() => { if (activeDramaPreset) showDialog("addEpisode", activeDramaPreset); }}
+              onOpenDrama={() => openDramaHub(series.dramaId, "outline")}
+              onEditDrama={() => {
+                if (detail.drama) showDramaDialog("edit", detail.drama);
+                else showDialog("edit");
+              }}
+              onOpenDramaHistory={() => void leave(() => navigate(historyPath))}
+              onFocusClip={activeClip ? () => editStoryboardClip(activeClip.id) : undefined}
+            />
             <div className="comic-actions">
               <span className="comic-ratio">
                 {series.aspectRatio} · {formatComicStyleSummary(series.styleKey, series.styleProfile, locale, {
@@ -1294,8 +1308,7 @@ export function ComicDramaWorkspace({
             })}
           </nav>
 
-          {/* Persistent episode cast strip (v1 approved) */}
-          <div className="comic-cast-strip" aria-label={t("本集角色")}>
+          {stage !== "分镜" && <div className="comic-cast-strip" aria-label={t("本集角色")}>
             <strong className="comic-cast-strip-label">{t("本集选角")}</strong>
             {detail.cast.length === 0 ? <small>{t("尚未为本集选角")}</small> : (
               <div className="comic-cast-strip-chips">
@@ -1309,9 +1322,9 @@ export function ComicDramaWorkspace({
               </div>
             )}
             <button type="button" className="comic-cast-strip-manage" onClick={() => setStage("选角")}>{t("管理选角")}</button>
-          </div>
+          </div>}
 
-          <div className={`comic-workbench-body${drawerOpen ? "" : " drawer-collapsed"}`}>
+          <div className={`comic-workbench-body${drawerOpen ? "" : " drawer-collapsed"}`} data-storyboard={stage === "分镜" || undefined}>
             <div className="comic-workbench-main">
               {stage === "剧本" ? (() => {
                 const scriptText = editor.script?.content ?? detail.script?.content ?? "";
@@ -1434,6 +1447,10 @@ export function ComicDramaWorkspace({
               ) : (
                 <Storyboard dramaTitle={dramaTitle} series={series} clips={detail.clips} cast={detail.cast} drafts={editor.clips}
                   locked={locked} disabled={locked || !!editor.issue || breakdownBusy} selected={selected} select={setSelected} edit={editClip}
+                  onOpenGeneration={openClipGeneration}
+                  onOpenEditor={() => openDramaEditor(series.dramaId, series.id)}
+                  previewKind={monitorPreviewKind}
+                  onPreviewKindChange={setMonitorPreviewKind}
                   hasScript={!!(editor.script?.content ?? detail.script?.content ?? "").trim()}
                   scriptCharCount={(editor.script?.content ?? detail.script?.content ?? "").trim().length}
                   breakdownBusy={breakdownBusy}
@@ -1479,24 +1496,24 @@ export function ComicDramaWorkspace({
             {drawerOpen && (
               <aside className="comic-right-drawer" aria-label={t("右侧辅助面板")}>
                 <div className="comic-actions comic-drawer-tabs" role="tablist">
-                  <button type="button" role="tab" aria-selected={drawerTab === "detail"} onClick={() => setDrawerTab("detail")}>
+                  <button type="button" role="tab" aria-selected={activeDrawerTab === "detail"} onClick={() => setDrawerTab("detail")}>
                     {t("成片详情")}
                   </button>
-                  <button type="button" role="tab" aria-selected={drawerTab === "director"} onClick={() => setDrawerTab("director")}>
+                  <button type="button" role="tab" aria-selected={activeDrawerTab === "director"} onClick={() => setDrawerTab("director")}>
                     {t("导演助手")}
                   </button>
                 </div>
-                {drawerTab === "detail" ? (
+                {activeDrawerTab === "detail" ? (
                   <ClipInspectorDrawer
                     detail={detail}
-                    clip={activeClip}
-                    goStoryboard={editStoryboardClip}
-                    goGenerate={(clipId, videoMode) => void leave(() => {
-                      setSelected(clipId);
-                      setOpenKeyframes(!videoMode);
-                      setStage("生成");
-                      setQuickAction({ mode: videoMode ? "from_keyframe" : "keyframe", token: Date.now(), autoPreview: false });
-                    })}
+                    clip={activeClip ? { ...activeClip, draft: editor.clips[activeClip.id]?.draft ?? activeClip.draft } : null}
+                    previewKind={monitorPreviewKind}
+                    onSelectPreview={kind => {
+                      setMonitorPreviewKind(kind);
+                      setStage("分镜");
+                    }}
+                    goStoryboard={stage === "分镜" ? undefined : editStoryboardClip}
+                    goGenerate={openClipGeneration}
                   />
                 ) : (
                   <ComicDirectorPanel key={series.id} detail={detail} generationStage={stage === "生成"} locked={locked || !!editor.issue}
@@ -1569,52 +1586,108 @@ function ScriptVersionViewer({ seriesId, currentVersion }: { seriesId: string; c
   );
 }
 
-function ClipInspectorDrawer({ detail, clip, goStoryboard, goGenerate }: {
+function ClipInspectorDrawer({ detail, clip, previewKind = "auto", onSelectPreview, goStoryboard, goGenerate }: {
   detail: ComicDramaDetail;
   clip: ComicDramaDetail["clips"][number] | null;
-  goStoryboard: (id: string) => void;
+  previewKind?: MonitorPreviewKind;
+  onSelectPreview?: (kind: "keyframe" | "video") => void;
+  goStoryboard?: (id: string) => void;
   goGenerate: (id: string, videoMode: boolean) => void;
 }) {
   const { t } = useI18n();
+  const [filter, setFilter] = useState<"all" | "image" | "video">("all");
   if (!clip) return <section className="comic-edit-card"><p className="comic-generation-note">{t("请先添加或选择一个分镜查看详情")}</p></section>;
   const dramaTitle = detail.drama?.title ?? detail.series.seriesGroup ?? detail.series.title;
   const episodeNo = detail.series.episodeNo ?? 1;
   const issues = checkComicClipIssues(detail.series, clip, detail.cast);
+  const keyframeId = clip.progress?.keyframeMediaId ?? null;
+  const videoId = clip.progress?.adoptedVideoMediaId ?? null;
+  const readyCount = Number(Boolean(keyframeId)) + Number(Boolean(videoId));
+  const showImage = Boolean(keyframeId) && (filter === "all" || filter === "image");
+  const showVideo = Boolean(videoId) && (filter === "all" || filter === "video");
+  const activeIsVideo = Boolean(videoId) && (previewKind === "video" || previewKind === "auto" || !keyframeId);
+  const activeIsImage = Boolean(keyframeId) && !activeIsVideo;
+  const hasVisibleAssets = showImage || showVideo;
   return (
     <section className="comic-edit-card comic-clip-inspector">
-      <header>
+      <header className="comic-inspector-topbar">
         <div>
-          <ComicClipOriginBadge
-            dramaTitle={dramaTitle}
-            episodeNo={episodeNo}
-            episodeTitle={detail.series.title}
-            clipOrdinal={clip.ordinal}
-            totalClips={detail.clips.length}
-          />
-          <h2>{t("分镜 {0}", [clip.ordinal])}</h2>
+          <div className="comic-inspector-title-row">
+            <h2>{t("分镜素材")}</h2>
+            <small className="comic-inspector-count">{readyCount}</small>
+          </div>
+          <small>{t("分镜 {0}", [String(clip.ordinal).padStart(2, "0")])}</small>
         </div>
-        <small>{t("{0} 秒", [+(clip.draft.durationMs / 1000).toFixed(1)])}</small>
+        <span className="comic-pill">{t("{0} 秒", [+(clip.draft.durationMs / 1000).toFixed(1)])}</span>
       </header>
-      <p><strong>{t("场景")}：</strong>{clip.draft.scene || t("未命名分镜")}</p>
-      {clip.progress?.keyframeMediaId && (
-        <MediaPreview openOriginal media={{ id: clip.progress.keyframeMediaId, hasThumbnail: true, durationMs: null }} title={t("首帧图片")} />
+      <div className="comic-inspector-filters" role="tablist" aria-label={t("分镜素材")}>
+        <button type="button" role="tab" aria-selected={filter === "all"} onClick={() => setFilter("all")}>{t("全部")}</button>
+        <button type="button" role="tab" aria-selected={filter === "image"} onClick={() => setFilter("image")}>{t("图片")}</button>
+        <button type="button" role="tab" aria-selected={filter === "video"} onClick={() => setFilter("video")}>{t("视频")}</button>
+      </div>
+      {hasVisibleAssets ? (
+        <div className="comic-inspector-grid">
+          {showImage && keyframeId && (
+            <article className="comic-inspector-asset-card" data-active={activeIsImage || undefined}>
+              <span className="comic-inspector-asset-badge">
+                {t(clip.progress?.keyframeApproved ? "已确认首帧" : "AI 首帧")}
+              </span>
+              <div className="comic-inspector-asset-media">
+                <MediaPreview key={keyframeId} openOriginal media={{ id: keyframeId, hasThumbnail: true, durationMs: null }} title={t("首帧图片")} />
+              </div>
+              <div className="comic-inspector-asset-foot">
+                <button type="button" className="comic-inspector-preview-btn" onClick={() => onSelectPreview?.("keyframe")}>
+                  {t("首帧图片")}
+                </button>
+              </div>
+            </article>
+          )}
+          {showVideo && videoId && (
+            <article className="comic-inspector-asset-card" data-active={activeIsVideo || undefined}>
+              <span className="comic-inspector-asset-badge">
+                {clip.progress?.adoptedVideoVersion != null ? `${t("AI 视频")} · v${clip.progress.adoptedVideoVersion}` : t("AI 视频")}
+              </span>
+              <button type="button" className="comic-inspector-asset-poster" onClick={() => onSelectPreview?.("video")} title={t("视频预览")}>
+                {keyframeId && (
+                  <MediaPreview key={`poster:${keyframeId}`} decorative thumbOnly title={t("已采用成片")}
+                    media={{ id: keyframeId, hasThumbnail: true, durationMs: null }} />
+                )}
+                <span className="comic-inspector-play-badge" aria-hidden="true"><VideoReelIcon size={20} /></span>
+              </button>
+              <div className="comic-inspector-asset-foot">
+                <button type="button" className="comic-inspector-video" onClick={() => goGenerate(clip.id, true)}>
+                  <VideoReelIcon size={15} />{t("查看此分镜的版本")}
+                </button>
+              </div>
+            </article>
+          )}
+        </div>
+      ) : (
+        <div className="comic-inspector-empty">
+          <MaterialsIcon size={22} />
+          <strong>{t("暂无素材")}</strong>
+          <small>{t("点击下方按钮生成首帧或视频")}</small>
+        </div>
       )}
-      <dl className="comic-character-profile">
-        <dt>{t("所属整部剧集")}</dt>
-        <dd>{dramaTitle}</dd>
-        <dt>{t("所属分集")}</dt>
-        <dd>{t("第 {0} 集", [episodeNo])} · {detail.series.title}</dd>
-        <dt>{t("首帧状态")}</dt>
-        <dd>{t(clip.progress?.keyframeApproved ? "已确认首帧" : clip.progress?.keyframeState === "ready" ? "待确认首帧" : "未确认")}</dd>
-        <dt>{t("当前采用版")}</dt>
-        <dd>{clip.progress?.adoptedVideoVersion != null ? t("版本 {0}", [clip.progress.adoptedVideoVersion]) : t("未采用")}</dd>
-        <dt>{t("视频版本数")}</dt>
-        <dd>{clip.progress?.videoTakeCount ?? 0}</dd>
-        <dt>{t("出镜人物")}</dt>
-        <dd>{(clip.draft.cast ?? [])
-          .map(a => detail.cast.find(c => c.snapshot.characterId === a.characterId)?.snapshot.name)
-          .filter(Boolean).join(" / ") || "—"}</dd>
-      </dl>
+      <details className="comic-inspector-meta">
+        <summary>{t("分镜信息")}</summary>
+        <dl className="comic-character-profile">
+          <dt>{t("所属整部剧集")}</dt>
+          <dd>{dramaTitle}</dd>
+          <dt>{t("所属分集")}</dt>
+          <dd>{t("第 {0} 集", [episodeNo])} · {detail.series.title}</dd>
+          <dt>{t("首帧状态")}</dt>
+          <dd>{t(clip.progress?.keyframeApproved ? "已确认首帧" : clip.progress?.keyframeState === "ready" ? "待确认首帧" : "未确认")}</dd>
+          <dt>{t("当前采用版")}</dt>
+          <dd>{clip.progress?.adoptedVideoVersion != null ? t("版本 {0}", [clip.progress.adoptedVideoVersion]) : t("未采用")}</dd>
+          <dt>{t("视频版本数")}</dt>
+          <dd>{clip.progress?.videoTakeCount ?? 0}</dd>
+          <dt>{t("出镜人物")}</dt>
+          <dd>{(clip.draft.cast ?? [])
+            .map(a => detail.cast.find(c => c.snapshot.characterId === a.characterId)?.snapshot.name)
+            .filter(Boolean).join(" / ") || "—"}</dd>
+        </dl>
+      </details>
       {issues.length > 0 && (
         <div className="comic-issue-banner">
           <strong>{t("{0} 项查漏提醒", [issues.length])}</strong>
@@ -1623,8 +1696,8 @@ function ClipInspectorDrawer({ detail, clip, goStoryboard, goGenerate }: {
           ))}</ul>
         </div>
       )}
-      <div className="comic-actions">
-        <button type="button" onClick={() => goStoryboard(clip.id)}>{t("编辑分镜")}</button>
+      <div className="comic-actions comic-inspector-footer-actions">
+        {goStoryboard && <button type="button" onClick={() => goStoryboard(clip.id)}>{t("编辑分镜")}</button>}
         <button type="button" onClick={() => goGenerate(clip.id, false)}>{t("首帧审核")}</button>
         <button type="button" className="primary" onClick={() => goGenerate(clip.id, true)}>{t("生成视频")}</button>
       </div>

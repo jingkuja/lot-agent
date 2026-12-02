@@ -1,7 +1,8 @@
 /* ── Comic Drama Studio Workbench (漫剧工厂创作工作台) ── */
 /* Uses only theme CSS variables + color-mix so light & dark modes stay harmonious and vibrant. */
 
-.comic-workspace {
+.comic-workspace,
+.comic-issue-popover {
   --cd-jade: var(--accent);
   --cd-azure: var(--accent-2);
   --cd-gold: var(--gold);
@@ -11,9 +12,18 @@
   --cd-glass: color-mix(in srgb, var(--bg-card) 78%, transparent);
   --cd-line: color-mix(in srgb, var(--border) 86%, var(--accent) 14%);
   --cd-glow: 0 14px 34px -18px color-mix(in srgb, var(--accent) 34%, transparent);
+}
 
+[data-theme="dark"] .comic-workspace,
+[data-theme="dark"] .comic-issue-popover {
+  --cd-surface: color-mix(in srgb, var(--bg-card) 92%, var(--bg));
+  --cd-glass: color-mix(in srgb, var(--bg-card) 82%, transparent);
+  --cd-line: color-mix(in srgb, var(--border) 80%, var(--accent) 20%);
+}
+
+.comic-workspace {
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr);
+  grid-template-columns: clamp(208px, 15vw, 248px) minmax(0, 1fr);
   height: 100%;
   overflow: hidden;
   color: var(--text);
@@ -26,9 +36,6 @@
 }
 
 [data-theme="dark"] .comic-workspace {
-  --cd-surface: color-mix(in srgb, var(--bg-card) 92%, var(--bg));
-  --cd-glass: color-mix(in srgb, var(--bg-card) 82%, transparent);
-  --cd-line: color-mix(in srgb, var(--border) 80%, var(--accent) 20%);
   background:
     radial-gradient(48% 36% at 92% 4%, color-mix(in srgb, var(--cd-gold) 10%, transparent), transparent 72%),
     radial-gradient(44% 40% at 14% 96%, color-mix(in srgb, var(--cd-violet) 12%, transparent), transparent 74%),
@@ -255,12 +262,12 @@
 /* ── Main Workbench Stage ── */
 .comic-page {
   width: 100%;
-  max-width: 1440px;
+  max-width: 1760px;
   height: 100%;
   overflow-y: auto;
   min-height: 0;
   margin-inline: auto;
-  padding: clamp(18px, 2.4vw, 32px) clamp(16px, 2.5vw, 36px) clamp(28px, 3.6vw, 48px);
+  padding: clamp(14px, 1.5vw, 24px) clamp(12px, 1.6vw, 26px) 32px;
   min-width: 0;
 }
 
@@ -335,8 +342,8 @@
   gap: 12px;
 }
 
-.comic-page :is(input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]), select, textarea),
-.comic-dialog :is(input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]), select, textarea) {
+.comic-page :is(input:not(:where([type=checkbox], [type=radio], [type=range], [type=file])), select, textarea),
+.comic-dialog :is(input:not(:where([type=checkbox], [type=radio], [type=range], [type=file])), select, textarea) {
   width: 100%;
   min-width: 0;
   min-height: 38px;
@@ -353,8 +360,8 @@
   transition: border-color 150ms ease, box-shadow 150ms ease;
 }
 
-.comic-page :is(input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]), select, textarea):focus,
-.comic-dialog :is(input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]), select, textarea):focus {
+.comic-page :is(input:not(:where([type=checkbox], [type=radio], [type=range], [type=file])), select, textarea):focus,
+.comic-dialog :is(input:not(:where([type=checkbox], [type=radio], [type=range], [type=file])), select, textarea):focus {
   outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
@@ -872,33 +879,12 @@
 .comic-episode-slate {
   position: relative;
   overflow: hidden;
-  padding: 20px 24px;
-  border-radius: 18px;
-  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border));
+  padding: 12px 16px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border));
   background:
-    linear-gradient(135deg, color-mix(in srgb, var(--accent) 7%, var(--bg-card)) 0%, var(--bg-card) 58%, color-mix(in srgb, var(--cd-gold) 7%, var(--bg-card)) 100%);
+    linear-gradient(135deg, color-mix(in srgb, var(--accent) 5%, var(--bg-card)) 0%, var(--bg-card) 62%, color-mix(in srgb, var(--cd-gold) 5%, var(--bg-card)) 100%);
   box-shadow: var(--shadow-sm);
-}
-
-.comic-heading.comic-episode-slate {
-  display: grid;
-  gap: 14px;
-  align-items: start;
-}
-
-.comic-episode-slate .comic-hierarchy-bar {
-  margin-bottom: 0;
-}
-
-.comic-episode-slate > .comic-actions {
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
-}
-
-.comic-episode-slate > .comic-actions button {
-  min-height: 34px;
-  padding: 6px 12px;
-  font-size: 13px;
 }
 
 .comic-episode-slate::before {
@@ -909,8 +895,36 @@
   background: linear-gradient(90deg, var(--cd-jade), var(--cd-azure), var(--cd-gold));
 }
 
+.comic-heading.comic-episode-slate {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 12px;
+  align-items: start;
+}
+
+.comic-episode-slate .comic-hierarchy-bar {
+  margin-bottom: 0;
+}
+
+.comic-episode-slate > .comic-actions {
+  gap: 6px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+}
+
+.comic-episode-slate > .comic-actions button {
+  min-height: 30px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  font-size: 12px;
+}
+
 .comic-episode-meta {
   min-width: 0;
+}
+
+.comic-episode-meta h1 {
+  font-size: clamp(22px, 2vw, 29px);
 }
 
 .comic-episode-series {
@@ -1045,7 +1059,7 @@
   color: var(--accent);
 }
 
-/* ── Storyboard Filmstrip & Shot Sheet ── */
+/* ── Generation workspace and storyboard editor ── */
 .comic-board {
   display: grid;
   grid-template-columns: minmax(190px, 236px) minmax(0, 1fr);
@@ -1055,78 +1069,6 @@
 
 .comic-board:has(> .comic-generation-picker) {
   grid-template-columns: minmax(270px, 320px) minmax(0, 1fr);
-}
-
-.comic-strip {
-  display: grid;
-  gap: 8px;
-  padding: 12px;
-  border-radius: 16px;
-  border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--bg-card) 84%, var(--bg));
-  box-shadow: var(--shadow-sm);
-}
-
-.comic-strip > p {
-  margin: 4px 0;
-  text-align: center;
-  color: var(--text-muted);
-  font-size: 13px;
-}
-
-.comic-cut {
-  position: relative;
-}
-
-.comic-cut button {
-  display: grid;
-  grid-template-columns: 32px minmax(0, 1fr);
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 0;
-  padding: 9px 10px;
-  text-align: start;
-  overflow-wrap: anywhere;
-  border-radius: 11px;
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  box-shadow: none;
-}
-
-.comic-cut.selected button {
-  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 12%, var(--bg-card)), color-mix(in srgb, var(--cd-azure) 7%, var(--bg-card)));
-  border-color: var(--accent);
-  box-shadow: 0 6px 16px -10px color-mix(in srgb, var(--accent) 55%, transparent);
-}
-
-.comic-cut-number {
-  display: inline-grid;
-  place-items: center;
-  height: 24px;
-  border-radius: 7px;
-  background: var(--overlay-raise);
-  color: var(--text-secondary);
-  font-weight: 750;
-}
-
-.comic-cut.selected .comic-cut-number {
-  background: var(--accent-grad);
-  color: var(--text-on-accent);
-}
-
-.comic-strip .comic-add {
-  border-style: dashed;
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-input));
-  background: color-mix(in srgb, var(--accent) 6%, var(--bg-card));
-  color: var(--accent);
-  font-weight: 650;
-  box-shadow: none;
-}
-
-.comic-strip .comic-strip-ai-btn {
-  width: 100%;
-  justify-content: center;
 }
 
 .comic-storyboard-main {
@@ -1764,38 +1706,6 @@ details.comic-edit-card[open] > summary {
 .comic-dictionary-list small,
 .comic-audio small {
   color: var(--text-secondary);
-}
-
-.comic-library-card .comic-library-title {
-  border: 0;
-  min-height: 0;
-  padding: 2px 0;
-  justify-content: flex-start;
-  text-align: start;
-  font-size: 15px;
-  font-weight: 750;
-  background: transparent;
-  box-shadow: none;
-}
-
-.comic-library-card .comic-library-title:hover:not(:disabled) {
-  background: transparent;
-  color: var(--accent);
-}
-
-.comic-character-card-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.comic-character-card-heading .comic-library-title {
-  min-width: 0;
-}
-
-.comic-character-card-heading .comic-library-title + button {
-  white-space: nowrap;
 }
 
 .comic-media-well {
@@ -4474,14 +4384,6 @@ ul.comic-version-list pre {
     grid-template-columns: minmax(0, 1fr);
     gap: 16px;
   }
-  .comic-strip {
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 172px), 1fr));
-  }
-  .comic-strip-head,
-  .comic-strip .comic-add,
-  .comic-strip > p {
-    grid-column: 1 / -1;
-  }
   .comic-generation-targets {
     max-height: 240px;
   }
@@ -4688,9 +4590,6 @@ ul.comic-version-list pre {
   .comic-fields,
   .comic-pipeline-grid {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .comic-strip {
-    grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
   }
   .comic-edit-card,
   .comic-episode-slate {
@@ -5002,18 +4901,6 @@ ul.comic-version-list pre {
   font-weight: 650;
   color: var(--text);
   overflow-wrap: anywhere;
-}
-
-.comic-strip-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 6px 8px;
-  border-bottom: 1px dashed var(--border);
-  font-size: 11.5px;
-  font-weight: 650;
-  color: var(--text-secondary);
 }
 
 .comic-nav-drama-name {

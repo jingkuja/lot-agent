@@ -442,6 +442,21 @@ describe("comic-drama error copy and trilingual i18n coverage", () => {
       "同步画风与参考图到本剧所有未归档分集（覆盖单集微调）",
       "画风（可按本集单独微调）",
       "画风（本集设置）",
+      "基础元素",
+      "共 {0} 个",
+      "图 {0}",
+      "首帧生成",
+      "生成或选择素材",
+      "点击添加或绑定参考图",
+      "AI 首帧",
+      "AI 视频",
+      "成片预览",
+      "预合成定轴",
+      "共 {0} 个造型",
+      "共 {0} 张表情",
+      "表情管理",
+      "当前选中",
+      "点击下方按钮生成首帧或视频",
     ];
     for (const key of requiredKeys) {
       expect(messages[key]?.en).toBeTruthy();

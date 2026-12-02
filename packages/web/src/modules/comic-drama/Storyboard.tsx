@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type Ref } from "react";
 import { createPortal } from "react-dom";
 import {
   adaptComicClipDraftForModel, checkComicClipIssues, comicPreTtsFitsDuration, COMIC_VIDEO_SAFE_COMMON_LIMITS,
-  comicVideoDurationSupported, comicVideoProfile, countComicClipFoldedReferences, isComicClipDraftBlank,
+  comicVideoDurationSupported, comicVideoModel, comicVideoProfile, countComicClipFoldedReferences, isComicClipDraftBlank,
   isComicPreTtsFresh, rebalanceShotDurationShares, resolveComicClipAudioMode,
   type ComicClipCheckIssue, type ComicClipCasting, type ComicDirectorProposal, type ComicDramaClip,
   type ComicDramaClipDraft, type ComicDramaSeries, type ComicLibraryPage, type ComicMaterial, type ComicMaterialImageKind,
@@ -12,12 +12,18 @@ import {
 import { useI18n } from "../../i18n/index.js";
 import { describeComicClipCheckIssue } from "./clip-check-copy.js";
 import { ComicClipOriginBadge } from "./ComicHierarchyBar.js";
-import { SparklesIcon } from "./ComicStudioIcons.js";
+import {
+  CheckCircleIcon, CopyIcon, GripDotsIcon, NewEpisodeIcon, SparklesIcon, StoryboardIcon, TrashIcon, VideoReelIcon,
+} from "./ComicStudioIcons.js";
 import { comicGenerationApi } from "./generation-api.js";
 import { ComicTakeStatus, hasActiveComicTakes, ImageTakeActions, useGenerationHistory } from "./GenerationHistory.js";
 import { comicLibraryApi } from "./library-api.js";
 import { DictionaryOptions, MediaPreview, useComicChoices } from "./LibraryParts.js";
 import { MaterialImageGeneration } from "./MaterialImageGeneration.js";
+import {
+  StoryboardMonitor, StoryboardReferences, type MonitorPreviewKind, type QuickReferenceKind,
+} from "./StoryboardPreview.js";
+import { formatTimelineSec } from "./timeline-ops.js";
 
 const videoInputLabels = { image: "参考图", audio: "参考音频", video: "参考视频", last_frame: "尾帧" } as const;
 
@@ -25,7 +31,7 @@ type Props = {
   dramaTitle?: string;
   series?: Pick<ComicDramaSeries, "videoModel"> & Partial<Pick<
     ComicDramaSeries,
-    "styleKey" | "styleProfile" | "styleReferenceMediaId" | "styleReferenceMedia" | "title" | "seriesGroup" | "episodeNo"
+    "styleKey" | "styleProfile" | "styleReferenceMediaId" | "styleReferenceMedia" | "title" | "seriesGroup" | "episodeNo" | "aspectRatio"
   >>;
   clips: readonly ComicDramaClip[];
   cast: readonly ComicSeriesCast[];
@@ -39,6 +45,10 @@ type Props = {
   copy: (id: string) => void;
   remove: (id: string) => void;
   reorder: (ids: string[]) => void;
+  onOpenGeneration?: (clipId: string, videoMode: boolean) => void;
+  onOpenEditor?: () => void;
+  previewKind?: MonitorPreviewKind;
+  onPreviewKindChange?: (kind: "keyframe" | "video") => void;
   onEnhanceClip?: (id: string) => void;
   hasScript?: boolean;
   scriptCharCount?: number;
@@ -80,8 +90,23 @@ function clipProgressLabel(clip: ComicDramaClip): { stage: string; tone: string 
   return { stage: "草稿", tone: "idle" };
 }
 
+const audioModeSummaryLabels: Record<ComicVideoAudioMode, string> = {
+  audio_driven: "音频驱动口型",
+  silent_tts: "后期配音",
+  native_audio: "原生音画",
+  reference_audio: "外部参考音频",
+};
+
+function formatSlateTime(ms: number): string {
+  const sec = Math.max(0, Math.round(ms / 1000));
+  const min = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return `${String(min).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+}
+
 export function Storyboard({
-  dramaTitle, series, clips, cast, drafts, disabled, locked, selected, select, edit, add, copy, remove, reorder, onEnhanceClip,
+  dramaTitle, series, clips, cast, drafts, disabled, locked, selected, select, edit, add, copy, remove, reorder,
+  onOpenGeneration, onOpenEditor, previewKind = "auto", onPreviewKindChange, onEnhanceClip,
   hasScript = false, scriptCharCount = 0, breakdownBusy = false, breakdownError = null, breakdownNotice = null,
   breakdownProposal = null, onGenerateFromScript, onCancelBreakdown, onDismissBreakdownError,
   onDismissBreakdownNotice, onApplyBreakdownPreview, onDismissBreakdownPreview, onGoScript,
@@ -90,11 +115,29 @@ export function Storyboard({
 }: Props) {
   const { t } = useI18n();
   const dragging = useRef<string | null>(null);
+  const editorPanel = useRef<HTMLElement>(null);
+  const referenceTools = useRef<HTMLDivElement>(null);
+  const filmstrip = useRef<HTMLUListElement>(null);
+  const [quickRefAction, setQuickRefAction] = useState<{ kind: QuickReferenceKind; token: number } | null>(null);
   const resolvedDramaTitle = dramaTitle ?? series?.seriesGroup ?? series?.title ?? "";
   const resolvedEpisodeNo = series?.episodeNo ?? 1;
   const resolvedEpisodeTitle = series?.title ?? "";
   const clip = clips.find(entry => entry.id === selected) ?? clips[0];
   const activeDraft = clip ? (drafts[clip.id]?.draft ?? clip.draft) : null;
+  const activeClipId = clip?.id;
+  const videoModelLabel = comicVideoModel(series?.videoModel)?.label ?? series?.videoModel ?? undefined;
+  const activeAudioMode = activeDraft ? resolveComicClipAudioMode(activeDraft.videoInputs) : undefined;
+  const activeHasSpokenLines = Boolean(activeDraft?.lines.some(entry => entry.text.trim().length > 0));
+  useEffect(() => {
+    const strip = filmstrip.current;
+    const card = strip?.querySelector(".comic-cut.selected");
+    if (!strip || !card) return;
+    const viewport = strip.getBoundingClientRect();
+    const bounds = card.getBoundingClientRect();
+    if (bounds.left < viewport.left) strip.scrollLeft -= viewport.left - bounds.left;
+    if (bounds.right > viewport.right) strip.scrollLeft += bounds.right - viewport.right;
+  }, [activeClipId]);
+  const focusEditor = () => editorPanel.current?.focus();
   const allClipsBlank = clips.length > 0
     && clips.every(item => isComicClipDraftBlank(drafts[item.id]?.draft ?? item.draft));
   const previewClips = breakdownProposal?.proposal?.clips ?? null;
@@ -112,20 +155,65 @@ export function Storyboard({
     ids.splice(to, 0, id);
     reorder(ids);
   };
-  return <div className="comic-board">
-    <section className="comic-strip" aria-label={t("分镜列表")}>
-      {resolvedDramaTitle && (
-        <div className="comic-strip-head">
-          <small>{resolvedDramaTitle} · {t("第 {0} 集", [resolvedEpisodeNo])}</small>
-          <small>{t("共 {0} 个分镜", [clips.length])}</small>
+  return <div className="comic-storyboard" data-has-clip={Boolean(clip)}>
+    {clip && activeDraft && (
+      <StoryboardMonitor
+        clip={clip}
+        scene={activeDraft.scene}
+        durationMs={activeDraft.durationMs}
+        audioModeLabel={activeAudioMode ? t(audioModeSummaryLabels[activeAudioMode]) : undefined}
+        aspectRatio={series?.aspectRatio}
+        videoModelLabel={videoModelLabel}
+        previewKind={previewKind}
+        onPreviewKindChange={onPreviewKindChange}
+        edit={focusEditor}
+        generate={!disabled && onOpenGeneration ? () => onOpenGeneration(clip.id, !!clip.progress?.keyframeApproved) : undefined}
+        onGenerateMode={!disabled && onOpenGeneration ? videoMode => onOpenGeneration(clip.id, videoMode) : undefined}
+        onEnhanceClip={!disabled && onEnhanceClip ? () => onEnhanceClip(clip.id) : undefined}
+        onPreTtsClip={!disabled && onPreTtsClip ? () => void onPreTtsClip(clip.id) : undefined}
+        preTtsBusy={preTtsBusyClipId === clip.id}
+        hasSpokenLines={activeHasSpokenLines}
+        onOpenEditor={onOpenEditor}
+        locked={locked}
+      />
+    )}
+    <section className="comic-filmstrip" aria-label={t("分镜列表")}>
+      <header className="comic-filmstrip-bar">
+        <div className="comic-actions">
+          {!locked && <button type="button" disabled={disabled} onClick={() => add()}>
+            <NewEpisodeIcon size={14} />{t("添加分镜")}
+          </button>}
+          {clip && !locked && <>
+            <button type="button" disabled={disabled} onClick={() => copy(clip.id)}>
+              <CopyIcon size={13} />{t("复制分镜")}
+            </button>
+            <button type="button" className="comic-filmstrip-delete" disabled={disabled} onClick={() => remove(clip.id)}>
+              <TrashIcon size={13} />{t("删除分镜")}
+            </button>
+          </>}
+          {onGenerateFromScript && !locked && (
+            <button type="button" className="comic-ai-button" disabled={disabled || breakdownBusy || !hasScript} onClick={onGenerateFromScript}>
+              <SparklesIcon size={14} /><span>{t(breakdownBusy ? "AI 拆分中…" : "AI 从剧本生成分镜")}</span>
+            </button>
+          )}
         </div>
-      )}
-      {clips.length === 0 && <p>{t("还没有分镜")}</p>}
-      {clips.map((item, index) => {
+        <div className="comic-filmstrip-heading">
+          <h2>{t("分镜列表")}</h2>
+          <small>{t("共 {0} 个分镜", [clips.length])}</small>
+          {onOpenEditor && (
+            <button type="button" onClick={onOpenEditor}><VideoReelIcon size={14} />{t("成片预览")}</button>
+          )}
+        </div>
+      </header>
+      {clips.length > 0 && <ul className="comic-filmstrip-track" ref={filmstrip}>{clips.map((item, index) => {
         const badge = clipProgressLabel(item);
         const itemDraft = drafts[item.id]?.draft ?? item.draft;
         const itemIssues = checkComicClipIssues({ videoModel: series?.videoModel ?? null }, { ...item, draft: itemDraft }, cast);
-        return <div key={item.id} className={item.id === clip?.id ? "comic-cut selected" : "comic-cut"}
+        const frameId = item.progress?.keyframeMediaId;
+        const hasVideo = Boolean(item.progress?.adoptedVideoMediaId);
+        const adoptedVer = item.progress?.adoptedVideoVersion;
+        const title = itemDraft.scene || t("未命名分镜");
+        return <li key={item.id} className={item.id === activeClipId ? "comic-cut selected" : "comic-cut"}
           draggable={!disabled} onDragStart={event => {
             dragging.current = item.id;
             event.dataTransfer.effectAllowed = "move";
@@ -133,34 +221,64 @@ export function Storyboard({
           }} onDragEnd={() => { dragging.current = null; }}
           onDragOver={event => { if (!disabled && dragging.current) event.preventDefault(); }}
           onDrop={event => { event.preventDefault(); if (dragging.current) move(dragging.current, index); dragging.current = null; }}>
-          <button type="button" aria-pressed={item.id === clip?.id} onClick={() => select(item.id)}>
-            <span className="comic-cut-number">{String(item.ordinal).padStart(2, "0")}</span>
+          <button type="button" aria-pressed={item.id === activeClipId} onClick={() => select(item.id)} title={title}>
+            <span className="comic-cut-slate">
+              <span className="comic-cut-slate-left">
+                <GripDotsIcon size={12} />
+                <span className="comic-cut-number">{String(item.ordinal).padStart(2, "0")}</span>
+              </span>
+              <small title={formatTimelineSec(itemDraft.durationMs)}>{formatSlateTime(itemDraft.durationMs)}</small>
+            </span>
+            <span className="comic-cut-frame">
+              {frameId ? (
+                <MediaPreview key={frameId} decorative thumbOnly title={title}
+                  media={{ id: frameId, durationMs: null, hasThumbnail: true }} />
+              ) : (
+                <span className="comic-cut-empty">
+                  {hasVideo ? <VideoReelIcon size={18} /> : <StoryboardIcon size={18} />}
+                  <span>{t("暂无画面")}</span>
+                  <small>{t("生成或选择素材")}</small>
+                </span>
+              )}
+              {adoptedVer != null && (
+                <span className="comic-cut-version">v{adoptedVer}</span>
+              )}
+              {(hasVideo || item.id === activeClipId) && (
+                <span className="comic-cut-check" data-adopted={hasVideo || undefined} aria-hidden="true">
+                  <CheckCircleIcon size={15} />
+                </span>
+              )}
+            </span>
             <span className="comic-cut-body">
-              <span className="comic-cut-title">{itemDraft.scene || t("未命名分镜")}</span>
+              <span className="comic-cut-title">{title}</span>
               <span className="comic-cut-badges">
                 <small className="comic-pill" data-tone={badge.tone}>{t(badge.stage)}</small>
-                {item.progress?.adoptedVideoVersion != null && (
-                  <small className="comic-pill" data-tone="done">{t("采用 v{0}", [item.progress.adoptedVideoVersion])}</small>
+                {adoptedVer != null && (
+                  <small className="comic-pill" data-tone="done">{t("采用 v{0}", [adoptedVer])}</small>
                 )}
-                {itemIssues.length > 0 && <ClipIssuePill ordinal={item.ordinal} issues={itemIssues} selected={item.id === clip?.id} />}
+                {itemIssues.length > 0 && <ClipIssuePill ordinal={item.ordinal} issues={itemIssues} selected={item.id === activeClipId} />}
               </span>
             </span>
           </button>
-        </div>;
-      })}
-      {onGenerateFromScript && !locked && (
-        <button
-          type="button"
-          className="comic-ai-button comic-strip-ai-btn"
-          disabled={disabled || breakdownBusy || !hasScript}
-          onClick={onGenerateFromScript}
-        >
-          <SparklesIcon size={14} />
-          <span>{t(breakdownBusy ? "AI 拆分中…" : "AI 从剧本生成分镜")}</span>
-        </button>
-      )}
-      <button type="button" className="comic-add" disabled={disabled} onClick={() => add()}>＋ {t("添加分镜")}</button>
+        </li>;
+      })}</ul>}
     </section>
+    {activeDraft && (
+      <StoryboardReferences
+        draft={activeDraft}
+        cast={cast}
+        styleMediaId={series?.styleReferenceMediaId}
+        aspectRatio={series?.aspectRatio}
+        videoModelLabel={videoModelLabel}
+        audioModeLabel={activeAudioMode ? t(audioModeSummaryLabels[activeAudioMode]) : undefined}
+        defaultVideoMode={Boolean(clip?.progress?.keyframeApproved)}
+        disabled={disabled}
+        locked={locked}
+        edit={() => referenceTools.current?.focus()}
+        onQuickAction={kind => setQuickRefAction({ kind, token: Date.now() })}
+        onGenerate={clip && onOpenGeneration ? videoMode => onOpenGeneration(clip.id, videoMode) : undefined}
+      />
+    )}
     <div className="comic-storyboard-main">
       {breakdownBusy && (
         <div className="comic-storyboard-ai-banner" role="status">
@@ -264,9 +382,6 @@ export function Storyboard({
                     <span>{t("AI 从本集剧本生成分镜")}</span>
                   </button>
                 )}
-                {!locked && (
-                  <button type="button" disabled={disabled} onClick={() => add()}>＋ {t("手动添加分镜")}</button>
-                )}
               </div>
             </>
           ) : (
@@ -276,9 +391,6 @@ export function Storyboard({
               <div className="comic-actions">
                 {onGoScript && (
                   <button type="button" className="primary" onClick={onGoScript}>{t("去填写本集剧本")}</button>
-                )}
-                {!locked && (
-                  <button type="button" disabled={disabled} onClick={() => add()}>＋ {t("添加分镜")}</button>
                 )}
               </div>
             </>
@@ -303,7 +415,7 @@ export function Storyboard({
               </button>
             </div>
           )}
-          {clip && activeDraft && <section className="comic-edit-card">
+          {clip && activeDraft && <section ref={editorPanel} tabIndex={-1} className="comic-edit-card">
             <header>
               <div>
                 {resolvedDramaTitle && (
@@ -337,8 +449,6 @@ export function Storyboard({
                 <button type="button" disabled={disabled || clip.ordinal === 1} onClick={() => move(clip.id, clip.ordinal - 2)}>{t("上移")}</button>
                 <button type="button" disabled={disabled || clip.ordinal === clips.length} onClick={() => move(clip.id, clip.ordinal)}>{t("下移")}</button>
                 <button type="button" disabled={disabled} onClick={() => add(clip.id)}>{t("在后面插入")}</button>
-                <button type="button" disabled={disabled} onClick={() => copy(clip.id)}>{t("复制分镜")}</button>
-                <button type="button" disabled={disabled} onClick={() => remove(clip.id)}>{t("删除")}</button>
               </div>
             </header>
             {(preTtsNotice || preTtsError) && (
@@ -369,7 +479,7 @@ export function Storyboard({
               styleReferenceMediaId={series?.styleReferenceMediaId}
               styleReferenceMedia={series?.styleReferenceMedia}
               onPreTts={onPreTtsClip} preTtsBusy={preTtsBusyClipId === clip.id}
-              change={draft => edit(clip.id, draft)} />
+              referenceTools={referenceTools} quickAction={quickRefAction} change={draft => edit(clip.id, draft)} />
           </section>}
         </>
       )}
@@ -491,13 +601,15 @@ function ClipIssueBanner({ issues, cast, disabled, addCast, onAdapt }: {
 
 function ClipFields({
   clipId, draft, disabled, generateDisabled, cast, profile, styleKey, styleProfile,
-  styleReferenceMediaId, styleReferenceMedia, onPreTts, preTtsBusy, change,
+  styleReferenceMediaId, styleReferenceMedia, onPreTts, preTtsBusy, referenceTools, quickAction, change,
 }: {
   clipId: string; draft: ComicDramaClipDraft; disabled: boolean; cast: readonly ComicSeriesCast[];
   change: (draft: ComicDramaClipDraft) => void; generateDisabled: boolean; profile?: ComicVideoProfile;
   styleKey?: string; styleProfile?: ComicStyleProfile | null;
   styleReferenceMediaId?: string | null; styleReferenceMedia?: ComicMedia | null;
   onPreTts?: (clipId: string) => Promise<void>; preTtsBusy?: boolean;
+  referenceTools: Ref<HTMLDivElement>;
+  quickAction?: { kind: QuickReferenceKind; token: number } | null;
 }) {
   const { t } = useI18n();
   const framing = useComicChoices("framing");
@@ -506,6 +618,25 @@ function ClipFields({
   const [picker, setPicker] = useState<{ kind: "scene" | "prop" | "sound"; shotIndex?: number } | null>(null);
   const [generating, setGenerating] = useState<ComicMaterialImageKind | null>(null);
   const [imageTask, setImageTask] = useState<{ kind: ComicMaterialImageKind; name: string; id: string } | null>(null);
+  const [videoRefOpenToken, setVideoRefOpenToken] = useState(0);
+  const castSelectRef = useRef<HTMLSelectElement>(null);
+  const videoInputsRef = useRef<HTMLDetailsElement>(null);
+  const lastQuickToken = useRef(0);
+  useEffect(() => {
+    if (!quickAction || quickAction.token === lastQuickToken.current) return;
+    lastQuickToken.current = quickAction.token;
+    if (quickAction.kind === "scene" || quickAction.kind === "prop" || quickAction.kind === "sound") {
+      setPicker({ kind: quickAction.kind });
+      const node = typeof referenceTools === "object" ? referenceTools?.current : null;
+      node?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    } else if (quickAction.kind === "cast") {
+      castSelectRef.current?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      castSelectRef.current?.focus();
+    } else if (quickAction.kind === "videoRef") {
+      setVideoRefOpenToken(quickAction.token);
+      videoInputsRef.current?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    }
+  }, [quickAction, referenceTools]);
   const firstFraming = framing.find(entry => !entry.inactive)?.key;
   const firstMovement = movement.find(entry => !entry.inactive)?.key;
   const update = (values: Partial<ComicDramaClipDraft>) => change({ ...draft, ...values });
@@ -647,8 +778,15 @@ function ClipFields({
       </div>
     )}
 
-    <ClipVideoInputs draft={draft} cast={cast} profile={profile} change={videoInputs => update({ videoInputs })} />
-    <div className="comic-section-heading"><h3>{t("场景 / 道具 / 音效素材引用")}</h3>
+    <ClipVideoInputs
+      draft={draft}
+      cast={cast}
+      profile={profile}
+      detailsRef={videoInputsRef}
+      openToken={videoRefOpenToken}
+      change={videoInputs => update({ videoInputs })}
+    />
+    <div ref={referenceTools} tabIndex={-1} className="comic-section-heading"><h3>{t("场景 / 道具 / 音效素材引用")}</h3>
       <div className="comic-actions">
         <button type="button" onClick={() => setPicker({ kind: "scene" })}>{t(draft.sceneRef ? "更换场景图" : "绑定场景图")}</button>
         <button type="button" disabled={(draft.propRefs?.length ?? 0) >= 10} onClick={() => setPicker({ kind: "prop" })}>＋ {t("绑定道具图")}</button>
@@ -687,7 +825,7 @@ function ClipFields({
       disabled={generateDisabled || imageTask.kind === "prop" && (draft.propRefs?.length ?? 0) >= 10}
       bind={ref => { bindMaterial(imageTask, ref); setImageTask(null); }} close={() => setImageTask(null)} />}
 
-    <ClipCast cast={cast} current={draft.cast ?? []} change={actors => update({ cast: actors })} />
+    <ClipCast cast={cast} current={draft.cast ?? []} selectRef={castSelectRef} change={actors => update({ cast: actors })} />
     <div className="comic-section-heading"><h3>{t("镜头")}</h3>
       <button type="button" disabled={draft.shots.length >= 3 || !firstFraming || !firstMovement} onClick={() => {
         if (firstFraming && firstMovement) setShots([...draft.shots, {
@@ -805,14 +943,18 @@ function StoryboardMaterialResult({ task, disabled, bind, close }: {
   </div>;
 }
 
-function ClipVideoInputs({ draft, cast, profile, change }: {
+function ClipVideoInputs({ draft, cast, profile, detailsRef, openToken, change }: {
   draft: ComicDramaClipDraft; cast: readonly ComicSeriesCast[]; profile?: ComicVideoProfile;
+  detailsRef?: Ref<HTMLDetailsElement>; openToken?: number;
   change: (value: ComicDramaClipDraft["videoInputs"]) => void;
 }) {
   const { t } = useI18n();
   const input = draft.videoInputs;
   const refs = input?.references ?? [];
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (openToken) setOpen(true);
+  }, [openToken]);
   const [pick, setPick] = useState<ComicVideoMaterialRef["kind"] | null>(null);
   const [media, setMedia] = useState<Record<string, ComicMedia | undefined>>({});
   const savedRefs = useRef(refs);
@@ -835,7 +977,7 @@ function ClipVideoInputs({ draft, cast, profile, change }: {
   const update = (value: Partial<NonNullable<ComicDramaClipDraft["videoInputs"]>>) => change({ ...input, references: refs, ...value });
   const foldedCount = countComicClipFoldedReferences(draft, { cast });
   const hasAdaptation = foldedCount > 0 || Boolean(input?.modelAdaptation?.originalResolution) || Boolean(input?.modelAdaptation?.originalSourceDuration);
-  return <details className="comic-video-references" onToggle={event => setOpen(event.currentTarget.open)}>
+  return <details ref={detailsRef} open={open} className="comic-video-references" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>{t("分镜视频输入（{0}）", [refs.length])}</summary>
     <div className="comic-clip-fields">
       <small className="comic-safe-hint">
@@ -960,7 +1102,9 @@ function MaterialRefPicker({ kind, mime, choose, close }: {
 }
 
 
-function ClipCast({ cast, current, change }: { cast: readonly ComicSeriesCast[]; current: ComicClipCasting; change: (value: ComicClipCasting) => void }) {
+function ClipCast({ cast, current, selectRef, change }: {
+  cast: readonly ComicSeriesCast[]; current: ComicClipCasting; selectRef?: Ref<HTMLSelectElement>; change: (value: ComicClipCasting) => void;
+}) {
   const { t, locale } = useI18n();
   const slots = useComicChoices("slot");
   const expressions = useComicChoices("expression");
@@ -1002,7 +1146,7 @@ function ClipCast({ cast, current, change }: { cast: readonly ComicSeriesCast[];
         </div>
       </div>;
     })}
-    <label className="comic-actor-add">{t("添加出镜角色")}<select aria-label={t("添加出镜角色")} value="" disabled={!choices.length || current.length >= 32}
+    <label className="comic-actor-add">{t("添加出镜角色")}<select ref={selectRef} aria-label={t("添加出镜角色")} value="" disabled={!choices.length || current.length >= 32}
       onChange={event => add(event.target.value)}>
       <option value="">{t(cast.length === 0 ? "先在选角中添加角色" : "请选择")}</option>
       {choices.map(({ snapshot }) => <option value={snapshot.characterId} key={snapshot.characterId}>{snapshot.name}</option>)}
