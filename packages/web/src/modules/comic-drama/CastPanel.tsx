@@ -6,7 +6,7 @@ import { useI18n } from "../../i18n/index.js";
 import { comicDramaApi } from "./api.js";
 import { CastAppearanceJobs } from "./CastAppearanceJobs.js";
 import { CharacterFormDialog, useComicDramaOptions, type CastImageAction } from "./CharacterFormDialog.js";
-import { CharacterImageGenerateDialog, CharacterImageUploadDialog } from "./CharacterImageDialogs.js";
+import { CharacterImageGenerateDialog, CharacterImageUploadDialog, type CharacterImageUploadResult } from "./CharacterImageDialogs.js";
 import { ReferenceFileIcon, SparklesIcon } from "./ComicStudioIcons.js";
 import type { ComicStyleSelection } from "./ComicStylePicker.js";
 import { comicLibraryApi } from "./library-api.js";
@@ -19,6 +19,7 @@ type CastImageTarget = {
   outfitName: string;
 };
 type CastImageDialog = CastImageTarget & { action: CastImageAction; defaultKey: string; assets: ComicCastAsset[] };
+type CastImageResult = { target: CastImageTarget; requestId?: string; upload?: CharacterImageUploadResult };
 
 export function CastPanel({
   seriesId, dramaId, dramaTitle, revision, cast, disabled, change, style, scope = "episode", dramaCastCount = 0, onSyncDramaCast, onOpenLibrary,
@@ -41,9 +42,10 @@ export function CastPanel({
   const [creating, setCreating] = useState(false);
   const creation = useRef<{ id: string; input: string } | null>(null);
   const [castError, setCastError] = useState("");
-  const [uploadNotice, setUploadNotice] = useState("");
   const [imageDialog, setImageDialog] = useState<CastImageDialog | null>(null);
-  const [requests, setRequests] = useState<Record<string, { requestId: string; target: CastImageTarget }>>({});
+  const [results, setResults] = useState<Record<string, CastImageResult>>({});
+  const [syncing, setSyncing] = useState(false);
+  const syncPending = useRef(false);
   const [refresh, setRefresh] = useState(0);
   const [status, setStatus] = useState<{ cast: ComicSeriesCast[]; revision: number } | "failed" | null>(null);
   const slots = useComicChoices("slot");
@@ -71,19 +73,37 @@ export function CastPanel({
     const { characterId, name, outfitId, outfitName, assets } = entry.snapshot;
     const currentAppearance = comicCastAsset(entry.snapshot, "slot", "character_sheet") ?? comicCastDefaultAppearance(entry.snapshot);
     const defaultKey = action === "generate" ? currentAppearance?.key ?? entry.availableAppearance?.key ?? "character_sheet" : "character_sheet";
-    setUploadNotice("");
     setImageDialog({
       action, characterId, name, outfitId, outfitName, defaultKey,
       assets: entry.availableAppearance ? [...assets, entry.availableAppearance] : assets,
     });
   };
-  const syncImage = async (characterId: string) => {
+  const syncImage = async (characterId: string, outfitId: string) => {
+    if (syncPending.current) return;
+    const upload = results[outfitId]?.upload;
+    syncPending.current = true;
+    setSyncing(true);
     setCastError("");
-    if (await change({ action: "sync", characterId })) setUploadNotice("");
-    else setCastError(t("同步造型失败，请重试"));
+    try {
+      const ok = await change({ action: "sync", characterId }).catch(() => false);
+      if (!ok) setCastError(t("同步造型失败，请重试"));
+      else if (upload) setResults(current => {
+        const result = current[outfitId];
+        return result?.upload === upload ? { ...current, [outfitId]: { ...result, upload: undefined } } : current;
+      });
+    } finally {
+      syncPending.current = false;
+      setSyncing(false);
+    }
+  };
+  const recordImage = ({ characterId, name, outfitId, outfitName }: CastImageTarget, result: Omit<CastImageResult, "target">) => {
+    setResults(current => ({ ...current, [outfitId]: {
+      ...current[outfitId], ...result, target: { characterId, name, outfitId, outfitName },
+    } }));
   };
   const activeOutfits = new Set(current.map(entry => entry.snapshot.outfitId));
-  const detachedRequests = Object.values(requests).filter(({ target }) => !activeOutfits.has(target.outfitId));
+  const detachedResults = Object.values(results).filter(({ target, requestId, upload }) =>
+    (requestId || upload) && !activeOutfits.has(target.outfitId));
   const closeImageDialog = () => setImageDialog(null);
   const imageDestination = imageDialog ? { kind: "slot", outfitId: imageDialog.outfitId } as const : null;
   const imageContext = imageDialog ? `${imageDialog.name} · ${imageDialog.outfitName}` : undefined;
@@ -106,7 +126,6 @@ export function CastPanel({
         <button disabled={disabled} type="button" onClick={() => {
           creation.current = null;
           setCastError("");
-          setUploadNotice("");
           setCreating(true);
         }}>＋ {t("新增角色")}</button>
         <button disabled={disabled} type="button" className="primary" onClick={() => {
@@ -115,7 +134,6 @@ export function CastPanel({
       </div>
     </header>
     {castError && <p className="comic-error" role="alert">{castError}</p>}
-    {uploadNotice && <p className="comic-generation-note" role="status">{uploadNotice}</p>}
     {status === "failed" && <p className="comic-error" role="alert">{t("角色更新检查失败，请重试")}</p>}
     {status && status !== "failed" && status.revision !== revision && <p className="comic-error" role="status">
       {t(isDrama ? "其他窗口修改了整部剧，请刷新查看" : "其他窗口修改了本集，请刷新查看")}
@@ -124,6 +142,9 @@ export function CastPanel({
     <div className="comic-cast-list">
       {current.map(entry => {
         const { snapshot, hasUpdates, archived, originDramaId, originDramaTitle } = entry;
+        const result = results[snapshot.outfitId];
+        const useLatest = () => void syncImage(snapshot.characterId, snapshot.outfitId);
+        const useDisabled = syncing || !hasUpdates;
         const isCrossDrama = Boolean(originDramaId && effectiveDramaId && originDramaId !== effectiveDramaId);
         return <article key={snapshot.characterId} className="comic-cast-card">
           <header>
@@ -152,7 +173,7 @@ export function CastPanel({
           {!disabled && <div className="comic-actions">
             {!archived && <>
               <button type="button" onClick={() => setEdit(entry)}>{t("更换造型")}</button>
-              <button type="button" disabled={!hasUpdates} onClick={() => void syncImage(snapshot.characterId)}>
+              <button type="button" disabled={useDisabled} onClick={useLatest}>
                 {t("同步最新造型")}
               </button>
               {onOpenLibrary && (
@@ -176,13 +197,14 @@ export function CastPanel({
             </div>}
           </div>}
           {!archived && <CastAppearanceJobs key={snapshot.outfitId} characterId={snapshot.characterId} outfitId={snapshot.outfitId}
-            requestId={requests[snapshot.outfitId]?.requestId} lockedAssets={snapshot.assets} disabled={disabled} onReady={refreshCast} />}
+            requestId={result?.requestId} upload={result?.upload} lockedAssets={snapshot.assets} disabled={disabled} onReady={refreshCast}
+            onUseLatest={useLatest} useDisabled={useDisabled} />}
         </article>;
       })}
-      {detachedRequests.map(({ requestId, target }) => <article key={target.outfitId} className="comic-cast-card">
+      {detachedResults.map(({ requestId, target, upload }) => <article key={target.outfitId} className="comic-cast-card">
         <h3>{target.name} · {target.outfitName}</h3>
         <CastAppearanceJobs characterId={target.characterId} outfitId={target.outfitId}
-          requestId={requestId} disabled={disabled} onReady={refreshCast} />
+          requestId={requestId} upload={upload} disabled={disabled} onReady={refreshCast} />
       </article>)}
     </div>
     {edit && <CastDialog edit={edit} currentDramaId={effectiveDramaId} cast={current} close={() => setEdit(null)} change={change} />}
@@ -223,18 +245,16 @@ export function CastPanel({
     )}
     {imageDialog && imageDestination && (imageDialog.action === "upload" ? (
       <CharacterImageUploadDialog characterId={imageDialog.characterId} destination={imageDestination} title={t("上传角色卡")}
-        context={imageContext} defaultKey={imageDialog.defaultKey} close={closeImageDialog} uploaded={() => {
-          setUploadNotice(t("「{0}」的角色卡已上传", [imageDialog.name]));
+        context={imageContext} defaultKey={imageDialog.defaultKey} close={closeImageDialog} uploaded={upload => {
+          recordImage(imageDialog, { upload });
           refreshCast();
         }} />
     ) : (
       <CharacterImageGenerateDialog characterId={imageDialog.characterId} destination={imageDestination}
         title={t(imageDialog.assets.some(asset => asset.kind === "slot") ? "AI 重新生成形象" : "AI 生成形象")}
         context={imageContext} defaultKey={imageDialog.defaultKey} close={closeImageDialog}
-        assets={imageDialog.assets} outfitName={imageDialog.outfitName} initialStyle={style} submitted={result => {
-          const { characterId, name, outfitId, outfitName } = imageDialog;
-          setRequests(current => ({ ...current, [outfitId]: { requestId: result.id, target: { characterId, name, outfitId, outfitName } } }));
-        }} />
+        assets={imageDialog.assets} outfitName={imageDialog.outfitName} initialStyle={style}
+        submitted={result => recordImage(imageDialog, { requestId: result.id })} />
     ))}
   </section>;
 }

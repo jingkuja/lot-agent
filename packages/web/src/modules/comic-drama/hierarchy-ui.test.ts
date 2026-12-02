@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   comicSystemDictionary,
-  type ComicDirectorProposal, type ComicDramaClip, type ComicDramaDetail, type ComicDramaEpisodeBrief, type ComicDramaSeries,
+  type ComicCastChange, type ComicDirectorProposal, type ComicDramaClip, type ComicDramaDetail, type ComicDramaEpisodeBrief, type ComicDramaSeries,
   type ComicDramaTreeListing, type ComicDramaView, type ComicImageTake, type ComicSeriesCast,
 } from "@lot-agent/core/comic-drama";
 import { api, ApiClientError } from "../../api/client.js";
@@ -153,12 +153,18 @@ it("regenerates an episode cast appearance using the locked outfit and waits for
     await act(async () => { button("Confirm cost and generate").click(); });
     expect(confirm).toHaveBeenCalledWith({ resource: "characters", id: characterId }, requestId);
     expect(host.querySelector('.comic-take-status[data-state="running"]')).toBeTruthy();
+    expect(button("Use")).toBeUndefined();
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
     expect(host.textContent).toContain("Image saved");
     expect(host.querySelector(".comic-cast-assets figcaption")?.textContent).toContain("Version 1");
     expect(change).not.toHaveBeenCalled();
-    await act(async () => { button("Sync latest appearance").click(); });
+    const result = host.querySelector(".comic-generation-status-list li")!;
+    expect(result.contains(button("Use"))).toBe(true);
+    expect(result.textContent).toContain("View original image");
+    expect(button("Use").disabled).toBe(false);
+    await act(async () => { button("Use").click(); button("Sync latest appearance").click(); });
     expect(change).toHaveBeenCalledWith({ action: "sync", characterId });
+    expect(change).toHaveBeenCalledTimes(1);
   } finally {
     vi.useRealTimers();
   }
@@ -923,8 +929,19 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
 
     const createCharSpy = vi.spyOn(comicLibraryApi, "createCharacter").mockResolvedValue({ id: uuid(302) });
     const createOutfitSpy = vi.spyOn(comicLibraryApi, "outfit").mockResolvedValue({ id: uuid(402), name: "默认造型" });
-    const upload = vi.spyOn(comicLibraryApi, "characterUpload").mockResolvedValue({ mediaId: uuid(403), version: 1 });
-    const changeCastSpy = vi.fn(async () => true);
+    let newCast: ComicSeriesCast[] = [];
+    vi.mocked(comicDramaApi.dramaCast).mockImplementation(async () => ({ cast: newCast, dramaRevision: 1 }));
+    const upload = vi.spyOn(comicLibraryApi, "characterUpload").mockImplementation(async () => {
+      newCast = newCast.map(entry => ({ ...entry, hasUpdates: true }));
+      return { mediaId: uuid(403), version: 1 };
+    });
+    const changeCastSpy = vi.fn(async (change: ComicCastChange) => {
+      if (change.action === "add") newCast = [{
+        ...view.cast[0], hasUpdates: false,
+        snapshot: { ...view.cast[0].snapshot, characterId: change.characterId, outfitId: change.outfitId, outfitName: "默认造型", name: "林夏" },
+      }];
+      return true;
+    });
 
     act(() => root?.unmount());
     document.body.replaceChildren();
@@ -971,7 +988,12 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
     expect(upload).toHaveBeenCalledWith(uuid(302), { kind: "slot", key: "character_sheet", outfitId: uuid(402) }, expect.any(File),
       expect.any(AbortSignal));
     expect(changeCastSpy).toHaveBeenCalledTimes(1);
-    expect(castHost.textContent).toContain("「林夏」的角色卡已上传");
+    const uploadResult = castHost.querySelector(".comic-cast-card .comic-generation-status-list li")!;
+    expect(uploadResult.textContent).toContain("已上传");
+    const useUpload = [...uploadResult.querySelectorAll("button")].find(item => item.textContent === "选用")!;
+    expect(useUpload.disabled).toBe(false);
+    await act(async () => { useUpload.click(); });
+    expect(changeCastSpy).toHaveBeenLastCalledWith({ action: "sync", characterId: uuid(302) });
 
     // 3. Step 3: DramaHub "AI 生成剧本" opens dialog with episodeCount & notes and populates script
     act(() => root?.unmount());

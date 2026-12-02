@@ -17,14 +17,16 @@ type ImageDialogProps = {
   close: () => void;
 };
 
+export type CharacterImageUploadResult = { key: string; mediaId: string };
+
 export function CharacterImageUploadDialog({ characterId, destination, title, defaultKey, context, close, uploaded }: ImageDialogProps & {
-  uploaded: () => void | Promise<void>;
+  uploaded: (result: CharacterImageUploadResult) => void | Promise<void>;
 }) {
   const { t } = useI18n();
   return <LibraryDialog title={title} submitLabel={t("上传")} close={close} save={async (form, signal) => {
     const key = String(form.get("key") ?? "");
-    await comicLibraryApi.characterUpload(characterId, { ...destination, key }, form.get("file") as File, signal);
-    if (!signal.aborted) await uploaded();
+    const { mediaId } = await comicLibraryApi.characterUpload(characterId, { ...destination, key }, form.get("file") as File, signal);
+    if (!signal.aborted) await uploaded({ key, mediaId });
   }}>
     {context && <small>{context}</small>}
     <label>{t(destination.kind === "slot" ? "造型槽位" : "表情")}
