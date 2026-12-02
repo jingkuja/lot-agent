@@ -9,6 +9,16 @@ import type {
 import { request } from "../../api/client.js";
 
 const root = "/comic-drama";
+const materialImageAccept = "image/jpeg,image/png,image/webp";
+const materialAudioAccept = ".mp3,.wav,audio/mpeg,audio/wav";
+export const comicMaterialUploadAccept = {
+  scene: materialImageAccept,
+  prop: materialImageAccept,
+  sound: materialAudioAccept,
+  music: materialAudioAccept,
+  other: `${materialImageAccept},${materialAudioAccept},.mp4,.mov,video/mp4,video/quicktime`,
+} as const;
+
 const COMIC_CHOICES_TTL_MS = 60_000;
 const choicesCache = new Map<ComicDictionaryDomain, { expiresAt: number; entries: ComicDictionaryEntry[] }>();
 const choicesInFlight = new Map<ComicDictionaryDomain, Promise<ComicDictionaryEntry[]>>();

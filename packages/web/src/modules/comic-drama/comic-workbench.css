@@ -252,21 +252,51 @@
   font-variant-numeric: tabular-nums;
 }
 
-.comic-page button.comic-element-add {
+.comic-element-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+}
+
+.comic-page button.comic-element-add,
+.comic-page button.comic-element-select {
   min-height: 22px;
   width: 22px;
   flex-shrink: 0;
   padding: 0;
   border-radius: 6px;
+  box-shadow: none;
+}
+
+.comic-page button.comic-element-select {
+  color: var(--text-secondary);
+}
+
+.comic-page button.comic-element-add {
   border-color: color-mix(in srgb, var(--accent) 26%, var(--border));
   background: color-mix(in srgb, var(--accent) 10%, var(--bg-card));
   color: var(--accent);
-  box-shadow: none;
 }
 
 .comic-page button.comic-element-add:hover:not(:disabled) {
   background: color-mix(in srgb, var(--accent) 18%, var(--bg-card));
   border-color: var(--accent);
+}
+
+.comic-element-empty + .comic-element-actions {
+  margin-inline-start: 0;
+}
+
+.comic-element-upload-status {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.comic-element-upload-status[role="alert"] {
+  color: var(--error);
 }
 
 .comic-element-empty {

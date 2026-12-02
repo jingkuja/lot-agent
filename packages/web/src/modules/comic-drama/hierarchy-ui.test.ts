@@ -2420,7 +2420,7 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
     vi.spyOn(comicLibraryApi, "dictionary").mockImplementation(async (domain) => [
       ...(comicSystemDictionary[domain] ?? []),
     ] as never);
-    vi.spyOn(comicLibraryApi, "materials").mockResolvedValue({ entries: [], more: false });
+    const listMaterials = vi.spyOn(comicLibraryApi, "materials").mockResolvedValue({ entries: [], more: false });
     vi.spyOn(comicLibraryApi, "links").mockImplementation(async id => ({ url: `/media/${id}`, thumbnailUrl: `/thumb/${id}` }));
     vi.spyOn(comicDramaApi, "listDramaOptions").mockResolvedValue([]);
     const dramaId = uuid(1001);
@@ -2512,6 +2512,7 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
     const removeSpy = vi.fn();
     const genFromScriptSpy = vi.fn();
     const openEditorSpy = vi.fn();
+    const editSpy = vi.fn();
     const sbZh = await mount(createElement(Storyboard, {
       dramaTitle: "雨夜便利店",
       series,
@@ -2522,7 +2523,7 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
       locked: false,
       selected: clipId,
       select: vi.fn(),
-      edit: vi.fn(),
+      edit: editSpy,
       add: vi.fn(),
       copy: copySpy,
       remove: removeSpy,
@@ -2624,9 +2625,42 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
     expect(sbZh.querySelector('.comic-element-group[data-kind="cast"]')?.classList.contains("is-empty")).toBe(false);
     expect(sbZh.querySelector('.comic-element-group[data-kind="scene"]')?.classList.contains("is-empty")).toBe(true);
 
-    const addSceneBtn = sbZh.querySelector<HTMLButtonElement>('.comic-element-group[data-kind="scene"] .comic-element-add')!;
-    await act(async () => { addSceneBtn.click(); });
-    expect(sbZh.querySelector(".comic-clip-editor .comic-track-picker")).not.toBeNull();
+    const upload = vi.spyOn(comicLibraryApi, "materialUpload");
+    const openFile = vi.spyOn(HTMLInputElement.prototype, "click");
+    const cases = [
+      { kind: "scene", label: "场景", fileName: "街景.png", type: "image/png", field: "sceneRef" },
+      { kind: "prop", label: "道具", fileName: "手提包.jpg", type: "image/jpeg", field: "propRefs" },
+      { kind: "sound", label: "音效", fileName: "脚步声.wav", type: "audio/wav", field: "sfxRefs" },
+    ] as const;
+    for (const [index, { kind, label, fileName, type, field }] of cases.entries()) {
+      const row = sbZh.querySelector(`.comic-element-group[data-kind="${kind}"]`)!;
+      const input = row.querySelector<HTMLInputElement>('input[type="file"]')!;
+      const materialId = uuid(1100 + index);
+      const mediaId = uuid(1110 + index);
+      const name = fileName.split(".")[0];
+      upload.mockResolvedValueOnce({ id: materialId, mediaId });
+      act(() => row.querySelector<HTMLButtonElement>(`button[aria-label="上传${label}"]`)!.click());
+      expect(openFile.mock.contexts.at(-1)).toBe(input);
+      expect(sbZh.querySelector(".comic-clip-editor .comic-track-picker")).toBeNull();
+      expect(input.accept).toContain(type);
+
+      const file = new File(["fixture"], fileName, { type });
+      const transfer = new DataTransfer();
+      transfer.items.add(file);
+      input.files = transfer.files;
+      await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+      expect(upload).toHaveBeenLastCalledWith({ kind, name, categoryKey: null, tags: [] }, file, expect.any(AbortSignal));
+      const ref = { materialId, mediaId, name };
+      expect(editSpy).toHaveBeenLastCalledWith(clipId, expect.objectContaining({ [field]: kind === "scene" ? ref : [ref] }));
+    }
+
+    for (const { kind, label } of cases) {
+      const button = sbZh.querySelector<HTMLButtonElement>(`button[aria-label="从素材库选择${label}"]`)!;
+      await act(async () => { button.click(); });
+      expect(listMaterials).toHaveBeenLastCalledWith(expect.objectContaining({ kind }), expect.any(AbortSignal));
+      expect(document.activeElement).toBe(sbZh.querySelector(".comic-clip-editor .comic-track-picker input"));
+    }
+    expect(upload).toHaveBeenCalledTimes(cases.length);
 
     const addRefBtn = sbZh.querySelector<HTMLButtonElement>(".comic-refs-card .comic-panel-actions button")!;
     await act(async () => { addRefBtn.click(); });
@@ -2654,6 +2688,8 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
     const enJump = [...sbEn.querySelectorAll<HTMLButtonElement>(".comic-editor-jumpbar button")];
     expect(enJump.map(btn => btn.textContent)).toEqual(["Basics", "Shots1", "Dialogue1", "On-screen person1", "Materials0"]);
     expect(sbEn.querySelector<HTMLInputElement>('input[aria-label="Search clips"]')).not.toBeNull();
+    expect(sbEn.querySelector('button[aria-label="Upload Scene"]')).not.toBeNull();
+    expect(sbEn.querySelector('button[aria-label="Choose Scene from library"]')).not.toBeNull();
 
     act(() => root?.unmount());
     document.body.replaceChildren();

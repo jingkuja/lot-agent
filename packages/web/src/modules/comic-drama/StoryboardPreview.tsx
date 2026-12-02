@@ -4,11 +4,12 @@ import {
 } from "@lot-agent/core/comic-drama";
 import { useI18n } from "../../i18n/index.js";
 import {
-  AudioWaveIcon, CharactersIcon, EditPencilIcon, ElementsGridIcon, NewEpisodeIcon, PropCubeIcon,
+  AudioWaveIcon, CharactersIcon, EditPencilIcon, ElementsGridIcon, MaterialsIcon, NewEpisodeIcon, PropCubeIcon,
   ReferenceFileIcon, SceneFrameIcon, SparklesIcon, StoryboardIcon, VideoReelIcon,
 } from "./ComicStudioIcons.js";
 import { VideoTakePlayer } from "./ComicVideoTakes.js";
 import { MediaPreview } from "./LibraryParts.js";
+import { comicMaterialUploadAccept } from "./library-api.js";
 
 export type MonitorPreviewKind = "auto" | "keyframe" | "video";
 
@@ -113,7 +114,8 @@ export function StoryboardMonitor({
   </section>;
 }
 
-export type QuickReferenceKind = "cast" | "scene" | "prop" | "sound" | "videoRef";
+export type QuickMaterialKind = "scene" | "prop" | "sound";
+export type QuickReferenceKind = "cast" | QuickMaterialKind | "videoRef";
 
 type ElementTile = {
   id: string;
@@ -137,7 +139,7 @@ const materialTile = (ref: ComicMaterialRef, label: string, image = true): Eleme
 
 export function StoryboardReferences({
   draft, cast, styleMediaId, aspectRatio, videoModelLabel, audioModeLabel,
-  defaultVideoMode = true, disabled = false, locked = false, edit, onQuickAction, onGenerate,
+  defaultVideoMode = true, disabled = false, locked = false, edit, onQuickAction, onUpload, uploadBusy, uploadStatus, onGenerate,
 }: {
   draft: ComicDramaClipDraft;
   cast: readonly ComicSeriesCast[];
@@ -150,9 +152,13 @@ export function StoryboardReferences({
   locked?: boolean;
   edit: () => void;
   onQuickAction?: (kind: QuickReferenceKind) => void;
+  onUpload: (kind: QuickMaterialKind, file: File) => void;
+  uploadBusy: boolean;
+  uploadStatus?: { kind: QuickMaterialKind; error?: string };
   onGenerate?: (videoMode: boolean) => void;
 }) {
   const { t } = useI18n();
+  const uploadInputs = useRef<Partial<Record<QuickMaterialKind, HTMLInputElement | null>>>({});
   const [genMode, setGenMode] = useState<"video" | "keyframe">(defaultVideoMode ? "video" : "keyframe");
   useEffect(() => {
     setGenMode(defaultVideoMode ? "video" : "keyframe");
@@ -181,8 +187,14 @@ export function StoryboardReferences({
   const elementGroups = [
     { key: "cast" as const, label: t("出镜人物"), entries: actors, Icon: CharactersIcon, portrait: true, emptyText: t("未添加") },
     { key: "scene" as const, label: t("场景"), entries: sceneEntries, Icon: SceneFrameIcon, portrait: false, emptyText: t("未添加") },
-    { key: "prop" as const, label: t("道具"), entries: propEntries, Icon: PropCubeIcon, portrait: false, emptyText: t("未添加") },
-    { key: "sound" as const, label: t("音效"), entries: soundEntries, Icon: AudioWaveIcon, portrait: false, emptyText: t("未添加"), chips: true },
+    {
+      key: "prop" as const, label: t("道具"), entries: propEntries, Icon: PropCubeIcon, portrait: false,
+      emptyText: t("未添加"), uploadFull: propEntries.length >= 10,
+    },
+    {
+      key: "sound" as const, label: t("音效"), entries: soundEntries, Icon: AudioWaveIcon, portrait: false,
+      emptyText: t("未添加"), chips: true, uploadFull: (draft.sfxRefs?.length ?? 0) >= 10,
+    },
   ];
   const totalElements = actors.length + sceneEntries.length + propEntries.length + soundEntries.length;
 
@@ -232,22 +244,56 @@ export function StoryboardReferences({
         <small className="comic-panel-count">{t("共 {0} 个", [totalElements])}</small>
       </summary>
       <div className="comic-element-groups">
-        {elementGroups.map(({ key, label, entries, Icon, portrait, emptyText, chips }) => (
+        {elementGroups.map(({ key, label, entries, Icon, portrait, emptyText, chips, uploadFull }) => (
           <section key={key} className={entries.length === 0 ? "comic-element-group is-empty" : "comic-element-group"} data-kind={key}>
             <div className="comic-element-group-head">
               <h3><Icon size={14} /><span>{label}</span><small>{entries.length}</small></h3>
               {entries.length === 0 && <span className="comic-element-empty">{emptyText}</span>}
               {!locked && (
-                <button
-                  type="button"
-                  className="comic-element-add"
-                  aria-label={t("添加") + " " + label}
-                  onClick={() => onQuickAction ? onQuickAction(key) : edit()}
-                >
-                  <NewEpisodeIcon size={13} />
-                </button>
+                <div className="comic-element-actions">
+                  {key !== "cast" && (
+                    <button
+                      type="button"
+                      className="comic-element-select"
+                      aria-label={t("从素材库选择{0}", [label])}
+                      title={t("从素材库选择{0}", [label])}
+                      onClick={() => onQuickAction ? onQuickAction(key) : edit()}
+                    >
+                      <MaterialsIcon size={13} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="comic-element-add"
+                    aria-label={key === "cast" ? t("添加") + " " + label : t("上传{0}", [label])}
+                    title={key === "cast" ? undefined : t("上传{0}", [label])}
+                    disabled={key !== "cast" && (disabled || uploadBusy || uploadFull)}
+                    onClick={() => {
+                      if (key !== "cast") uploadInputs.current[key]?.click();
+                      else if (onQuickAction) onQuickAction(key);
+                      else edit();
+                    }}
+                  >
+                    <NewEpisodeIcon size={13} />
+                  </button>
+                  {key !== "cast" && (
+                    <input hidden type="file" accept={comicMaterialUploadAccept[key]}
+                      ref={node => { uploadInputs.current[key] = node; }}
+                      onChange={event => {
+                        const file = event.currentTarget.files?.[0];
+                        event.currentTarget.value = "";
+                        if (file) onUpload(key, file);
+                      }}
+                    />
+                  )}
+                </div>
               )}
             </div>
+            {uploadStatus?.kind === key && (
+              <small className="comic-element-upload-status" role={uploadStatus.error ? "alert" : "status"}>
+                {t(uploadStatus.error ?? "正在上传素材")}
+              </small>
+            )}
             {entries.length === 0 ? null : chips ? (
               <div className="comic-element-chips">
                 {entries.map(entry => (

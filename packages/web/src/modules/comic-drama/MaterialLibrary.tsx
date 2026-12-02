@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { comicMaterialKinds, type ComicMaterial, type ComicMaterialImageKind, type ComicMaterialKind } from "@lot-agent/core/comic-drama";
 import { useI18n } from "../../i18n/index.js";
 import { ArchiveDeleteButton, ArchiveDeleteErrors, ArchiveDeleteItem, useArchiveDelete } from "./ArchiveDelete.js";
-import { comicLibraryApi } from "./library-api.js";
+import { comicLibraryApi, comicMaterialUploadAccept } from "./library-api.js";
 import { ChoiceSelect, comicListWords, LibraryDialog, libraryError, LibraryPagination, LibrarySearch, MediaPreview, MediaVersions, useComicChoices } from "./LibraryParts.js";
 import { comicGenerationApi } from "./generation-api.js";
 import { ComicTakeStatus, hasActiveComicTakes, ImageTakeActions, useGenerationHistory } from "./GenerationHistory.js";
@@ -13,17 +13,12 @@ import { ComicVoiceLibrary } from "./ComicVoiceLibrary.js";
 export const comicMaterialLabels = { scene: "场景", prop: "道具", sound: "音效", music: "背景音乐", other: "其他" } as const;
 const materialTabs = ["scene", "prop", "voice", "sound", "music", "other", "tasks"] as const;
 type MaterialTab = (typeof materialTabs)[number];
-const images = "image/jpeg,image/png,image/webp";
-const audio = ".mp3,.wav,audio/mpeg,audio/wav";
-const options = {
-  scene: { accept: images, hint: "JPG、PNG 或 WebP，最多 20 MB" },
-  prop: { accept: images, hint: "JPG、PNG 或 WebP，最多 20 MB" },
-  sound: { accept: audio, hint: "MP3 或 WAV，最多 15 MB / 30 秒" },
-  music: { accept: audio, hint: "MP3 或 WAV，最多 30 MB / 5 分钟" },
-  other: {
-    accept: `${images},${audio},.mp4,.mov,video/mp4,video/quicktime`,
-    hint: "图片最多 20 MB，音频最多 30 MB / 5 分钟，MP4 或 MOV 最多 200 MB / 5 分钟",
-  },
+const materialUploadHints = {
+  scene: "JPG、PNG 或 WebP，最多 20 MB",
+  prop: "JPG、PNG 或 WebP，最多 20 MB",
+  sound: "MP3 或 WAV，最多 15 MB / 30 秒",
+  music: "MP3 或 WAV，最多 30 MB / 5 分钟",
+  other: "图片最多 20 MB，音频最多 30 MB / 5 分钟，MP4 或 MOV 最多 200 MB / 5 分钟",
 };
 const isImageKind = (kind: ComicMaterialKind): kind is ComicMaterialImageKind => kind === "scene" || kind === "prop";
 const isImageMaterial = (material: ComicMaterial): material is ComicMaterial & { kind: ComicMaterialImageKind } => isImageKind(material.kind);
@@ -218,7 +213,7 @@ function MaterialUpload({ initialKind, material, close, done }: {
       </div>
       <label>{t("标签")}<input name="tags" maxLength={2400} placeholder={t("用逗号分隔")} /></label>
     </>}
-    <label>{t("选择文件")}<input key={kind} name="file" required type="file" accept={options[kind].accept} /></label>
-    <small>{t(options[kind].hint)}</small>
+    <label>{t("选择文件")}<input key={kind} name="file" required type="file" accept={comicMaterialUploadAccept[kind]} /></label>
+    <small>{t(materialUploadHints[kind])}</small>
   </LibraryDialog>;
 }

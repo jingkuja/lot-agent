@@ -19,14 +19,27 @@ import {
 import { comicGenerationApi } from "./generation-api.js";
 import { ComicTakeStatus, hasActiveComicTakes, ImageTakeActions, useGenerationHistory } from "./GenerationHistory.js";
 import { comicLibraryApi } from "./library-api.js";
-import { DictionaryOptions, MediaPreview, useComicChoices } from "./LibraryParts.js";
+import { DictionaryOptions, libraryError, MediaPreview, useComicChoices } from "./LibraryParts.js";
 import { MaterialImageGeneration } from "./MaterialImageGeneration.js";
 import {
-  StoryboardMonitor, StoryboardReferences, type MonitorPreviewKind, type QuickReferenceKind,
+  StoryboardMonitor, StoryboardReferences, type MonitorPreviewKind, type QuickMaterialKind, type QuickReferenceKind,
 } from "./StoryboardPreview.js";
 import { formatTimelineSec } from "./timeline-ops.js";
 
 const videoInputLabels = { image: "参考图", audio: "参考音频", video: "参考视频", last_frame: "尾帧" } as const;
+
+function clipMaterialPatch(draft: ComicDramaClipDraft, kind: QuickMaterialKind, ref: ComicMaterialRef): Partial<ComicDramaClipDraft> | undefined {
+  if (kind === "scene") return { sceneRef: ref };
+  if (kind === "prop") {
+    const current = draft.propRefs ?? [];
+    const index = current.findIndex(item => item.materialId === ref.materialId);
+    if (index >= 0) return { propRefs: current.map((item, i) => i === index ? ref : item) };
+    if (current.length < 10) return { propRefs: [...current, ref] };
+  } else {
+    const current = draft.sfxRefs ?? [];
+    if (!current.some(item => item.mediaId === ref.mediaId) && current.length < 10) return { sfxRefs: [...current, ref] };
+  }
+}
 
 type Props = {
   dramaTitle?: string;
@@ -119,7 +132,11 @@ export function Storyboard({
   const editorPanel = useRef<HTMLElement>(null);
   const referenceTools = useRef<HTMLDivElement>(null);
   const filmstrip = useRef<HTMLUListElement>(null);
-  const [quickRefAction, setQuickRefAction] = useState<{ kind: QuickReferenceKind; token: number } | null>(null);
+  const [quickRefAction, setQuickRefAction] = useState<{ clipId: string; kind: QuickReferenceKind; token: number } | null>(null);
+  const [quickUpload, setQuickUpload] = useState<{ clipId: string; kind: QuickMaterialKind; error?: string }>();
+  const uploadController = useRef<AbortController | null>(null);
+  const latestClips = useRef({ clips, drafts, edit, locked });
+  latestClips.current = { clips, drafts, edit, locked };
   const [materialsJumpToken, setMaterialsJumpToken] = useState(0);
   const [clipQuery, setClipQuery] = useState("");
   const resolvedDramaTitle = dramaTitle ?? series?.seriesGroup ?? series?.title ?? "";
@@ -130,6 +147,10 @@ export function Storyboard({
   const activeClipId = clip?.id;
   const videoModelLabel = comicVideoModel(series?.videoModel)?.label ?? series?.videoModel ?? undefined;
   const activeAudioMode = activeDraft ? resolveComicClipAudioMode(activeDraft.videoInputs) : undefined;
+  useEffect(() => () => uploadController.current?.abort(), []);
+  useEffect(() => {
+    setQuickRefAction(action => action?.clipId === activeClipId ? action : null);
+  }, [activeClipId]);
   useEffect(() => {
     const strip = filmstrip.current;
     const card = strip?.querySelector(".comic-cut.selected");
@@ -144,6 +165,30 @@ export function Storyboard({
   const focusReferences = () => {
     setMaterialsJumpToken(Date.now());
     referenceTools.current?.focus();
+  };
+  const uploadMaterial = async (kind: QuickMaterialKind, file: File) => {
+    if (!clip || disabled || locked || uploadController.current) return;
+    const clipId = clip.id;
+    const controller = new AbortController();
+    uploadController.current = controller;
+    setQuickUpload({ clipId, kind });
+    const name = file.name.replace(/\.[^.]+$/, "").trim().slice(0, 120).trim() || t("分镜素材");
+    let error: string | undefined;
+    try {
+      const { id, mediaId } = await comicLibraryApi.materialUpload({ kind, name, categoryKey: null, tags: [] }, file, controller.signal);
+      if (controller.signal.aborted) return;
+      const latest = latestClips.current;
+      const current = latest.drafts[clipId]?.draft ?? latest.clips.find(item => item.id === clipId)?.draft;
+      if (!current || latest.locked) return;
+      const patch = clipMaterialPatch(current, kind, { materialId: id, mediaId, name });
+      if (patch) latest.edit(clipId, { ...current, ...patch });
+      else error = "素材已上传到素材库，当前分镜的引用数量已达上限";
+    } catch (reason) {
+      error = libraryError(reason);
+    } finally {
+      uploadController.current = null;
+      if (!controller.signal.aborted) setQuickUpload(error ? { clipId, kind, error } : undefined);
+    }
   };
   const normalizedQuery = clipQuery.trim().toLowerCase();
   const castNameById = new Map(cast.map(member => [member.snapshot.characterId, member.snapshot.name.toLowerCase()]));
@@ -543,7 +588,8 @@ export function Storyboard({
                 styleReferenceMediaId={series?.styleReferenceMediaId}
                 styleReferenceMedia={series?.styleReferenceMedia}
                 onPreTts={onPreTtsClip} preTtsBusy={preTtsBusyClipId === clip.id}
-                referenceTools={referenceTools} quickAction={quickRefAction} materialsJumpToken={materialsJumpToken}
+                referenceTools={referenceTools} quickAction={quickRefAction?.clipId === clip.id ? quickRefAction : null}
+                materialsJumpToken={materialsJumpToken}
                 change={draft => edit(clip.id, draft)} />
             </section>
           )}
@@ -563,7 +609,10 @@ export function Storyboard({
           disabled={disabled}
           locked={locked}
           edit={focusReferences}
-          onQuickAction={kind => setQuickRefAction({ kind, token: Date.now() })}
+          onQuickAction={kind => setQuickRefAction(action => ({ clipId: clip.id, kind, token: (action?.token ?? 0) + 1 }))}
+          onUpload={uploadMaterial}
+          uploadBusy={!!quickUpload && !quickUpload.error}
+          uploadStatus={quickUpload?.clipId === clip.id ? quickUpload : undefined}
           onGenerate={onOpenGeneration ? videoMode => onOpenGeneration(clip.id, videoMode) : undefined}
         />
       </div>
@@ -1024,7 +1073,7 @@ function ClipFields({
   const framing = useComicChoices("framing");
   const movement = useComicChoices("movement");
   const emotions = useComicChoices("emotion");
-  const [picker, setPicker] = useState<{ kind: "scene" | "prop" | "sound"; shotIndex?: number } | null>(null);
+  const [picker, setPicker] = useState<{ kind: QuickMaterialKind; shotIndex?: number; focusToken?: number } | null>(null);
   const [generating, setGenerating] = useState<ComicMaterialImageKind | null>(null);
   const [imageTask, setImageTask] = useState<{ kind: ComicMaterialImageKind; name: string; id: string } | null>(null);
   const [videoRefOpenToken, setVideoRefOpenToken] = useState(0);
@@ -1074,9 +1123,7 @@ function ClipFields({
     if (!quickAction || quickAction.token === lastQuickToken.current) return;
     lastQuickToken.current = quickAction.token;
     if (quickAction.kind === "scene" || quickAction.kind === "prop" || quickAction.kind === "sound") {
-      setPicker({ kind: quickAction.kind });
-      const node = materialsRef.current ?? (typeof referenceTools === "object" ? referenceTools?.current : null);
-      node?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+      setPicker({ kind: quickAction.kind, focusToken: quickAction.token });
       flashSection("materials");
     } else if (quickAction.kind === "cast") {
       castSelectRef.current?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
@@ -1087,7 +1134,7 @@ function ClipFields({
       videoInputsRef.current?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
       flashSection("materials");
     }
-  }, [quickAction, referenceTools, flashSection]);
+  }, [quickAction, flashSection]);
   const firstFraming = framing.find(entry => !entry.inactive)?.key;
   const firstMovement = movement.find(entry => !entry.inactive)?.key;
   const update = (values: Partial<ComicDramaClipDraft>) => change({ ...draft, ...values });
@@ -1100,16 +1147,8 @@ function ClipFields({
     const share = Math.floor(100 / shots.length);
     update({ shots: shots.map((shot, i) => ({ ...shot, durationShare: i === shots.length - 1 ? 100 - share * i : share })) });
   };
-  const bindMaterial = (target: { kind: "scene" | "prop" | "sound"; shotIndex?: number }, ref: ComicMaterialRef) => {
-    if (target.kind === "scene") {
-      update({ sceneRef: ref });
-    } else if (target.kind === "prop") {
-      const current = draft.propRefs ?? [];
-      const index = current.findIndex(item => item.materialId === ref.materialId);
-      if (index >= 0 || current.length < 10) {
-        update({ propRefs: index >= 0 ? current.map((item, i) => i === index ? ref : item) : [...current, ref] });
-      }
-    } else if (typeof target.shotIndex === "number") {
+  const bindMaterial = (target: { kind: QuickMaterialKind; shotIndex?: number }, ref: ComicMaterialRef) => {
+    if (target.kind === "sound" && typeof target.shotIndex === "number") {
       const shot = draft.shots[target.shotIndex];
       if (shot) {
         const current = shot.sfxRefs ?? [];
@@ -1119,14 +1158,12 @@ function ClipFields({
         }
       }
     } else {
-      const current = draft.sfxRefs ?? [];
-      if (!current.some(item => item.mediaId === ref.mediaId) && current.length < 10) {
-        update({ sfxRefs: [...current, ref] });
-      }
+      const patch = clipMaterialPatch(draft, target.kind, ref);
+      if (patch) update(patch);
     }
     setPicker(null);
   };
-  const pickMaterial = (target: { kind: "scene" | "prop" | "sound"; shotIndex?: number }, material: ComicMaterial) =>
+  const pickMaterial = (target: { kind: QuickMaterialKind; shotIndex?: number }, material: ComicMaterial) =>
     bindMaterial(target, { materialId: material.id, mediaId: material.media.id, name: material.name });
   const castNames = cast.map(entry => entry.snapshot.name);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -1387,7 +1424,8 @@ function ClipFields({
         </div>
       )}
       {picker && picker.shotIndex === undefined && (
-        <MaterialRefPicker kind={picker.kind} choose={mat => pickMaterial(picker, mat)} close={() => setPicker(null)} />
+        <MaterialRefPicker key={picker.kind} kind={picker.kind} focusToken={picker.focusToken}
+          choose={mat => pickMaterial(picker, mat)} close={() => setPicker(null)} />
       )}
       {generating && !generateDisabled && <MaterialImageGeneration kind={generating} styleKey={styleKey}
         styleProfile={styleProfile} styleReferenceMediaId={styleReferenceMediaId} styleReferenceMedia={styleReferenceMedia}
@@ -1546,9 +1584,10 @@ function ClipVideoInputs({ draft, cast, profile, detailsRef, openToken, change }
   </details>;
 }
 
-function MaterialRefPicker({ kind, mime, choose, close }: {
+function MaterialRefPicker({ kind, mime, focusToken, choose, close }: {
   kind?: ComicMaterialKind;
   mime?: "image" | "audio" | "video";
+  focusToken?: number;
   choose: (material: ComicMaterial) => void;
   close: () => void;
 }) {
@@ -1556,6 +1595,12 @@ function MaterialRefPicker({ kind, mime, choose, close }: {
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
   const [data, setData] = useState<ComicLibraryPage<ComicMaterial> | "error" | null>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!focusToken) return;
+    searchInput.current?.focus({ preventScroll: true });
+    searchInput.current?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+  }, [focusToken]);
   useEffect(() => {
     const controller = new AbortController();
     setData(null);
@@ -1566,7 +1611,8 @@ function MaterialRefPicker({ kind, mime, choose, close }: {
   }, [kind, mime, query, page]);
   return <div className="comic-track-picker">
     <div className="comic-actions">
-      <label>{t("搜索素材")}<input value={query} maxLength={120} onChange={e => { setQuery(e.target.value); setPage(1); }} /></label>
+      <label>{t("搜索素材")}<input ref={searchInput} value={query} maxLength={120}
+        onChange={e => { setQuery(e.target.value); setPage(1); }} /></label>
       <button type="button" onClick={close}>{t("取消")}</button>
     </div>
     {data === null ? <p role="status">{t("加载中…")}</p> : data === "error" ? <p role="alert">{t("操作失败，请重试")}</p> : (

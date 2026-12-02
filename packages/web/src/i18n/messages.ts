@@ -629,6 +629,12 @@ export const messages: Record<string, { en: string; id: string }> = {
   "视频预览": { en: "Video preview", id: "Pratinjau video" },
   "暂无画面": { en: "No preview yet", id: "Belum ada pratinjau" },
   "未添加": { en: "None added", id: "Belum ditambahkan" },
+  "上传{0}": { en: "Upload {0}", id: "Unggah {0}" },
+  "从素材库选择{0}": { en: "Choose {0} from library", id: "Pilih {0} dari pustaka" },
+  "素材已上传到素材库，当前分镜的引用数量已达上限": {
+    en: "The asset was uploaded to the library. This clip has reached its reference limit.",
+    id: "Aset telah diunggah ke pustaka. Klip ini telah mencapai batas referensinya.",
+  },
   "参考文件": { en: "Reference files", id: "Berkas referensi" },
   "基础元素": { en: "Base elements", id: "Elemen dasar" },
   "共 {0} 个": { en: "{0} total", id: "Total {0}" },
