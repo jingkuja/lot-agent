@@ -77,14 +77,13 @@ export function CharacterLibrary({ characterId, open }: { characterId?: string; 
         <GalleryHeading>{t("角色素材库")}</GalleryHeading>
         <button type="button" className="primary" onClick={() => setCreating(true)}><NewEpisodeIcon size={15} />{t("新建角色")}</button>
       </header>
-      <div className="comic-character-filter-bar">
-        <LibrarySearch
-          query={query}
-          search={value => { setQuery(value); setPage(1); }}
-          archived={archived}
-          onArchived={value => { setArchived(value); setPage(1); }}
-          placeholder={t("搜索名称、标签或归属剧目")}
-        />
+      <LibrarySearch
+        query={query}
+        search={value => { setQuery(value); setPage(1); }}
+        archived={archived}
+        onArchived={value => { setArchived(value); setPage(1); }}
+        placeholder={t("搜索名称、标签或归属剧目")}
+      >
         <label className="comic-character-drama-filter">
           <span>{t("归属剧目")}</span>
           <select
@@ -101,7 +100,7 @@ export function CharacterLibrary({ characterId, open }: { characterId?: string; 
             ))}
           </select>
         </label>
-      </div>
+      </LibrarySearch>
       {list === "error" ? <button type="button" onClick={reloadList}>{t("重新读取")}</button> : list ? <>
         {list.entries.length === 0 && <div className="comic-empty">{t("暂无匹配的角色")}</div>}
         <div className="comic-character-grid">

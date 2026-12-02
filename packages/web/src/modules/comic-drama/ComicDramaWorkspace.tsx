@@ -1507,10 +1507,24 @@ export function ComicDramaWorkspace({
                   <ClipInspectorDrawer
                     detail={detail}
                     clip={activeClip ? { ...activeClip, draft: editor.clips[activeClip.id]?.draft ?? activeClip.draft } : null}
+                    locked={locked || !!editor.issue}
                     previewKind={monitorPreviewKind}
                     onSelectPreview={kind => {
                       setMonitorPreviewKind(kind);
                       setStage("分镜");
+                    }}
+                    onAddCast={(clipId, characterId) => {
+                      const target = detail.clips.find(c => c.id === clipId);
+                      if (!target) return;
+                      const currentDraft = editor.clips[clipId]?.draft ?? target.draft;
+                      const member = detail.cast.find(c => c.snapshot.characterId === characterId);
+                      if (!member || (currentDraft.cast ?? []).some(a => a.characterId === characterId)) return;
+                      const slot = member.snapshot.assets.find(asset => asset.kind === "slot" && asset.key === "front")
+                        ?? member.snapshot.assets.find(asset => asset.kind === "slot");
+                      editClip(clipId, {
+                        ...currentDraft,
+                        cast: [...(currentDraft.cast ?? []), { characterId, slotKey: slot?.key ?? null, expressionKey: null }],
+                      });
                     }}
                     goStoryboard={stage === "分镜" ? undefined : editStoryboardClip}
                     goGenerate={openClipGeneration}
@@ -1586,11 +1600,15 @@ function ScriptVersionViewer({ seriesId, currentVersion }: { seriesId: string; c
   );
 }
 
-function ClipInspectorDrawer({ detail, clip, previewKind = "auto", onSelectPreview, goStoryboard, goGenerate }: {
+function ClipInspectorDrawer({
+  detail, clip, locked = false, previewKind = "auto", onSelectPreview, onAddCast, goStoryboard, goGenerate,
+}: {
   detail: ComicDramaDetail;
   clip: ComicDramaDetail["clips"][number] | null;
+  locked?: boolean;
   previewKind?: MonitorPreviewKind;
   onSelectPreview?: (kind: "keyframe" | "video") => void;
+  onAddCast?: (clipId: string, characterId: string) => void;
   goStoryboard?: (id: string) => void;
   goGenerate: (id: string, videoMode: boolean) => void;
 }) {
@@ -1692,7 +1710,15 @@ function ClipInspectorDrawer({ detail, clip, previewKind = "auto", onSelectPrevi
         <div className="comic-issue-banner">
           <strong>{t("{0} 项查漏提醒", [issues.length])}</strong>
           <ul>{issues.map((issue, idx) => (
-            <li key={idx}>{describeComicClipCheckIssue(issue, t)}</li>
+            <li key={idx}>
+              <span>{describeComicClipCheckIssue(issue, t)}</span>
+              {issue.code === "SPEAKER_NOT_IN_CAST" && !locked && onAddCast && issue.suggestedCharacterId
+                && detail.cast.some(c => c.snapshot.characterId === issue.suggestedCharacterId) && (
+                <button type="button" onClick={() => onAddCast(clip.id, issue.suggestedCharacterId!)}>
+                  {t("一键加入出镜")}
+                </button>
+              )}
+            </li>
           ))}</ul>
         </div>
       )}

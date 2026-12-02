@@ -359,6 +359,46 @@ it.each([
   });
 });
 
+it.each([
+  ["zh", "素材图片任务", "暂无素材图片任务", "图片已入库"],
+  ["en", "Asset image tasks", "No asset image tasks yet", "Image saved"],
+] as const)("renders %s material image tasks in their own tab instead of an inline details card", async (locale, tab, emptyCopy, readyCopy) => {
+  vi.spyOn(comicLibraryApi, "materials").mockResolvedValue({ entries: [], more: false });
+  vi.spyOn(comicLibraryApi, "dictionary").mockImplementation(async domain => [...comicSystemDictionary[domain]]);
+  const takes = [{
+    id: uuid(31),
+    targetId: uuid(32),
+    characterTarget: null,
+    state: "ready" as const,
+    clipRevision: null,
+    mediaId: uuid(33),
+    error: null,
+    createdAt: "2026-12-02T00:00:00.000Z",
+    requestId: uuid(34),
+    mode: null,
+    progress: 100,
+    cancelRequested: false,
+    canRecover: false,
+    materialName: "Old Alley",
+    materialKind: "scene" as const,
+  }];
+  const materialTakes = vi.spyOn(comicGenerationApi, "materialTakes").mockResolvedValue(takes);
+  const host = await mount(createElement(MaterialLibrary), locale);
+  expect(host.querySelector("details")).toBeNull();
+  const tasksTab = [...host.querySelectorAll<HTMLButtonElement>("nav.comic-steps button")].find(el => el.textContent?.includes(tab))!;
+  expect(tasksTab.querySelector(".comic-step-badge")?.textContent).toBe("1");
+  expect(host.textContent).not.toContain("Old Alley");
+  await act(async () => { tasksTab.click(); });
+  expect(tasksTab.getAttribute("aria-pressed")).toBe("true");
+  expect(host.textContent).toContain("Old Alley");
+  expect(host.textContent).toContain(readyCopy);
+
+  materialTakes.mockResolvedValue([]);
+  const refresh = [...host.querySelectorAll<HTMLButtonElement>("section.comic-edit-card button")].find(el => el.textContent)!;
+  await act(async () => { refresh.click(); });
+  expect(host.textContent).toContain(emptyCopy);
+});
+
 describe("3-tier drama -> episode -> clip workspace UI", () => {
   it("renders ComicWorkspaceHierarchyBar across zh and en and triggers episode switching", async () => {
     const dramaId = uuid(1);
@@ -484,7 +524,15 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
     expect(host.querySelector(".comic-clip-origin")?.textContent).toContain("第二夜：热咖啡");
     expect(host.querySelector(".comic-elements-card")?.textContent).toContain("基础元素");
     expect(host.querySelector(".comic-refs-card")?.textContent).toContain("参考文件");
-    expect(host.querySelector(".comic-filmstrip")?.textContent).toContain("生成或选择素材");
+    expect(host.querySelector(".comic-filmstrip")?.textContent).toContain("咖啡机蒸汽");
+    expect(host.querySelector(".comic-filmstrip")?.textContent).not.toContain("生成或选择素材");
+    const cutRow = host.querySelector<HTMLButtonElement>(".comic-cut-row")!;
+    act(() => { cutRow.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); });
+    const detailPopover = document.body.querySelector(".comic-cut-detail-popover");
+    expect(detailPopover?.textContent).toContain("咖啡机蒸汽");
+    expect(detailPopover?.textContent).toContain("生成或选择素材");
+    act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(document.body.querySelector(".comic-cut-detail-popover")).toBeNull();
 
     act(() => root?.unmount());
     document.body.replaceChildren();
@@ -2190,5 +2238,288 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
     const charHostEn = await mount(createElement(CharacterLibrary, { characterId: charId, open: vi.fn() }), "en");
     expect(charHostEn.querySelector(".comic-character-hero-actions")?.textContent).toContain("Expressions");
     expect(charHostEn.querySelector(".comic-character-assets-heading")?.textContent).toContain("2 look(s)");
+  });
+
+  it("places Storyboard stage above vertical clip rail & editor with quick search, jumpbar, and drawer cast fix", async () => {
+    vi.spyOn(comicLibraryApi, "dictionary").mockImplementation(async (domain) => [
+      ...(comicSystemDictionary[domain] ?? []),
+    ] as never);
+    vi.spyOn(comicLibraryApi, "materials").mockResolvedValue({ entries: [], more: false });
+    vi.spyOn(comicLibraryApi, "links").mockImplementation(async id => ({ url: `/media/${id}`, thumbnailUrl: `/thumb/${id}` }));
+    vi.spyOn(comicDramaApi, "listDramaOptions").mockResolvedValue([]);
+    const dramaId = uuid(1001);
+    const seriesId = uuid(1002);
+    const clipId = uuid(1003);
+    const clip2Id = uuid(1010);
+    const actorId = uuid(1004);
+    const slotMediaId = uuid(1005);
+    const mockImg = (id: string) => ({
+      id, mime: "image/png" as const, sizeBytes: 1024, width: 1024, height: 1024, durationMs: null, hasThumbnail: true,
+    });
+    const castMember: ComicDramaDetail["cast"][number] = {
+      snapshot: {
+        schemaVersion: 1,
+        characterId: actorId,
+        name: "林夏",
+        aliases: [],
+        age: "24",
+        personality: "冷静",
+        appearance: "风衣",
+        roleKey: "lead",
+        outfitId: uuid(1006),
+        outfitName: "雨夜风衣",
+        assets: [{ kind: "slot", key: "front", version: 1, media: mockImg(slotMediaId) }],
+      },
+      archived: false,
+      hasUpdates: false,
+    };
+    const series: ComicDramaSeries = {
+      id: seriesId,
+      dramaId,
+      parentId: null,
+      title: "第一夜",
+      logline: "",
+      seriesGroup: "雨夜便利店",
+      episodeNo: 1,
+      styleKey: "thick_painting",
+      aspectRatio: "9:16",
+      videoModel: "doubao-seedance-2-0",
+      revision: 1,
+      archivedAt: null,
+    };
+    const clip: ComicDramaClip = {
+      id: clipId,
+      dramaId,
+      episodeId: seriesId,
+      ordinal: 1,
+      revision: 1,
+      selectionRevision: 1,
+      draft: {
+        schemaVersion: 1,
+        durationMs: 5000,
+        scene: "柜台对峙",
+        cast: [{ characterId: actorId, slotKey: "front", expressionKey: null }],
+        shots: [{ id: uuid(1007), framingKey: "medium", movementKey: "fixed", description: "近景对峙", durationShare: 100 }],
+        lines: [{ id: uuid(1008), speaker: "林夏", text: "别动", emotionKey: null, speed: 1 }],
+      },
+    };
+    const clip2: ComicDramaClip = {
+      id: clip2Id,
+      dramaId,
+      episodeId: seriesId,
+      ordinal: 2,
+      revision: 1,
+      selectionRevision: 1,
+      draft: {
+        schemaVersion: 1,
+        durationMs: 4000,
+        scene: "修车摊夜谈",
+        cast: [],
+        shots: [{ id: uuid(1011), framingKey: "wide", movementKey: "fixed", description: "雨巷远景", durationShare: 100 }],
+        lines: [{ id: uuid(1012), speaker: "陈叔", text: "钥匙找到了吗", emotionKey: null, speed: 1 }],
+      },
+      progress: {
+        keyframeState: "none",
+        keyframeMediaId: null,
+        keyframeApproved: false,
+        keyframeStale: false,
+        videoState: "ready",
+        videoTakeCount: 1,
+        adoptedVideoTakeId: uuid(1013),
+        adoptedVideoVersion: 1,
+        adoptedVideoMediaId: uuid(1014),
+        adoptedStale: false,
+        castSnapshotStale: false,
+      },
+    };
+    const copySpy = vi.fn();
+    const removeSpy = vi.fn();
+    const genFromScriptSpy = vi.fn();
+    const openEditorSpy = vi.fn();
+    const sbZh = await mount(createElement(Storyboard, {
+      dramaTitle: "雨夜便利店",
+      series,
+      clips: [clip, clip2],
+      cast: [castMember],
+      drafts: { [clipId]: { draft: clip.draft }, [clip2Id]: { draft: clip2.draft } },
+      disabled: false,
+      locked: false,
+      selected: clipId,
+      select: vi.fn(),
+      edit: vi.fn(),
+      add: vi.fn(),
+      copy: copySpy,
+      remove: removeSpy,
+      reorder: vi.fn(),
+      hasScript: true,
+      onGenerateFromScript: genFromScriptSpy,
+      onOpenEditor: openEditorSpy,
+    }), "zh");
+
+    const board = sbZh.querySelector(".comic-storyboard")!;
+    const children = [...board.children];
+    expect(children[0]?.classList.contains("comic-storyboard-monitor")).toBe(true);
+    expect(children[1]?.classList.contains("comic-storyboard-aside")).toBe(true);
+    expect(children[2]?.classList.contains("comic-storyboard-main")).toBe(true);
+    const asideChildren = [...(children[1]?.children ?? [])];
+    expect(asideChildren[0]?.classList.contains("comic-filmstrip")).toBe(true);
+    expect(asideChildren[1]?.classList.contains("comic-storyboard-references")).toBe(true);
+
+    const filmstripBarText = sbZh.querySelector(".comic-filmstrip-bar")?.textContent ?? "";
+    expect(filmstripBarText).toContain("添加分镜");
+    expect(filmstripBarText).not.toContain("复制分镜");
+    expect(filmstripBarText).not.toContain("删除分镜");
+    expect(filmstripBarText).not.toContain("AI 从剧本生成分镜");
+    expect(filmstripBarText).not.toContain("成片预览");
+
+    const moreBtn = sbZh.querySelector<HTMLButtonElement>(".comic-filmstrip-search .comic-filmstrip-more")!;
+    expect(moreBtn).toBeTruthy();
+    await act(async () => { moreBtn.click(); });
+    const menu = document.body.querySelector<HTMLElement>('[role="menu"].comic-filmstrip-menu')!;
+    expect(menu).toBeTruthy();
+    expect(menu.textContent).toContain("复制分镜");
+    expect(menu.textContent).toContain("AI 从剧本生成分镜");
+    expect(menu.textContent).toContain("成片预览");
+    expect(menu.textContent).toContain("删除分镜");
+    const copyMenuItem = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+      .find(btn => btn.textContent?.includes("复制分镜"))!;
+    await act(async () => { copyMenuItem.click(); });
+    expect(copySpy).toHaveBeenCalledWith(clipId);
+    expect(document.body.querySelector(".comic-filmstrip-menu")).toBeNull();
+
+    await act(async () => { moreBtn.click(); });
+    expect(document.body.querySelector(".comic-filmstrip-menu")).not.toBeNull();
+    act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(document.body.querySelector(".comic-filmstrip-menu")).toBeNull();
+
+    const cuts = [...sbZh.querySelectorAll(".comic-cut")];
+    expect(cuts).toHaveLength(2);
+    expect(cuts[0]?.textContent).toContain("柜台对峙");
+    expect(cuts[0]?.textContent).not.toContain("生成或选择素材");
+    expect(cuts[0]?.textContent).not.toContain("草稿");
+    expect(cuts[1]?.textContent).toContain("修车摊夜谈");
+    expect(cuts[1]?.textContent).toContain("2 项提醒");
+    expect(cuts[1]?.textContent).not.toContain("已采用成片");
+
+    const secondRow = cuts[1]!.querySelector<HTMLButtonElement>(".comic-cut-row")!;
+    act(() => { secondRow.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); });
+    const detailPop = document.body.querySelector(".comic-cut-detail-popover");
+    expect(detailPop?.textContent).toContain("修车摊夜谈");
+    expect(detailPop?.textContent).toContain("已采用成片");
+    expect(detailPop?.textContent).toContain("采用 v1");
+    expect(detailPop?.textContent).toContain("00:04");
+
+    const secondAlert = cuts[1]!.querySelector<HTMLElement>(".comic-pill-trigger")!;
+    act(() => { secondAlert.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); });
+    expect(document.body.querySelector(".comic-cut-detail-popover")).toBeNull();
+    const issuePop = document.body.querySelector(".comic-issue-popover");
+    expect(issuePop?.textContent).toContain("陈叔");
+    act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(document.body.querySelector(".comic-issue-popover")).toBeNull();
+
+    const searchInput = sbZh.querySelector<HTMLInputElement>('input[aria-label="搜索分镜"]')!;
+    const setSearch = async (val: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(searchInput, val);
+        searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+    await setSearch("修车摊");
+    expect(sbZh.querySelectorAll(".comic-cut")).toHaveLength(1);
+    expect(sbZh.querySelector(".comic-filmstrip-search-count")?.textContent).toBe("1/2");
+
+    await setSearch("02");
+    expect(sbZh.querySelectorAll(".comic-cut")).toHaveLength(1);
+    expect(sbZh.querySelector(".comic-cut-title")?.textContent).toBe("修车摊夜谈");
+
+    await setSearch("钥匙");
+    expect(sbZh.querySelectorAll(".comic-cut")).toHaveLength(1);
+    expect(sbZh.querySelector(".comic-cut-title")?.textContent).toBe("修车摊夜谈");
+
+    await setSearch("不存在的台词");
+    expect(sbZh.querySelectorAll(".comic-cut")).toHaveLength(0);
+    expect(sbZh.querySelector(".comic-filmstrip-empty")?.textContent).toContain("没有匹配的分镜");
+    const clearBtn = sbZh.querySelector<HTMLButtonElement>(".comic-filmstrip-empty button")!;
+    await act(async () => { clearBtn.click(); });
+    expect(sbZh.querySelectorAll(".comic-cut")).toHaveLength(2);
+
+    const jumpButtons = [...sbZh.querySelectorAll<HTMLButtonElement>(".comic-editor-jumpbar button")];
+    expect(jumpButtons.map(btn => btn.textContent)).toEqual(["基础设置", "镜头1", "台词1", "出镜人物1", "素材引用0"]);
+
+    expect(sbZh.querySelector('.comic-element-group[data-kind="cast"]')?.classList.contains("is-empty")).toBe(false);
+    expect(sbZh.querySelector('.comic-element-group[data-kind="scene"]')?.classList.contains("is-empty")).toBe(true);
+
+    const addSceneBtn = sbZh.querySelector<HTMLButtonElement>('.comic-element-group[data-kind="scene"] .comic-element-add')!;
+    await act(async () => { addSceneBtn.click(); });
+    expect(sbZh.querySelector(".comic-clip-editor .comic-track-picker")).not.toBeNull();
+
+    const addRefBtn = sbZh.querySelector<HTMLButtonElement>(".comic-refs-card .comic-panel-actions button")!;
+    await act(async () => { addRefBtn.click(); });
+    expect(sbZh.querySelector<HTMLDetailsElement>("details.comic-video-references")?.open).toBe(true);
+
+    act(() => root?.unmount());
+    document.body.replaceChildren();
+
+    const sbEn = await mount(createElement(Storyboard, {
+      dramaTitle: "Rainy Store",
+      series,
+      clips: [clip],
+      cast: [castMember],
+      drafts: { [clipId]: { draft: clip.draft } },
+      disabled: false,
+      locked: false,
+      selected: clipId,
+      select: vi.fn(),
+      edit: vi.fn(),
+      add: vi.fn(),
+      copy: vi.fn(),
+      remove: vi.fn(),
+      reorder: vi.fn(),
+    }), "en");
+    const enJump = [...sbEn.querySelectorAll<HTMLButtonElement>(".comic-editor-jumpbar button")];
+    expect(enJump.map(btn => btn.textContent)).toEqual(["Basics", "Shots1", "Dialogue1", "On-screen person1", "Materials0"]);
+    expect(sbEn.querySelector<HTMLInputElement>('input[aria-label="Search clips"]')).not.toBeNull();
+
+    act(() => root?.unmount());
+    document.body.replaceChildren();
+
+    const missingCastClip: ComicDramaClip = {
+      ...clip,
+      draft: { ...clip.draft, cast: [] },
+    };
+    const detail: ComicDramaDetail = {
+      series,
+      clips: [missingCastClip],
+      script: null,
+      cast: [castMember],
+    };
+    vi.spyOn(comicDramaApi, "get").mockResolvedValue(detail);
+    vi.spyOn(comicDramaApi, "open").mockResolvedValue(detail);
+    vi.spyOn(comicDramaApi, "currentSummary").mockResolvedValue({ seriesId, summary: null });
+    vi.spyOn(comicDramaApi, "currentDrama").mockResolvedValue({ seriesId, dramaId: null, drama: null, episodeCount: 1, castCount: 1 });
+    vi.spyOn(comicDirectorApi, "state").mockResolvedValue({ conversationId: null, proposals: [] });
+    vi.spyOn(api, "getManagedBalance").mockResolvedValue({ balance: 0, totalUsed: 0, totalRecharged: 0, usedRatio: 0 });
+    vi.spyOn(comicGenerationApi, "costRate").mockResolvedValue({ usdToCnyRate: 7 });
+    vi.spyOn(comicGenerationApi, "creditPauses").mockResolvedValue([]);
+    vi.spyOn(comicGenerationApi, "videos").mockResolvedValue([]);
+
+    const wsHost = await mount(createElement(ComicDramaWorkspace, {
+      user: { id: uuid(1009), name: "User", username: null, phone: null, apiKeys: [], activeKeyIndex: 0 },
+      pathname: "/comic-drama/series/" + seriesId,
+      active: true,
+      models: [],
+      navigate: vi.fn(),
+      replacePath: vi.fn(),
+      onOpenAssistant: vi.fn(),
+      onOpenDigitalEmployee: vi.fn(),
+      onLogout: vi.fn(),
+    }), "zh");
+
+    const addCastFromDrawer = [...wsHost.querySelectorAll<HTMLButtonElement>(".comic-clip-inspector .comic-issue-banner button")]
+      .find(btn => btn.textContent?.includes("一键加入出镜"));
+    expect(addCastFromDrawer).toBeTruthy();
+    await act(async () => { addCastFromDrawer!.click(); });
+    expect(wsHost.querySelectorAll(".comic-clip-editor .comic-cast-row")).toHaveLength(1);
+    expect(wsHost.querySelector(".comic-clip-inspector .comic-issue-banner")?.textContent ?? "").not.toContain("林夏");
   });
 });

@@ -5501,29 +5501,25 @@ ul.comic-version-list pre {
   background: var(--bg);
 }
 
-.comic-character-filter-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 14px;
-}
-
-.comic-character-filter-bar .comic-history-controls {
-  margin-bottom: 0;
-  flex: 1;
-}
-
-.comic-character-drama-filter {
+.comic-history-controls > label.comic-character-drama-filter {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: none;
   font-size: 0.85rem;
   color: var(--text-secondary);
 }
 
-.comic-character-drama-filter select {
-  min-width: 150px;
+.comic-history-controls > label.comic-character-drama-filter > span {
+  white-space: nowrap;
+}
+
+.comic-history-controls > label.comic-character-drama-filter > select {
+  width: auto;
+  min-width: 140px;
+  max-width: 220px;
 }
 
 .comic-drama-origin-tag {

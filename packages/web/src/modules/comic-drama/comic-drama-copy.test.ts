@@ -457,6 +457,15 @@ describe("comic-drama error copy and trilingual i18n coverage", () => {
       "表情管理",
       "当前选中",
       "点击下方按钮生成首帧或视频",
+      "分镜设置",
+      "基础设置",
+      "素材引用",
+      "快速定位",
+      "搜索分镜",
+      "搜索分镜编号、场景或台词…",
+      "清空搜索",
+      "没有匹配的分镜",
+      "更多操作",
     ];
     for (const key of requiredKeys) {
       expect(messages[key]?.en).toBeTruthy();

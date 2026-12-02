@@ -254,8 +254,13 @@ export function LibraryPagination({ page, more, change }: { page: number; more: 
   </div>;
 }
 
-export function LibrarySearch({ query, search, archived, onArchived, placeholder }: {
-  query: string; search: (value: string) => void; archived: boolean; onArchived: (value: boolean) => void; placeholder?: string;
+export function LibrarySearch({ query, search, archived, onArchived, placeholder, children }: {
+  query: string;
+  search: (value: string) => void;
+  archived: boolean;
+  onArchived: (value: boolean) => void;
+  placeholder?: string;
+  children?: ReactNode;
 }) {
   const { t } = useI18n();
   const label = placeholder ?? t("搜索名称或标签");
@@ -265,6 +270,7 @@ export function LibrarySearch({ query, search, archived, onArchived, placeholder
   }}>
     <input key={query} aria-label={label} name="query" defaultValue={query} maxLength={120} placeholder={label} />
     <button>{t("搜索")}</button>
+    {children}
     <label><input type="checkbox" checked={archived} onChange={event => onArchived(event.target.checked)} />{t("已归档")}</label>
   </form>;
 }

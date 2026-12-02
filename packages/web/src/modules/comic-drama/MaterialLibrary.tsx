@@ -10,7 +10,8 @@ import { MaterialImageGeneration } from "./MaterialImageGeneration.js";
 import { ComicVoiceLibrary } from "./ComicVoiceLibrary.js";
 
 export const comicMaterialLabels = { scene: "场景", prop: "道具", sound: "音效", music: "背景音乐", other: "其他" } as const;
-const materialTabs = ["scene", "prop", "voice", "sound", "music", "other"] as const;
+const materialTabs = ["scene", "prop", "voice", "sound", "music", "other", "tasks"] as const;
+type MaterialTab = (typeof materialTabs)[number];
 const images = "image/jpeg,image/png,image/webp";
 const audio = ".mp3,.wav,audio/mpeg,audio/wav";
 const options = {
@@ -29,7 +30,7 @@ const isImageMaterial = (material: ComicMaterial): material is ComicMaterial & {
 export function MaterialLibrary({ initialVoiceTab = false }: { initialVoiceTab?: boolean } = {}) {
   const { locale, t } = useI18n();
   const [kind, setKind] = useState<ComicMaterialKind>("scene");
-  const [voiceTab, setVoiceTab] = useState(initialVoiceTab);
+  const [tab, setTab] = useState<MaterialTab>(initialVoiceTab ? "voice" : "scene");
   const [query, setQuery] = useState("");
   const [archived, setArchived] = useState(false);
   const [page, setPage] = useState(1);
@@ -45,51 +46,66 @@ export function MaterialLibrary({ initialVoiceTab = false }: { initialVoiceTab?:
   const generation = useGenerationHistory(comicGenerationApi.materialTakes, 5_000, 0, {
     shouldPoll: data => hasActiveComicTakes(data),
   });
+  const taskCount = generation.current?.length ?? 0;
   const readyKey = generation.current?.filter(take => take.state === "ready").map(take => take.id).join(",");
   useEffect(() => { if (readyKey) setRefresh(value => value + 1); }, [readyKey]);
   useEffect(() => {
-    if (voiceTab) return;
+    if (tab === "voice" || tab === "tasks") return;
     const controller = new AbortController();
     setList(null);
     void comicLibraryApi.materials({ kind, query, archived: String(archived), page: String(page) }, controller.signal).then(rows => {
       if (!controller.signal.aborted) setList(rows);
     }).catch(() => { if (!controller.signal.aborted) setList("error"); });
     return () => controller.abort();
-  }, [kind, query, archived, page, refresh, voiceTab]);
+  }, [kind, query, archived, page, refresh, tab]);
   const versions = useCallback((signal: AbortSignal) => versionId ?
     comicLibraryApi.materialVersions(versionId, signal) : Promise.resolve([]), [versionId]);
   const tabs = <nav className="comic-steps" aria-label={t("素材分类")}>
     {materialTabs.map(value => value === "voice" ? (
-      <button key={value} type="button" aria-pressed={voiceTab} onClick={() => setVoiceTab(true)}>{t("人物配音")}</button>
+      <button key={value} type="button" aria-pressed={tab === "voice"} onClick={() => setTab("voice")}>{t("人物配音")}</button>
+    ) : value === "tasks" ? (
+      <button key={value} type="button" aria-pressed={tab === "tasks"} onClick={() => setTab("tasks")}>
+        <span>{t("素材图片任务")}</span>
+        {taskCount > 0 && <small className="comic-step-badge">{taskCount}</small>}
+      </button>
     ) : (
-      <button key={value} type="button" aria-pressed={!voiceTab && kind === value} onClick={() => {
-        setVoiceTab(false);
+      <button key={value} type="button" aria-pressed={tab === value} onClick={() => {
+        setTab(value);
         setKind(value);
         setPage(1);
       }}>{t(comicMaterialLabels[value])}</button>
     ))}
   </nav>;
 
-  if (voiceTab) return <ComicVoiceLibrary tabs={tabs} />;
+  if (tab === "voice") return <ComicVoiceLibrary tabs={tabs} />;
 
   return <>
     <header className="comic-heading comic-material-heading"><h1>{t("素材库")}</h1>
       <div className="comic-actions">
-        {isImageKind(kind) && !archived && <button type="button" onClick={() => setGenerating({ kind })}>{t("生成素材图片")}</button>}
+        {tab !== "tasks" && isImageKind(kind) && !archived && (
+          <button type="button" onClick={() => setGenerating({ kind })}>{t("生成素材图片")}</button>
+        )}
         <button className="primary" onClick={() => setUploading("new")}>＋ {t("上传素材")}</button>
       </div>
     </header>
     {tabs}
+    {tab === "tasks" ? (
+      <section className="comic-edit-card">
+        <header>
+          <h2>{t("素材图片任务")}</h2>
+          <button type="button" onClick={generation.refresh}>{t(generation.failed ? "重新读取" : "刷新")}</button>
+        </header>
+        {generation.failed && <p className="comic-error" role="alert">{t("读取失败")}</p>}
+        {!generation.current && !generation.failed ? <p role="status">{t("加载中…")}</p> :
+          generation.current && generation.current.length === 0 ? <div className="comic-empty">{t("暂无素材图片任务")}</div> :
+          generation.current ? <ul className="comic-generation-status-list">{generation.current.map(take => <li key={take.id}>
+            <strong>{take.materialName}</strong><ComicTakeStatus take={take} />
+            <ImageTakeActions take={take} refreshed={generation.refresh} />
+          </li>)}</ul> : null}
+      </section>
+    ) : <>
     <LibrarySearch query={query} search={value => { setQuery(value); setPage(1); }} archived={archived}
       onArchived={value => { setArchived(value); setPage(1); }} />
-    {(!!generation.current?.length || generation.failed) && <details className="comic-edit-card">
-      <summary>{t("素材图片任务")}</summary>
-      {generation.failed && <button type="button" onClick={generation.refresh}>{t("重新读取")}</button>}
-      <ul className="comic-generation-status-list">{generation.current?.map(take => <li key={take.id}>
-        <strong>{take.materialName}</strong><ComicTakeStatus take={take} />
-        <ImageTakeActions take={take} refreshed={generation.refresh} />
-      </li>)}</ul>
-    </details>}
     {error && <p className="comic-error" role="alert">{t(error)}</p>}
     {list === "error" ? <button onClick={reload}>{t("重新读取")}</button> : list ? <>
       {list.entries.length === 0 && <div className="comic-empty">{t("暂无匹配的素材")}</div>}
@@ -122,6 +138,7 @@ export function MaterialLibrary({ initialVoiceTab = false }: { initialVoiceTab?:
       </article>)}</div>
       <LibraryPagination page={page} more={list.more} change={setPage} />
     </> : <p role="status">{t("加载中…")}</p>}
+    </>}
     {editing && <LibraryDialog title={t("编辑素材")} submitLabel={t("保存")} close={() => setEditing(null)} save={async form => {
       await comicLibraryApi.editMaterial(editing.id, {
         name: String(form.get("name") ?? "").trim(),
@@ -137,7 +154,7 @@ export function MaterialLibrary({ initialVoiceTab = false }: { initialVoiceTab?:
     </LibraryDialog>}
     {uploading && <MaterialUpload initialKind={kind} material={uploading === "new" ? undefined : uploading}
       close={() => setUploading(null)} done={nextKind => {
-        if (uploading === "new") { setKind(nextKind); setArchived(false); setQuery(""); setPage(1); }
+        if (uploading === "new") { setTab(nextKind); setKind(nextKind); setArchived(false); setQuery(""); setPage(1); }
         reload();
       }} />}
     {versionId && <MediaVersions list={versions} close={() => setVersionId(null)} />}

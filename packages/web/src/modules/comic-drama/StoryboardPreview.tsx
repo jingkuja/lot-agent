@@ -25,7 +25,7 @@ export function StoryboardMonitor({
   videoModelLabel?: string;
   previewKind?: MonitorPreviewKind;
   onPreviewKindChange?: (kind: "keyframe" | "video") => void;
-  edit: () => void;
+  edit?: () => void;
   generate?: () => void;
   onGenerateMode?: (videoMode: boolean) => void;
   onEnhanceClip?: () => void;
@@ -65,7 +65,7 @@ export function StoryboardMonitor({
             </button>
           </div>
         )}
-        <button type="button" onClick={edit}><EditPencilIcon size={14} />{t("编辑分镜")}</button>
+        {edit && <button type="button" onClick={edit}><EditPencilIcon size={14} />{t("编辑分镜")}</button>}
         {onEnhanceClip && !locked && (
           <button type="button" onClick={onEnhanceClip}><SparklesIcon size={14} />{t("AI 增强")}</button>
         )}
@@ -105,7 +105,7 @@ export function StoryboardMonitor({
       </div>
     </div>
     <footer className="comic-monitor-footer">
-      <span>{statusLabel}{audioModeLabel ? ` · ${audioModeLabel}` : ""}</span>
+      <span>{audioModeLabel || statusLabel}</span>
       <span>
         {[aspectRatio, t("{0} 秒", [durationSec]), videoModelLabel].filter(Boolean).join(" · ")}
       </span>
@@ -233,9 +233,10 @@ export function StoryboardReferences({
       </summary>
       <div className="comic-element-groups">
         {elementGroups.map(({ key, label, entries, Icon, portrait, emptyText, chips }) => (
-          <section key={key} className="comic-element-group" data-kind={key}>
+          <section key={key} className={entries.length === 0 ? "comic-element-group is-empty" : "comic-element-group"} data-kind={key}>
             <div className="comic-element-group-head">
               <h3><Icon size={14} /><span>{label}</span><small>{entries.length}</small></h3>
+              {entries.length === 0 && <span className="comic-element-empty">{emptyText}</span>}
               {!locked && (
                 <button
                   type="button"
@@ -247,9 +248,7 @@ export function StoryboardReferences({
                 </button>
               )}
             </div>
-            {entries.length === 0 ? (
-              <p className="comic-element-empty">{emptyText}</p>
-            ) : chips ? (
+            {entries.length === 0 ? null : chips ? (
               <div className="comic-element-chips">
                 {entries.map(entry => (
                   <span key={entry.id} className="comic-element-chip" title={entry.name}>
