@@ -3,7 +3,7 @@ import React, { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  comicSystemDictionary,
+  COMIC_DRAMA_OUTLINE_MAX_CHARS, comicSystemDictionary,
   type ComicCastChange, type ComicDirectorProposal, type ComicDramaClip, type ComicDramaDetail, type ComicDramaEpisodeBrief, type ComicDramaSeries,
   type ComicDramaTreeListing, type ComicDramaView, type ComicImageTake, type ComicSeriesCast,
 } from "@lot-agent/core/comic-drama";
@@ -837,6 +837,89 @@ describe("3-tier drama -> episode -> clip workspace UI", () => {
     expect(epHost.textContent).toContain("《雨夜便利店》");
     expect(epHost.textContent).toContain("自动带入全剧角色（3 名）");
     expect(epHost.textContent).not.toContain("新建整部剧集");
+  });
+
+  it("imports a TXT or DOCX outline, auto-saves it, and lets the user restore the original", async () => {
+    vi.useFakeTimers();
+    try {
+      const drama: ComicDramaView["drama"] = {
+        id: uuid(100), title: "Rainy Night", synopsis: "", outline: "Original outline", scriptContent: "Original script",
+        styleKey: "thick_painting", aspectRatio: "9:16", videoModel: "doubao-seedance-2-0", revision: 1, archivedAt: null,
+      };
+      const importedOutline = "雨".repeat(COMIC_DRAMA_OUTLINE_MAX_CHARS - 1);
+      const fileImport = vi.spyOn(comicDramaApi, "importDramaFile")
+        .mockRejectedValueOnce(new ApiClientError("invalid file", 400, "DIRECTOR_FILE_INVALID"))
+        .mockResolvedValueOnce({ text: "Imported outline", truncated: false })
+        .mockResolvedValueOnce({ text: importedOutline + "🌧", truncated: false });
+      const save = vi.spyOn(comicDramaApi, "saveDramaOutline").mockImplementation(async (_id, outline, revision) => ({
+        ...drama, outline, revision: revision + 1,
+      }));
+      const scriptSave = vi.spyOn(comicDramaApi, "saveDramaScript");
+      vi.spyOn(comicLibraryApi, "dictionary").mockResolvedValue([]);
+      function HubFixture() {
+        const [view, setView] = React.useState<ComicDramaView>({ drama, episodes: [], cast: [] });
+        return createElement(DramaHub, {
+          view,
+          busy: false,
+          onUpdated: setView,
+          onReload: vi.fn(async () => {}),
+          onEditDrama: vi.fn(),
+          onAddEpisode: vi.fn(),
+          onOpenEpisode: vi.fn(),
+          onDeriveEpisode: vi.fn(async () => true),
+          onChangeEpisode: vi.fn(async () => true),
+          onOpenHistory: vi.fn(),
+          onOpenCharacters: vi.fn(),
+        });
+      }
+      const host = await mount(createElement(HubFixture), "en");
+      const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+      const outline = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Drama outline"]')!;
+      const button = (label: string) => [...host.querySelectorAll("button")].find(node => node.textContent === label)!;
+      const selectFile = (file: File) => act(async () => {
+        const transfer = new DataTransfer();
+        transfer.items.add(file);
+        input.files = transfer.files;
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      const autosave = () => act(async () => { await vi.advanceTimersByTimeAsync(650); });
+
+      const openPicker = vi.spyOn(input, "click").mockImplementation(() => {});
+      act(() => button("Import TXT / DOCX").click());
+      expect(openPicker).toHaveBeenCalledOnce();
+      expect(input.accept).toContain(".txt,.docx");
+      await selectFile(new File(["invalid"], "outline.pdf"));
+      expect(fileImport).not.toHaveBeenCalled();
+      expect(host.querySelector('[role="alert"]')?.textContent).toBe("Choose a TXT or DOCX outline file.");
+
+      await selectFile(new File(["invalid"], "outline.docx"));
+      expect(host.querySelector('[role="alert"]')?.textContent).toContain("Couldn't read the outline");
+      expect(outline.value).toBe(drama.outline);
+      expect(save).not.toHaveBeenCalled();
+
+      const txt = new File(["Imported outline"], "outline.txt");
+      await selectFile(txt);
+      expect(fileImport).toHaveBeenLastCalledWith(drama.id, txt, expect.any(AbortSignal));
+      expect(outline.value).toBe("Imported outline");
+      await autosave();
+      expect(save).toHaveBeenLastCalledWith(drama.id, "Imported outline", 1);
+
+      const docx = new File(["docx"], "outline.DOCX");
+      await selectFile(docx);
+      expect(fileImport).toHaveBeenLastCalledWith(drama.id, docx, expect.any(AbortSignal));
+      expect(outline.value).toBe(importedOutline);
+      expect(host.querySelector('.comic-drama-editor [role="status"]')?.textContent).toContain("20,000");
+      await autosave();
+      expect(save).toHaveBeenLastCalledWith(drama.id, importedOutline, 2);
+
+      act(() => button("Undo import").click());
+      expect(outline.value).toBe("Imported outline");
+      await autosave();
+      expect(save).toHaveBeenLastCalledWith(drama.id, "Imported outline", 3);
+      expect(scriptSave).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("supports DramaHub AI outline polish, CastPanel quick character creation with drama attribution, AI script modal, and jump-to-task focus", async () => {

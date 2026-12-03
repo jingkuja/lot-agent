@@ -41,7 +41,7 @@ export const comicDramaApi = {
     request<ComicStylePolishResult>("/comic-drama/styles/polish", {
       method: "POST", body: JSON.stringify(input), signal,
     }),
-  importDramaScript: (id: string, file: File, signal?: AbortSignal) => request<ComicScriptImport>(
+  importDramaFile: (id: string, file: File, signal?: AbortSignal) => request<ComicScriptImport>(
     `${dramaPath(id)}/import`,
     {
       method: "POST",

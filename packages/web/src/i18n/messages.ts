@@ -5608,6 +5608,18 @@ export const messages: Record<string, { en: string; id: string }> = {
   "编辑剧目设置": {"en": "Drama settings", "id": "Pengaturan drama"},
   "全剧筹备步骤": {"en": "Drama preparation steps", "id": "Tahap persiapan drama"},
   "全剧大纲": {"en": "Drama outline", "id": "Garis besar serial"},
+  "请选择 TXT 或 DOCX 大纲文件": {"en": "Choose a TXT or DOCX outline file.", "id": "Pilih berkas garis besar TXT atau DOCX."},
+  "大纲文件最大为 2 MB": {"en": "Outline files can be up to 2 MB.", "id": "Ukuran maksimum berkas garis besar adalah 2 MB."},
+  "无法读取大纲，请检查文件格式和正文": {
+    "en": "Couldn't read the outline. Check the file format and make sure it contains text.",
+    "id": "Garis besar tidak dapat dibaca. Periksa format dan pastikan berkas berisi teks.",
+  },
+  "大纲正文已导入": {"en": "Outline imported", "id": "Garis besar diimpor"},
+  "大纲已截取前 20,000 个字符，请检查内容": {
+    "en": "Only the first 20,000 characters were imported. Please review the outline.",
+    "id": "Hanya 20.000 karakter pertama yang diimpor. Periksa kembali garis besar.",
+  },
+  "撤销导入": {"en": "Undo import", "id": "Urungkan impor"},
   "先明确整部戏的世界观、主线冲突、核心人物弧光和分集规划。": {
     "en": "Define the worldbuilding, central conflict, character arcs, and episode plan for the whole series.",
     "id": "Tentukan dunia cerita, konflik utama, perkembangan karakter, dan rencana episode untuk seluruh serial.",

@@ -22,7 +22,14 @@ const statusLabels: Record<ComicDramaSeriesStatus, string> = {
   exported: "已导出",
 };
 
-type SaveIssue = { kind: "conflict" | "failed"; field: "outline" | "script" };
+type DramaTextField = "outline" | "script";
+type SaveIssue = { kind: "conflict" | "failed"; field: DramaTextField };
+
+const outlineFileErrors: Record<string, string> = {
+  DIRECTOR_FILE_TYPE: "请选择 TXT 或 DOCX 大纲文件",
+  DIRECTOR_FILE_TOO_LARGE: "大纲文件最大为 2 MB",
+  DIRECTOR_FILE_INVALID: "无法读取大纲，请检查文件格式和正文",
+};
 
 function defaultEpisodeCount(outline: string, existingEpisodes: number): number {
   const match = /共\s*(\d{1,2})\s*集/.exec(outline) ?? /\b(\d{1,2})\s*episodes?\b/i.exec(outline);
@@ -64,11 +71,13 @@ export function DramaHub({
   const [issue, setIssue] = useState<SaveIssue | null>(null);
   const [importNote, setImportNote] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
-  const [importing, setImporting] = useState(false);
+  const [outlineImportNote, setOutlineImportNote] = useState<string | null>(null);
+  const [outlineImportError, setOutlineImportError] = useState<string | null>(null);
+  const [importing, setImporting] = useState<DramaTextField | null>(null);
   const [polishingOutline, setPolishingOutline] = useState(false);
   const [outlineAiError, setOutlineAiError] = useState<string | null>(null);
   const [polishedOutline, setPolishedOutline] = useState<string | null>(null);
-  const [outlineUndo, setOutlineUndo] = useState<string | null>(null);
+  const [outlineUndo, setOutlineUndo] = useState<{ text: string; source: "polish" | "import" } | null>(null);
   const [scriptGenOpen, setScriptGenOpen] = useState(false);
   const [generatedScriptPreview, setGeneratedScriptPreview] = useState<{ script: string; truncated: boolean } | null>(null);
   const [scriptUndo, setScriptUndo] = useState<string | null>(null);
@@ -84,6 +93,7 @@ export function DramaHub({
   issueRef.current = issue;
   const inFlight = useRef<Promise<boolean> | null>(null);
   const polishAbort = useRef<AbortController | null>(null);
+  const importAbort = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const dirty = outlineDraft !== null || scriptDraft !== null;
@@ -91,13 +101,14 @@ export function DramaHub({
   const scriptValue = scriptDraft ?? drama.scriptContent ?? "";
 
   useEffect(() => {
-    polishAbort.current?.abort();
-    polishAbort.current = null;
     setOutlineDraft(null);
     setScriptDraft(null);
     setIssue(null);
     setImportNote(null);
     setImportError(null);
+    setOutlineImportNote(null);
+    setOutlineImportError(null);
+    setImporting(null);
     setPolishingOutline(false);
     setOutlineAiError(null);
     setPolishedOutline(null);
@@ -106,9 +117,13 @@ export function DramaHub({
     setGeneratedScriptPreview(null);
     setScriptUndo(null);
     setTab(initialTab ?? "outline");
+    return () => {
+      polishAbort.current?.abort();
+      polishAbort.current = null;
+      importAbort.current?.abort();
+      importAbort.current = null;
+    };
   }, [drama.id, initialTab]);
-
-  useEffect(() => () => polishAbort.current?.abort(), []);
 
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
@@ -128,7 +143,7 @@ export function DramaHub({
     setSaving(true);
     setIssue(null);
     const runSave = async () => {
-      let currentField: "outline" | "script" = "outline";
+      let currentField: DramaTextField = "outline";
       try {
         while (outlineRef.current !== null || scriptRef.current !== null) {
           const cur = viewRef.current;
@@ -201,31 +216,76 @@ export function DramaHub({
     }
   };
 
-  const handleImportFile = async (file: File) => {
-    setImportError(null);
-    setImportNote(null);
+  const handleImportFile = async (field: DramaTextField, file: File) => {
+    if (locked || importAbort.current || (field === "outline" && polishingOutline)) return;
+    const isOutline = field === "outline";
+    const setError = isOutline ? setOutlineImportError : setImportError;
+    const setNote = isOutline ? setOutlineImportNote : setImportNote;
+    setError(null);
+    setNote(null);
     if (!/\.(txt|docx)$/i.test(file.name)) {
-      setImportError(t("请选择 TXT 或 DOCX 剧本文件"));
+      setError(t(isOutline ? outlineFileErrors.DIRECTOR_FILE_TYPE! : "请选择 TXT 或 DOCX 剧本文件"));
       return;
     }
     if (file.size > COMIC_SCRIPT_FILE_BYTES) {
-      setImportError(t("剧本文件最大为 2 MB"));
+      setError(t(isOutline ? outlineFileErrors.DIRECTOR_FILE_TOO_LARGE! : "剧本文件最大为 2 MB"));
       return;
     }
-    setImporting(true);
+    const controller = new AbortController();
+    importAbort.current = controller;
+    setImporting(field);
     try {
-      const result = await comicDramaApi.importDramaScript(drama.id, file);
-      setScriptDraft(result.text);
-      setImportNote(t(result.truncated ? "已截取前 50,000 个字符，请检查内容" : "文件正文已载入并自动保存"));
+      const result = await comicDramaApi.importDramaFile(drama.id, file, controller.signal);
+      if (controller.signal.aborted) return;
+      if (isOutline) {
+        const truncated = result.truncated || result.text.length > COMIC_DRAMA_OUTLINE_MAX_CHARS;
+        const text = result.text.slice(0, COMIC_DRAMA_OUTLINE_MAX_CHARS).replace(/[\uD800-\uDBFF]$/u, "");
+        setOutlineUndo({ text: outlineRef.current ?? viewRef.current.drama.outline ?? "", source: "import" });
+        setOutlineDraft(text);
+        setPolishedOutline(null);
+        setOutlineAiError(null);
+        setNote(t(truncated ? "大纲已截取前 20,000 个字符，请检查内容" : "大纲正文已导入"));
+      } else {
+        setScriptDraft(result.text);
+        setNote(t(result.truncated ? "已截取前 50,000 个字符，请检查内容" : "文件正文已载入并自动保存"));
+      }
     } catch (error) {
-      setImportError(t(comicDirectorError(error)));
+      if (controller.signal.aborted) return;
+      const message = isOutline && error instanceof ApiClientError && error.code ? outlineFileErrors[error.code] : undefined;
+      setError(t(message ?? comicDirectorError(error)));
     } finally {
-      setImporting(false);
+      if (importAbort.current === controller) {
+        importAbort.current = null;
+        setImporting(null);
+      }
     }
   };
 
+  const renderFileImport = (field: DramaTextField) => !locked && (
+    <>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".txt,.docx,text/plain"
+        className="comic-hidden-file"
+        onChange={event => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file) void handleImportFile(field, file);
+        }}
+      />
+      <button
+        type="button"
+        disabled={importing !== null || (field === "outline" && polishingOutline)}
+        onClick={() => fileInputRef.current?.click()}
+      >
+        {t(importing === field ? "导入中…" : "导入 TXT / DOCX")}
+      </button>
+    </>
+  );
+
   const handlePolishOutline = async () => {
-    if (polishingOutline || !outlineValue.trim()) return;
+    if (polishingOutline || importing === "outline" || !outlineValue.trim()) return;
     polishAbort.current?.abort();
     const controller = new AbortController();
     polishAbort.current = controller;
@@ -322,6 +382,8 @@ export function DramaHub({
             <button type="button" onClick={() => {
               setOutlineDraft(null);
               setScriptDraft(null);
+              setOutlineImportNote(null);
+              setOutlineUndo(null);
               setIssue(null);
               void onReload();
             }}>{t("放弃本地改动并载入")}</button>
@@ -352,15 +414,20 @@ export function DramaHub({
               <h2>{t("全剧大纲")}</h2>
               <small>{t("先明确整部戏的世界观、主线冲突、核心人物弧光和分集规划。")}</small>
             </div>
-            <small>{outlineValue.length} / {COMIC_DRAMA_OUTLINE_MAX_CHARS}</small>
+            <div className="comic-actions">
+              <small>{outlineValue.length} / {COMIC_DRAMA_OUTLINE_MAX_CHARS}</small>
+              {renderFileImport("outline")}
+            </div>
           </header>
+          {outlineImportNote && <small className="comic-generation-note" role="status">{outlineImportNote}</small>}
+          {outlineImportError && <p className="comic-error" role="alert">{outlineImportError}</p>}
           <label className="comic-sr-label">
             <span>{t("全剧大纲")}</span>
             <textarea
               aria-label={t("全剧大纲")}
               rows={14}
               maxLength={COMIC_DRAMA_OUTLINE_MAX_CHARS}
-              disabled={locked}
+              disabled={locked || importing === "outline"}
               value={outlineValue}
               placeholder={t("写下整部戏的故事主线、世界观设定、核心冲突，以及第 1 集到结局的节奏规划…")}
               onChange={event => setOutlineDraft(event.target.value)}
@@ -385,16 +452,17 @@ export function DramaHub({
                 <button
                   type="button"
                   className="primary"
-                  disabled={locked || !polishedOutline.trim()}
+                  disabled={locked || importing === "outline" || !polishedOutline.trim()}
                   onClick={() => {
-                    setOutlineUndo(outlineValue);
+                    setOutlineUndo({ text: outlineValue, source: "polish" });
                     setOutlineDraft(polishedOutline);
+                    setOutlineImportNote(null);
                     setPolishedOutline(null);
                   }}
                 >
                   {t("采用润色结果")}
                 </button>
-                <button type="button" disabled={locked || polishingOutline} onClick={() => void handlePolishOutline()}>
+                <button type="button" disabled={locked || polishingOutline || importing === "outline"} onClick={() => void handlePolishOutline()}>
                   {t("重新润色")}
                 </button>
                 <button type="button" onClick={() => setPolishedOutline(null)}>{t("放弃")}</button>
@@ -407,7 +475,7 @@ export function DramaHub({
                 <button
                   type="button"
                   className="comic-ai-button"
-                  disabled={!outlineValue.trim() || polishingOutline}
+                  disabled={!outlineValue.trim() || polishingOutline || importing === "outline"}
                   onClick={() => void handlePolishOutline()}
                 >
                   <SparklesIcon size={14} />
@@ -429,12 +497,14 @@ export function DramaHub({
               {!locked && outlineUndo !== null && (
                 <button
                   type="button"
+                  disabled={importing === "outline"}
                   onClick={() => {
-                    setOutlineDraft(outlineUndo);
+                    setOutlineDraft(outlineUndo.text);
+                    if (outlineUndo.source === "import") setOutlineImportNote(null);
                     setOutlineUndo(null);
                   }}
                 >
-                  {t("撤销润色")}
+                  {t(outlineUndo.source === "import" ? "撤销导入" : "撤销润色")}
                 </button>
               )}
             </div>
@@ -484,35 +554,20 @@ export function DramaHub({
             <div className="comic-actions">
               <small>{scriptValue.length} / {COMIC_DRAMA_SCRIPT_MAX_CHARS}</small>
               {!locked && (
-                <>
-                  <button
-                    type="button"
-                    className="comic-ai-button"
-                    disabled={importing}
-                    onClick={() => {
-                      setImportError(null);
-                      setScriptGenOpen(true);
-                    }}
-                  >
-                    <SparklesIcon size={14} />
-                    <span>{t("AI 生成剧本")}</span>
-                  </button>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept=".txt,.docx,text/plain"
-                    className="comic-hidden-file"
-                    onChange={event => {
-                      const file = event.target.files?.[0];
-                      event.target.value = "";
-                      if (file) void handleImportFile(file);
-                    }}
-                  />
-                  <button type="button" disabled={importing} onClick={() => fileInputRef.current?.click()}>
-                    {t(importing ? "导入中…" : "导入 TXT / DOCX")}
-                  </button>
-                </>
+                <button
+                  type="button"
+                  className="comic-ai-button"
+                  disabled={importing === "script"}
+                  onClick={() => {
+                    setImportError(null);
+                    setScriptGenOpen(true);
+                  }}
+                >
+                  <SparklesIcon size={14} />
+                  <span>{t("AI 生成剧本")}</span>
+                </button>
               )}
+              {renderFileImport("script")}
             </div>
           </header>
           {importNote && <small className="comic-generation-note" role="status">{importNote}</small>}
