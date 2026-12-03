@@ -2,7 +2,7 @@ import type { PosterFields, PosterStyle, PosterTemplate } from "@lot-agent/core/
 import { DesktopWorkspace, DesktopWorkspaceBar, DesktopApprovalCards } from "./DesktopWorkspace.js";
 import { useDesktopWorkspace } from "../hooks/useDesktopWorkspace.js";
 import { useI18n } from "../i18n/index.js";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MarketingVideoStudio } from "../modules/marketing-video/MarketingVideoStudio.js";
 import { DigitalPresenterStudio } from "../modules/digital-presenter/DigitalPresenterStudio.js";
 import { GenerationCard } from "./GenerationCard.js";
@@ -174,7 +174,9 @@ export function ChatPanel({
   const { t } = useI18n();
   const desktopControl = useDesktopWorkspace(activeConversationId, !readOnly && agent?.id === "general");
   const pendingApprovalId = desktopControl.state?.approvals[0]?.id;
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesRef = useRef<HTMLDivElement>(null);
+  const followLatestRef = useRef(true);
+  const scrollConversationRef = useRef(activeConversationId);
   const inputRef = useRef<InputBoxHandle>(null);
 
   // While streaming, the assistant bubble only enters the list once its first
@@ -186,9 +188,21 @@ export function ChatPanel({
   const awaitingResponse =
     isStreaming && (!last || last.role === "user" || last.role === "tool");
 
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, awaitingResponse, pendingApprovalId]);
+  useLayoutEffect(() => {
+    const list = messagesRef.current;
+    if (scrollConversationRef.current !== activeConversationId || !list) {
+      followLatestRef.current = true;
+      scrollConversationRef.current = activeConversationId;
+    }
+    if (list && followLatestRef.current) list.scrollTop = list.scrollHeight;
+  }, [activeConversationId, messages, awaitingResponse, pendingApprovalId]);
+
+  const handleSend = useCallback<ChatPanelProps["onSend"]>((...args) => {
+    followLatestRef.current = true;
+    const list = messagesRef.current;
+    if (list) list.scrollTop = list.scrollHeight;
+    return onSend(...args);
+  }, [onSend]);
 
   // Only show regenerate on the last completed assistant message
   const lastAssistantIdx = [...messages]
@@ -284,7 +298,7 @@ export function ChatPanel({
             attachment={attachment}
             onAttachmentConsumed={onAttachmentConsumed}
             onDraftChange={onDraftChange}
-            onSend={onSend}
+            onSend={handleSend}
             onStop={onStop}
           />
         </>
@@ -297,7 +311,7 @@ export function ChatPanel({
           attachment={attachment}
           onAttachmentConsumed={onAttachmentConsumed}
           onManageKnowledge={onManageKnowledge}
-          onSend={onSend}
+          onSend={handleSend}
           onStop={onStop}
           disabled={isStreaming}
           autoFocus={isEmpty}
@@ -377,7 +391,14 @@ export function ChatPanel({
   return (
     <div className={emptyMedia ? "chat-panel chat-panel--empty" : "chat-panel"}>
       {emptyMedia && <LandscapeBackdrop className="chat-empty-landscape" />}
-      {!emptyMedia && <div className="chat-messages">
+      {!emptyMedia && <div
+        className="chat-messages"
+        ref={messagesRef}
+        onScroll={({ currentTarget: list }) => {
+          // scrollTop can be fractional even though scrollHeight and clientHeight are rounded.
+          followLatestRef.current = list.scrollHeight - list.scrollTop - list.clientHeight <= 2;
+        }}
+      >
         {messages.map((msg, i) => {
           const hasInteractive =
             msg.role === "assistant" &&
@@ -397,7 +418,7 @@ export function ChatPanel({
                 msg.id === lastAssistantId && !isStreaming && !lastTurnHasMedia ? onRegenerate : undefined
               }
               onSelectForPreview={onSelectForPreview}
-              onQuickReply={isStreaming || readOnly ? undefined : (text) => { void onSend(text, []); }}
+              onQuickReply={isStreaming || readOnly ? undefined : (text) => { void handleSend(text, []); }}
               askAnswer={askAnswer}
               askInteractive={hasInteractive && askAnswer === undefined && !isStreaming}
               failedToolNames={failedTools}
@@ -423,7 +444,6 @@ export function ChatPanel({
           </div>
         )}
         <DesktopApprovalCards control={desktopControl} />
-        <div ref={messagesEndRef} />
       </div>}
       <div className={emptyMedia ? "chat-empty-hero" : "chat-composer"}>
         {emptyMedia && emptyGreeting}
