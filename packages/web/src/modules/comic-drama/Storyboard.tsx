@@ -145,6 +145,7 @@ export function Storyboard({
   const resolvedEpisodeTitle = series?.title ?? "";
   const clip = clips.find(entry => entry.id === selected) ?? clips[0];
   const activeDraft = clip ? (drafts[clip.id]?.draft ?? clip.draft) : null;
+  const hasEpisodeDialogue = clips.some(item => (drafts[item.id]?.draft ?? item.draft).lines.some(line => line.text.trim()));
   const activeClipId = clip?.id;
   const videoModelLabel = comicVideoModel(series?.videoModel)?.label ?? series?.videoModel ?? undefined;
   const activeAudioMode = activeDraft ? resolveComicClipAudioMode(activeDraft.videoInputs) : undefined;
@@ -542,7 +543,7 @@ export function Storyboard({
                   {onPreTtsSeries && !locked && (
                     <button
                       type="button"
-                      disabled={disabled || preTtsSeriesBusy || !clips.some(c => c.draft.lines.some(l => l.text.trim()))}
+                      disabled={disabled || preTtsSeriesBusy || !hasEpisodeDialogue}
                       onClick={() => void onPreTtsSeries()}
                     >
                       {t(preTtsSeriesBusy ? "全集预合成中…" : "全集预合成定轴")}
@@ -561,6 +562,11 @@ export function Storyboard({
                   <button type="button" disabled={disabled} onClick={() => add(clip.id)}>{t("在后面插入")}</button>
                 </div>
               </header>
+              {(onPreTtsClip || onPreTtsSeries) && !locked && hasEpisodeDialogue && (
+                <small>{t(
+                  "已有角色未绑定配音时，AI 会按角色资料生成并绑定音色。匹配不到角色时，会根据填写的说话人、台词和分镜生成临时音色。",
+                )}</small>
+              )}
               {(preTtsNotice || preTtsError) && (
                 <div className={preTtsError ? "comic-error" : "comic-compat-box"} role={preTtsError ? "alert" : "status"}>
                   <small>{preTtsError ? t(preTtsError) : preTtsNotice}</small>

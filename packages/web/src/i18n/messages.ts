@@ -6308,6 +6308,20 @@ export const messages: Record<string, { en: string; id: string }> = {
     "en": "Pre-TTS done: measured speech ({0}s) + cushion exceeds the model shot limit; split lines or pick a longer model.",
     "id": "Pra-TTS selesai: suara ({0} dtk) + jeda melampaui batas klip model; pecah dialog atau ganti model.",
   },
+  "已有角色未绑定配音时，AI 会按角色资料生成并绑定音色。匹配不到角色时，会根据填写的说话人、台词和分镜生成临时音色。": {
+    en: "AI designs and binds a voice for characters without one. For unmatched speakers, it designs a temporary voice from the speaker, dialogue, and scene.",
+    id: "AI mendesain dan menautkan suara untuk karakter yang belum memilikinya. Untuk pembicara yang tidak cocok, AI membuat suara sementara dari nama, dialog, dan adegan.",
+  },
+  "AI 音色正在部署，请稍后重新预合成": {
+    en: "The AI voice is being deployed. Try pre-synthesis again shortly.", id: "Suara AI sedang disiapkan. Coba prapembuatan suara lagi nanti.",
+  },
+  "AI 音色生成失败，请重新预合成": {
+    en: "The AI voice could not be created. Try pre-synthesis again.", id: "Suara AI gagal dibuat. Coba prapembuatan suara lagi.",
+  },
+  "没有可用的文字模型来设计配音音色": {
+    en: "No text model is available to design a voice.", id: "Tidak ada model teks yang tersedia untuk mendesain suara.",
+  },
+  "分镜 {0}：{1}": { en: "Shot {0}: {1}", id: "Adegan {0}: {1}" },
   "分镜 {0} 预合成定轴完成：实测语音 {1} 秒，已锁定分镜 {2} 秒（复用缓存 {3} / 新合成 {4}）。": {
     "en": "Clip {0} Pre-TTS locked: {1}s speech -> {2}s clip ({3} cached / {4} new).",
     "id": "Pra-TTS klip {0} terkunci: suara {1} dtk -> klip {2} dtk ({3} tembolok / {4} baru).",

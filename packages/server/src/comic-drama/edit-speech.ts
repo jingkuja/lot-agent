@@ -21,6 +21,7 @@ import { ComicLibraryError, libraryMissing, libraryTransaction, type ComicQuery 
 import { insertComicMedia } from "./library-repository.js";
 import type { ComicMediaLibrary } from "./media-library.js";
 import { assertPreTtsAudioTools, stitchComicPreTtsWav } from "./pre-tts-audio.js";
+import type { ComicPreTtsVoices } from "./pre-tts-voices.js";
 import { DEFAULT_TTS_MODEL } from "../models/media-defaults.js";
 import type { ComicVoiceAccess, ComicVoices } from "./voices.js";
 
@@ -40,6 +41,7 @@ export type ComicSpeechDeps = {
   presetModel?: string;
   ownerSpeech(owner: string): Promise<SpeechProvider | null>;
   libraryVoices?: Pick<ComicVoices, "ready" | "choices">;
+  preTtsVoices?: Pick<ComicPreTtsVoices, "forClip">;
   clones?: {
     list(owner: string): Promise<{ id: string; title: string }[]>;
     ready(owner: string, itemId: string): Promise<CloneVoice>;
@@ -138,9 +140,9 @@ export class ComicEditSpeech {
     return this.linesForClip(owner, edit.sources.find(source => source.takeId === item.takeId)?.clipId ?? null);
   }
 
-  private async resolve(owner: string, scope: ComicSpeechRequest["voice"]) {
+  private async resolve(owner: string, scope: ComicSpeechRequest["voice"], temporary = false) {
     if (scope.kind === "library") {
-      const voice = await this.readyLibraryVoice(owner, scope.voiceId, "active");
+      const voice = await this.readyLibraryVoice(owner, scope.voiceId, temporary ? "temporary" : "active");
       return { voice, version: null, clone: false };
     }
     const binding = scope.kind === "character" ? await this.binding(owner, scope.characterId) : undefined;
@@ -833,6 +835,7 @@ export class ComicEditSpeech {
       characters: context.characters,
       lines: spokenLines,
     };
+    const selectVoice = await this.deps.preTtsVoices?.forClip(owner, seriesId, context.draft, spokenLines, signal, accepting ?? (() => {}));
 
     const leadMs = fields.leadMs ?? COMIC_PRE_TTS_DEFAULT_LEAD_MS;
     const tailMs = fields.tailMs ?? COMIC_PRE_TTS_DEFAULT_TAIL_MS;
@@ -848,10 +851,11 @@ export class ComicEditSpeech {
       const entry = spokenLines[index];
       const text = entry.text.trim();
       const release = options?.releaseLineId === entry.id ? options : undefined;
-      const scope = release?.overrideVoice
-        ?? this.resolveLineVoiceScope(entry.speaker, clipLinesStub, fallbackPreset) ?? fields.fallbackVoice ?? null;
+      const selected = !release?.overrideVoice ? await selectVoice?.(index, fields.fallbackVoice) : undefined;
+      const scope = release?.overrideVoice ?? selected?.scope
+        ?? this.resolveLineVoiceScope(entry.speaker, clipLinesStub, fallbackPreset) ?? fields.fallbackVoice;
       if (!scope) throw new ComicLibraryError("EDIT_VOICE_UNAVAILABLE", 404);
-      const { voice, version, clone } = await this.resolve(owner, scope);
+      const { voice, version, clone } = await this.resolve(owner, scope, selected?.temporary);
       const instructions = entry.emotionKey
         ? emotions.find(item => item.key === entry.emotionKey)?.labels.en
         : undefined;
@@ -1083,15 +1087,12 @@ export class ComicEditSpeech {
       } catch (error) {
         if (signal.aborted) throw error;
         failedCount += 1;
-        const errorCode = error instanceof ComicLibraryError
-          ? error.code
-          : error instanceof Error ? error.message : "EDIT_SPEECH_UNAVAILABLE";
+        const errorCode = error instanceof ComicLibraryError ? error.code : "EDIT_SPEECH_UNAVAILABLE";
         items.push({
           clipId: target.id,
           ordinal: target.ordinal,
           status: "failed",
           errorCode,
-          errorMessage: error instanceof Error ? error.message : String(error),
         });
       }
     }

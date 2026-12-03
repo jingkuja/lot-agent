@@ -91,6 +91,7 @@ import { createComicRenderRoutes } from "./comic-drama/render-routes.js";
 import { startComicTempCleanup } from "./comic-drama/temp-cleanup.js";
 import { ComicDirector, createComicDirectorExtension } from "./comic-drama/director-agent.js";
 import { createComicDirectorLlmResolver, createComicDirectorModelPolicy } from "./comic-drama/director-model.js";
+import { ComicPreTtsVoices } from "./comic-drama/pre-tts-voices.js";
 import { ComicLibraryError } from "./comic-drama/library-db.js";
 import { PgComicDirector } from "./comic-drama/director-repository.js";
 import { createComicDirectorRoutes } from "./comic-drama/director-routes.js";
@@ -556,6 +557,7 @@ async function main() {
     const speech = new ComicEditSpeech(service.db.pool, edits, comicMedia, {
       presetModel: speechModel,
       libraryVoices,
+      preTtsVoices: new ComicPreTtsVoices(service.db.pool, libraryVoices, resolveComicDirectorLlm),
       ownerSpeech: async owner => {
         const apiKey = await service.db.getUserApiKey(owner, service.managedKeysEnabled);
         return apiKey ? new OpenAISpeechProvider({ apiKey, headers: gatewayModelHeaders(),

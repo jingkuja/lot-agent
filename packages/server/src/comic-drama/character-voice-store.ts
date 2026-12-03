@@ -33,7 +33,7 @@ export async function writeComicCharacterVoice(db: ComicQuery, owner: string, ch
 export async function bindComicCharacterDesignVoice(db: ComicQuery, owner: string, character: string, voiceId: string) {
   const config = loadTwinVoiceConfig();
   const ready = config.apiKey && (await db.query(`SELECT 1 FROM lot_comic_drama.cd_voices
-    WHERE owner_id=$1 AND id=$2 AND kind='design' AND status='OK' AND archived_at IS NULL AND credential_scope=$3 FOR SHARE`,
+    WHERE owner_id=$1 AND id=$2 AND kind='design' AND status='OK' AND NOT temporary AND archived_at IS NULL AND credential_scope=$3 FOR SHARE`,
   [owner, voiceId, comicVoiceCredentialScope(config)])).rowCount;
   if (!ready) throw new ComicLibraryError("EDIT_VOICE_UNAVAILABLE", 404);
   await writeComicCharacterVoice(db, owner, character, { kind: "library", voiceId }, null);

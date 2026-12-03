@@ -610,6 +610,14 @@ export function ComicDramaWorkspace({
           res.exceededMaxCount > 0 ? `，${t("{0} 镜超时长上限", [res.exceededMaxCount])}` : "",
         ],
       ));
+      if (res.failedCount > 0) {
+        const failures = res.items.filter(item => item.status === "failed").map(item => {
+          const code = item.errorCode ?? "EDIT_SPEECH_UNAVAILABLE";
+          const message = editError(new ApiClientError(code, 503, code));
+          return t("分镜 {0}：{1}", [item.ordinal, t(message)]);
+        });
+        setPreTtsError(failures.join(" / "));
+      }
     } catch (reason) {
       setPreTtsError(editError(reason));
     } finally {
