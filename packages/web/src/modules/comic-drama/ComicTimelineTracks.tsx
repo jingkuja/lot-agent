@@ -1,15 +1,19 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import {
-  comicOverlayTracks, comicTimelineOverflow, layoutComicTimeline, type ComicEditAudioSource, type ComicEditSource,
-  type ComicLibraryPage, type ComicMaterial, type ComicTimeline,
+  useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
+  type KeyboardEvent, type PointerEvent, type WheelEvent,
+} from "react";
+import {
+  comicOverlayTracks, comicTimelineOverflow, comicTimelineSchema, layoutComicTimeline,
+  type ComicEditAudioSource, type ComicEditSource, type ComicLibraryPage, type ComicMaterial, type ComicTimeline,
 } from "@lot-agent/core/comic-drama";
 import { useI18n } from "../../i18n/index.js";
 import { MediaPreview } from "./LibraryParts.js";
 import { comicLibraryApi } from "./library-api.js";
 import {
   collectSnapTargets, computeRulerTicks, countLinkedSubtitles, fixAllTimelineOverflows, fixOverlayOverflow,
-  formatTimelineSec, getOverlayItemTitle, getTrackShiftBounds, moveOverlayItem, resizeOverlayItem,
-  shiftOverlayTrack, snapEdgeMs, snapTimelineMs,
+  formatNleTimecode, formatTimelineSec, getOverlayItemTitle, getTrackShiftBounds, moveOverlayItem,
+  resizeOverlayItem, shiftOverlayTrack, snapEdgeMs, snapTimelineMs, splitTimelineAtPlayhead, trimVideoClip,
+  type OverlayTrack,
 } from "./timeline-ops.js";
 
 type Overlay = typeof comicOverlayTracks[number];
@@ -17,16 +21,17 @@ type Track = "video" | Overlay;
 type Audio = ComicTimeline["voice"][number];
 type Subtitle = ComicTimeline["subtitles"][number];
 type Anchor = Audio["anchor"];
-type Selection = { track: Overlay; id: string };
+export type OverlaySelection = { track: Overlay; id: string };
 type ShiftPanel = { track: Overlay; scope: "all" | "from_selected" };
 
 type DragSession = {
   kind: "move" | "resize-start" | "resize-end";
-  track: Overlay;
+  track: Track;
   itemId: string;
   pointerId: number;
   originX: number;
   laneWidth: number;
+  initialTotalMs: number;
   initialStartMs: number;
   initialEndMs: number;
   currentStartMs: number;
@@ -34,8 +39,8 @@ type DragSession = {
   deltaMs: number;
   snapLineMs: number | null;
   activated: boolean;
+  cancelled?: true;
   sourceDurationMs?: number;
-  linkedSubIds: Set<string>;
 };
 
 const tracks: Track[] = ["video", ...comicOverlayTracks];
@@ -60,7 +65,8 @@ function stack(items: ReturnType<typeof layoutComicTimeline>[Track]) {
     ends[lane] = item.endMs;
     return { ...item, lane };
   });
-  return { lanes, rows: Math.max(1, ends.length) };
+  // Keep the captured clip in the same DOM position as its time and lane change.
+  return { lanes: lanes.sort((a, b) => a.index - b.index), rows: Math.max(1, ends.length) };
 }
 
 function tryCapture(target: HTMLElement, pointerId: number) {
@@ -74,19 +80,43 @@ function tryRelease(target: HTMLElement, pointerId: number) {
 }
 
 export function ComicTimelineTracks({
-  timeline, videoSources, audioSources, audioNames = {}, selectedVideo, positionMs, seek, selectVideo, update, disabled,
-  canUndo = false, canRedo = false, onUndo, onRedo, onInteractingChange, onPreviewTemp,
+  id, timeline, videoSources, audioSources, audioNames = {}, selectedVideo, selectedOverlay, onSelectOverlay,
+  positionMs, seek, selectVideo, update, disabled,
+  canUndo = false, canRedo = false, onUndo, onRedo,
+  onInteractingChange, onPreviewTimelineChange, onPreviewTemp, splitSignal = 0,
 }: {
-  timeline: ComicTimeline; videoSources: ComicEditSource[]; audioSources: ComicEditAudioSource[];
-  audioNames?: Readonly<Record<string, string>>; selectedVideo?: string;
-  positionMs: number; seek: (ms: number) => void; selectVideo: (id: string) => void;
-  update: (timeline: ComicTimeline) => void; disabled: boolean;
-  canUndo?: boolean; canRedo?: boolean; onUndo?: () => void; onRedo?: () => void;
-  onInteractingChange?: (interacting: boolean) => void; onPreviewTemp?: () => void;
+  id?: string;
+  timeline: ComicTimeline;
+  videoSources: ComicEditSource[];
+  audioSources: ComicEditAudioSource[];
+  audioNames?: Readonly<Record<string, string>>;
+  selectedVideo?: string;
+  selectedOverlay?: OverlaySelection;
+  onSelectOverlay?: (selection: OverlaySelection | undefined) => void;
+  positionMs: number;
+  seek: (ms: number) => void;
+  selectVideo: (id: string) => void;
+  update: (timeline: ComicTimeline) => void;
+  disabled: boolean;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  onInteractingChange?: (interacting: boolean) => void;
+  onPreviewTimelineChange?: (timeline: ComicTimeline | null) => void;
+  onPreviewTemp?: () => void;
+  splitSignal?: number;
 }) {
   const { t } = useI18n();
-  const [selection, setSelection] = useState<Selection>();
+  const [internalSelection, setInternalSelection] = useState<OverlaySelection>();
+  const selection = onSelectOverlay ? selectedOverlay : internalSelection;
+  const setSelection = useCallback((next: OverlaySelection | undefined) => {
+    if (onSelectOverlay) onSelectOverlay(next);
+    else setInternalSelection(next);
+  }, [onSelectOverlay]);
+
   const [picker, setPicker] = useState<"music" | "sfx">();
+  const [captionStyleOpen, setCaptionStyleOpen] = useState(false);
   const [added, setAdded] = useState<ComicEditAudioSource[]>([]);
   const [pickedNames, setPickedNames] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState("");
@@ -97,35 +127,196 @@ export function ComicTimelineTracks({
   const [shiftPanel, setShiftPanel] = useState<ShiftPanel | null>(null);
   const [shiftSeconds, setShiftSeconds] = useState("2");
   const [drag, setDrag] = useState<DragSession | null>(null);
-  const [scrubbing, setScrubbing] = useState(false);
+  const [liveDraftItem, setLiveDraftItem] = useState<{ track: Overlay; item: Audio | Subtitle } | null>(null);
+  const scrubPointerRef = useRef<number | null>(null);
   const suppressClickRef = useRef(false);
   const viewportRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => () => onInteractingChange?.(false), [onInteractingChange]);
+  useEffect(() => () => {
+    onInteractingChange?.(false);
+    onPreviewTimelineChange?.(null);
+  }, [onInteractingChange, onPreviewTimelineChange]);
+
+  useEffect(() => {
+    setLiveDraftItem(null);
+  }, [selection?.id, selection?.track, timeline]);
 
   const zoom = zoomLevels[zoomIndex] ?? 1;
-  const layout = layoutComicTimeline(timeline);
+  const layout = useMemo(() => layoutComicTimeline(timeline), [timeline]);
   const total = Math.max(1, layout.durationMs);
   const playhead = Math.min(positionMs, layout.durationMs);
-  const overflow = new Set(comicTimelineOverflow(timeline));
+  const overflow = useMemo(() => new Set(comicTimelineOverflow(timeline)), [timeline]);
+  const mergedAudioSources = useMemo(() => [...audioSources, ...added], [added, audioSources]);
+  const mergedAudioNames = useMemo(() => ({ ...audioNames, ...pickedNames }), [audioNames, pickedNames]);
+  const audioDurationsMap = useMemo(
+    () => new Map(mergedAudioSources.map(src => [src.id, src.durationMs])),
+    [mergedAudioSources],
+  );
+
+  const dragEdit = useMemo(() => {
+    if (!drag?.activated || disabled) return null;
+    if (drag.track === "video") {
+      const edge = drag.kind === "resize-start" ? "start" : "end";
+      const trimmed = trimVideoClip(timeline, drag.itemId, edge, drag.deltaMs);
+      return {
+        timeline: trimmed.timeline,
+        appliedDeltaMs: drag.deltaMs,
+        linkedCount: 0,
+        previewMs: trimmed.previewMs,
+        videoInMs: trimmed.inMs,
+        videoOutMs: trimmed.outMs,
+      };
+    }
+    if (drag.kind === "move") {
+      const moved = moveOverlayItem(timeline, drag.track, drag.itemId, drag.currentStartMs, { linkSubtitles });
+      return { ...moved, previewMs: moved.newStartMs };
+    }
+    const edge = drag.kind === "resize-start" ? "start" : "end";
+    const target = edge === "start" ? drag.currentStartMs : drag.currentEndMs;
+    return {
+      timeline: resizeOverlayItem(timeline, drag.track, drag.itemId, edge, target, drag.sourceDurationMs),
+      appliedDeltaMs: 0,
+      linkedCount: 0,
+      previewMs: edge === "start" ? drag.currentStartMs : Math.max(drag.currentStartMs, drag.currentEndMs - 1),
+    };
+  }, [disabled, drag, linkSubtitles, timeline]);
+
+  const liveInspectorTimeline = useMemo(() => {
+    if (!liveDraftItem || disabled) return null;
+    const candidate: ComicTimeline = liveDraftItem.track === "subtitles"
+      ? {
+        ...timeline,
+        subtitles: timeline.subtitles.map(entry => (
+          entry.id === liveDraftItem.item.id ? (liveDraftItem.item as Subtitle) : entry
+        )),
+      }
+      : {
+        ...timeline,
+        [liveDraftItem.track]: timeline[liveDraftItem.track].map(entry => (
+          entry.id === liveDraftItem.item.id ? (liveDraftItem.item as Audio) : entry
+        )),
+      };
+    const parsed = comicTimelineSchema.safeParse(candidate);
+    return parsed.success ? parsed.data : null;
+  }, [disabled, liveDraftItem, timeline]);
+
+  const activePreviewTimeline = dragEdit?.timeline ?? liveInspectorTimeline ?? null;
+  const displayTimeline = activePreviewTimeline ?? timeline;
+  const displayLayout = useMemo(() => layoutComicTimeline(displayTimeline), [displayTimeline]);
+  const displayTotal = Math.max(1, displayLayout.durationMs);
+
+  useLayoutEffect(() => {
+    onPreviewTimelineChange?.(activePreviewTimeline);
+  }, [activePreviewTimeline, onPreviewTimelineChange]);
+
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp || zoom <= 1 || !displayLayout.durationMs || drag || scrubPointerRef.current !== null) return;
+    const innerWidth = vp.scrollWidth;
+    const viewWidth = vp.clientWidth;
+    if (innerWidth <= viewWidth || viewWidth <= 0) return;
+    const ratio = Math.max(0, Math.min(1, playhead / displayLayout.durationMs));
+    const headX = ratio * innerWidth;
+    const margin = viewWidth * 0.15;
+    if (headX < vp.scrollLeft + margin) {
+      vp.scrollLeft = Math.max(0, headX - margin);
+    } else if (headX > vp.scrollLeft + viewWidth - margin) {
+      vp.scrollLeft = Math.min(innerWidth - viewWidth, headX - viewWidth + margin);
+    }
+  }, [displayLayout.durationMs, drag, playhead, zoom]);
+
   const selected = selection && timeline[selection.track].find(item => item.id === selection.id);
   const selectedIndex = selection && selected
     ? timeline[selection.track].findIndex(item => item.id === selected.id)
     : -1;
   const selectedPlacement = selection && selectedIndex >= 0 ? layout[selection.track][selectedIndex] : undefined;
   const selectedAudio = selected && "mediaId" in selected ? selected : undefined;
-  const mergedAudioSources = [...audioSources, ...added];
-  const mergedAudioNames = { ...audioNames, ...pickedNames };
   const length = selectedAudio && mergedAudioSources.find(source => source.id === selectedAudio.mediaId)?.durationMs;
   const hasVoiceOrSub = timeline.voice.length > 0 || timeline.subtitles.length > 0;
-  const rulerTicks = computeRulerTicks(layout.durationMs, zoom);
-  const cutMarkersMs = layout.video.slice(1).map(clip => clip.startMs);
+  const rulerTicks = computeRulerTicks(displayLayout.durationMs, zoom);
+  const cutMarkersMs = displayLayout.video.slice(1).map(clip => clip.startMs);
 
-  const choose = (track: Track, id: string, startMs: number) => {
+  const splitTarget = selected ? selection : undefined;
+  const canSplit = useMemo(() => {
+    if (!layout.durationMs || playhead <= 0 || playhead >= layout.durationMs) return false;
+    const target = splitTarget ?? (selectedVideo ? { track: "video" as const, id: selectedVideo } : undefined);
+    return splitTimelineAtPlayhead(timeline, playhead, target, {
+      makeId: () => "00000000-0000-4000-8000-000000000000",
+      audioDurations: audioDurationsMap,
+    }) !== null;
+  }, [audioDurationsMap, layout.durationMs, playhead, selectedVideo, splitTarget, timeline]);
+
+  const handleSplitAtPlayhead = useCallback(() => {
+    if (disabled || !layout.durationMs) return;
+    const target = splitTarget ?? (selectedVideo ? { track: "video" as const, id: selectedVideo } : undefined);
+    const result = splitTimelineAtPlayhead(timeline, playhead, target, { audioDurations: audioDurationsMap });
+    if (!result) {
+      setTrackNotice(t("请将播放头移至片段或轨道条目中间位置再分割"));
+      return;
+    }
+    const valid = comicTimelineSchema.safeParse(result.timeline);
+    if (!valid.success) {
+      setTrackNotice(t("当前位置无法分割，请避开转场交叠区"));
+      return;
+    }
+    update(valid.data);
     setFormError("");
-    if (track === "video") { setSelection(undefined); selectVideo(id); }
-    else setSelection({ track, id });
-    seek(startMs);
+    if (result.track === "video") {
+      setSelection(undefined);
+      selectVideo(result.rightId);
+      setTrackNotice(t("已在 {0} 处将视频片段一分为二", [formatTimelineSec(playhead)]));
+    } else {
+      setSelection({ track: result.track, id: result.rightId });
+      setTrackNotice(t("已在 {0} 处分割{1}", [formatTimelineSec(playhead), t(names[result.track])]));
+    }
+  }, [audioDurationsMap, disabled, layout.durationMs, playhead, selectVideo, setSelection, splitTarget, t, timeline, update]);
+
+  const lastSplitSignalRef = useRef(splitSignal);
+  useEffect(() => {
+    if (splitSignal !== lastSplitSignalRef.current) {
+      lastSplitSignalRef.current = splitSignal;
+      handleSplitAtPlayhead();
+    }
+  }, [handleSplitAtPlayhead, splitSignal]);
+
+  const deleteSelectedOverlay = useCallback(() => {
+    if (disabled || !selection || !selected) return;
+    update({
+      ...timeline,
+      [selection.track]: timeline[selection.track].filter(item => item.id !== selected.id),
+    });
+    setSelection(undefined);
+    setLiveDraftItem(null);
+    setTrackNotice(t("已从{0}移除所选条目", [t(names[selection.track])]));
+  }, [disabled, selected, selection, setSelection, t, timeline, update]);
+
+  const choose = (track: Track, id: string, seekTargetMs: number) => {
+    setFormError("");
+    setLiveDraftItem(null);
+    if (track === "video") {
+      setSelection(undefined);
+      selectVideo(id);
+    } else {
+      setSelection({ track, id });
+    }
+    seek(seekTargetMs);
+  };
+
+  const resolveClickSeekMs = (
+    laneEl: HTMLElement | null,
+    clientX: number,
+    startMs: number,
+    endMs: number,
+  ): number => {
+    if (laneEl) {
+      const rect = laneEl.getBoundingClientRect();
+      if (rect.width > 0 && clientX > rect.left && clientX <= rect.right) {
+        const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+        const raw = Math.round(ratio * total);
+        return Math.max(startMs, Math.min(Math.max(startMs, endMs - 1), raw));
+      }
+    }
+    return Math.min(startMs, layout.durationMs);
   };
 
   const replace = (edit: Audio | Subtitle) => {
@@ -141,6 +332,7 @@ export function ComicTimelineTracks({
     } else if (!("mediaId" in edit) && track === "subtitles") {
       update({ ...timeline, subtitles: timeline.subtitles.map(item => item.id === edit.id ? edit : item) });
     }
+    setLiveDraftItem(null);
     setFormError("");
   };
 
@@ -179,7 +371,7 @@ export function ComicTimelineTracks({
   };
 
   const itemTitle = (track: Track, index: number) =>
-    getOverlayItemTitle(timeline, track, index, videoSources, mergedAudioNames, t);
+    getOverlayItemTitle(displayTimeline, track, index, videoSources, mergedAudioNames, t);
 
   const applyNudge = (track: Overlay, itemId: string, targetStartMs: number) => {
     const result = moveOverlayItem(timeline, track, itemId, targetStartMs, { linkSubtitles });
@@ -189,6 +381,7 @@ export function ComicTimelineTracks({
       setTrackNotice(t("已到达时间线边界，无法继续移动"));
       return;
     }
+    seek(result.newStartMs);
     const dir = result.appliedDeltaMs > 0 ? "+" : "";
     const deltaText = `${dir}${roundSec(result.appliedDeltaMs)}s`;
     if (result.linkedCount > 0) {
@@ -225,51 +418,88 @@ export function ComicTimelineTracks({
   };
 
   const seekAtPointer = (el: HTMLElement, clientX: number) => {
-    if (!layout.durationMs) return;
+    if (!displayLayout.durationMs) return;
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0) return;
     const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-    seek(Math.round(ratio * layout.durationMs));
+    seek(Math.round(ratio * displayLayout.durationMs));
+  };
+
+  const beginScrub = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || drag || scrubPointerRef.current !== null || !displayLayout.durationMs) return;
+    tryCapture(event.currentTarget, event.pointerId);
+    scrubPointerRef.current = event.pointerId;
+    onInteractingChange?.(true);
+    seekAtPointer(event.currentTarget, event.clientX);
+  };
+
+  const moveScrub = (event: PointerEvent<HTMLDivElement>) => {
+    if (scrubPointerRef.current === event.pointerId) {
+      seekAtPointer(event.currentTarget, event.clientX);
+    }
+  };
+
+  const endScrub = (event: PointerEvent<HTMLDivElement>) => {
+    if (scrubPointerRef.current !== event.pointerId) return;
+    scrubPointerRef.current = null;
+    tryRelease(event.currentTarget, event.pointerId);
+    onInteractingChange?.(false);
   };
 
   const beginClipDrag = (
-    event: ReactPointerEvent<HTMLElement>,
+    event: PointerEvent<HTMLElement>,
     kind: DragSession["kind"],
-    track: Overlay,
+    track: Track,
     itemId: string,
     startMs: number,
     endMs: number,
   ) => {
-    if (disabled || !layout.durationMs || event.button !== 0) return;
+    if (disabled || drag || scrubPointerRef.current !== null || !layout.durationMs || event.button !== 0) return;
     if (kind !== "move") event.stopPropagation();
     const laneEl = event.currentTarget.closest(".comic-track-lane") as HTMLElement | null;
     const laneWidth = laneEl?.getBoundingClientRect().width ?? 0;
     if (laneWidth <= 0) return;
-    const item = timeline[track].find(entry => entry.id === itemId);
+    const item = track === "video"
+      ? undefined
+      : timeline[track].find(entry => entry.id === itemId);
     const sourceDurationMs = item && "mediaId" in item
       ? mergedAudioSources.find(src => src.id === item.mediaId)?.durationMs
       : undefined;
-    const linkedSubIds = new Set<string>();
-    if (kind === "move" && track === "voice" && linkSubtitles && item && "lineId" in item && item.lineId) {
-      for (const sub of timeline.subtitles) {
-        if (sub.lineId === item.lineId) linkedSubIds.add(sub.id);
-      }
-    }
     tryCapture(event.currentTarget, event.pointerId);
     setDrag({
       kind, track, itemId, pointerId: event.pointerId, originX: event.clientX, laneWidth,
-      initialStartMs: startMs, initialEndMs: endMs, currentStartMs: startMs, currentEndMs: endMs,
-      deltaMs: 0, snapLineMs: null, activated: false, sourceDurationMs, linkedSubIds,
+      initialTotalMs: total, initialStartMs: startMs, initialEndMs: endMs,
+      currentStartMs: startMs, currentEndMs: endMs,
+      deltaMs: 0, snapLineMs: null, activated: false, sourceDurationMs,
     });
   };
 
-  const moveClipDrag = (event: ReactPointerEvent<HTMLElement>) => {
-    if (!drag || event.pointerId !== drag.pointerId) return;
+  const moveClipDrag = (event: PointerEvent<HTMLElement>) => {
+    if (disabled || !drag || drag.cancelled || event.pointerId !== drag.pointerId) return;
     const dx = event.clientX - drag.originX;
     if (!drag.activated && Math.abs(dx) < 4) return;
     if (!drag.activated) onInteractingChange?.(true);
-    const rawDeltaMs = Math.round((dx / drag.laneWidth) * total);
-    const snapThresholdMs = Math.max(80, Math.round((10 / drag.laneWidth) * total));
+    const rawDeltaMs = Math.round((dx / drag.laneWidth) * drag.initialTotalMs);
+
+    if (drag.track === "video") {
+      const edge = drag.kind === "resize-start" ? "start" : "end";
+      const trimmed = trimVideoClip(timeline, drag.itemId, edge, rawDeltaMs);
+      const nextLayout = layoutComicTimeline(trimmed.timeline);
+      const vIdx = timeline.video.findIndex(v => v.id === drag.itemId);
+      const placed = vIdx >= 0 ? nextLayout.video[vIdx] : undefined;
+      setDrag({
+        ...drag,
+        activated: true,
+        currentStartMs: placed?.startMs ?? drag.initialStartMs,
+        currentEndMs: placed?.endMs ?? drag.initialEndMs,
+        deltaMs: rawDeltaMs,
+        snapLineMs: null,
+      });
+      seek(trimmed.previewMs);
+      return;
+    }
+
+    const snapThresholdMs = Math.max(80, Math.round((10 / drag.laneWidth) * drag.initialTotalMs));
     const targets = snapEnabled
       ? collectSnapTargets(timeline, layout, playhead, drag.track, new Set([drag.itemId]))
       : [];
@@ -291,6 +521,7 @@ export function ComicTimelineTracks({
         deltaMs: snapped.startMs - drag.initialStartMs,
         snapLineMs: snapped.snapLineMs,
       });
+      seek(snapped.startMs);
       return;
     }
 
@@ -313,6 +544,7 @@ export function ComicTimelineTracks({
         deltaMs: snapped.ms - drag.initialEndMs,
         snapLineMs: snapped.snapLineMs,
       });
+      seek(Math.max(drag.initialStartMs, snapped.ms - 1));
       return;
     }
 
@@ -331,49 +563,79 @@ export function ComicTimelineTracks({
       deltaMs: snapped.ms - drag.initialStartMs,
       snapLineMs: snapped.snapLineMs,
     });
+    seek(snapped.ms);
   };
 
-  const endClipDrag = (event: ReactPointerEvent<HTMLElement>, commit: boolean) => {
+  const endClipDrag = (event: PointerEvent<HTMLElement>, commit: boolean) => {
     if (!drag || event.pointerId !== drag.pointerId) return;
     tryRelease(event.currentTarget, event.pointerId);
     const finished = drag;
     setDrag(null);
     if (finished.activated) onInteractingChange?.(false);
-    if (!commit || !finished.activated) return;
+    if (!commit || (!dragEdit && !finished.cancelled)) return;
 
     suppressClickRef.current = true;
     setTimeout(() => { suppressClickRef.current = false; }, 0);
-    setSelection({ track: finished.track, id: finished.itemId });
+    if (!dragEdit) return;
     setFormError("");
-    if (finished.kind === "move") {
-      const res = moveOverlayItem(timeline, finished.track, finished.itemId, finished.currentStartMs, { linkSubtitles });
-      update(res.timeline);
-      const dir = res.appliedDeltaMs > 0 ? "+" : "";
-      if (res.appliedDeltaMs !== 0) {
-        setTrackNotice(res.linkedCount > 0
-          ? t("已移动 {0}（同步移动 {1} 条字幕）", [`${dir}${roundSec(res.appliedDeltaMs)}s`, res.linkedCount])
-          : t("已移动 {0}", [`${dir}${roundSec(res.appliedDeltaMs)}s`]));
+    if (finished.track === "video") {
+      setSelection(undefined);
+      selectVideo(finished.itemId);
+      if (dragEdit.timeline !== timeline) {
+        update(dragEdit.timeline);
+        const durMs = (dragEdit.videoOutMs ?? 0) - (dragEdit.videoInMs ?? 0);
+        setTrackNotice(t("已调整片段裁切（时长 {0}）", [formatTimelineSec(durMs)]));
       }
+      seek(dragEdit.previewMs);
       return;
     }
-    const edge = finished.kind === "resize-start" ? "start" : "end";
-    const targetMs = edge === "start" ? finished.currentStartMs : finished.currentEndMs;
-    update(resizeOverlayItem(timeline, finished.track, finished.itemId, edge, targetMs, finished.sourceDurationMs));
+
+    setSelection({ track: finished.track, id: finished.itemId });
+    if (dragEdit.timeline !== timeline) update(dragEdit.timeline);
+    if (dragEdit.appliedDeltaMs !== 0) {
+      const deltaText = `${dragEdit.appliedDeltaMs > 0 ? "+" : ""}${roundSec(dragEdit.appliedDeltaMs)}s`;
+      setTrackNotice(dragEdit.linkedCount > 0
+        ? t("已移动 {0}（同步移动 {1} 条字幕）", [deltaText, dragEdit.linkedCount])
+        : t("已移动 {0}", [deltaText]));
+    }
   };
 
-  const handleTrackKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+  const handleViewportWheel = (event: WheelEvent<HTMLDivElement>) => {
+    if (!(event.ctrlKey || event.metaKey)) return;
+    event.preventDefault();
+    if (event.deltaY < 0) {
+      setZoomIndex(i => Math.min(zoomLevels.length - 1, i + 1));
+    } else if (event.deltaY > 0) {
+      setZoomIndex(i => Math.max(0, i - 1));
+    }
+  };
+
+  const handleTrackKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key === "Escape") {
       if (drag) {
-        setDrag(null);
+        event.preventDefault();
+        setDrag({ ...drag, activated: false, cancelled: true });
         onInteractingChange?.(false);
         return;
       }
+      if (picker) { setPicker(undefined); return; }
       if (shiftPanel) { setShiftPanel(null); return; }
+      if (captionStyleOpen) { setCaptionStyleOpen(false); return; }
       if (selection) { setSelection(undefined); return; }
     }
-    if (disabled || !selection || !selectedPlacement) return;
     const target = event.target as HTMLElement | null;
     if (target && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))) return;
+    if (!disabled && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "b") {
+      event.preventDefault();
+      handleSplitAtPlayhead();
+      return;
+    }
+    if (!disabled && selection && selected && (event.key === "Delete" || event.key === "Backspace")) {
+      event.preventDefault();
+      deleteSelectedOverlay();
+      return;
+    }
+    if (disabled || !selection || !selectedPlacement) return;
     if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
       event.preventDefault();
       const step = event.shiftKey ? 1000 : 100;
@@ -393,31 +655,94 @@ export function ComicTimelineTracks({
     ? countLinkedSubtitles(timeline)
     : 0;
   const customShiftMs = Math.max(50, Math.round(Number(shiftSeconds) * 1000) || 0);
+  const hasSideDrawer = Boolean(
+    (selection && selected && selectedPlacement) || picker || (shiftPanel && activeShiftBounds && activeShiftBounds.count > 0),
+  );
 
-  return <section className="comic-edit-card comic-multitrack" onKeyDown={handleTrackKeyDown}>
-    <header>
-      <div className="comic-multitrack-title">
-        <h2>{t("工程时间线")}</h2>
-        <output>{t("{0} / {1} 秒", [roundSec(playhead), roundSec(layout.durationMs)])}</output>
+  return <section
+    id={id}
+    className="comic-edit-card comic-multitrack"
+    data-has-inspector={hasSideDrawer || undefined}
+    onKeyDown={handleTrackKeyDown}
+  >
+    <header className="comic-multitrack-header">
+      <div className="comic-timeline-readout">
+        <div className="comic-multitrack-title">
+          <h2>{t("工程时间线")}</h2>
+          <output aria-label={t("当前时间码")}>
+            <strong>{formatNleTimecode(playhead)}</strong>
+            <span> / {formatNleTimecode(displayLayout.durationMs)}</span>
+          </output>
+        </div>
+        <div className="comic-track-ruler">
+          <input
+            type="range"
+            aria-label={t("定位播放位置")}
+            title={t("定位播放位置")}
+            min={0}
+            max={displayTotal}
+            step={1}
+            value={Math.min(playhead, displayTotal)}
+            disabled={!displayLayout.durationMs}
+            onChange={event => seek(Number(event.target.value))}
+          />
+        </div>
       </div>
-      <div className="comic-actions comic-timeline-toolbar">
-        {onUndo && (
-          <button type="button" disabled={disabled || !canUndo} onClick={onUndo} title="Ctrl/Cmd+Z">{t("撤销上一步")}</button>
-        )}
-        {onRedo && (
-          <button type="button" disabled={disabled || !canRedo} onClick={onRedo} title="Ctrl/Cmd+Shift+Z">{t("重做")}</button>
-        )}
-        <button type="button" aria-pressed={snapEnabled} onClick={() => setSnapEnabled(v => !v)}>
-          {t("吸附对齐")}
-        </button>
-        {hasVoiceOrSub && (
-          <button type="button" aria-pressed={linkSubtitles} onClick={() => setLinkSubtitles(v => !v)}>
-            {t("配音联动字幕")}
+      <div className="comic-timeline-toolbar">
+        <div className="comic-actions comic-timeline-edit-tools" role="group" aria-label={t("剪辑工具")}>
+          {onUndo && (
+            <button type="button" disabled={disabled || !canUndo} onClick={onUndo} title={t("撤销（Ctrl/⌘ + Z）")}
+              aria-keyshortcuts="Control+Z Meta+Z">
+              {t("撤销上一步")}
+            </button>
+          )}
+          {onRedo && (
+            <button type="button" disabled={disabled || !canRedo} onClick={onRedo} title={t("重做（Ctrl/⌘ + Shift + Z）")}
+              aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y Meta+Y">
+              {t("重做")}
+            </button>
+          )}
+          <button
+            type="button"
+            className="comic-split-btn"
+            disabled={disabled || !canSplit}
+            onClick={handleSplitAtPlayhead}
+            title={t("在播放头处分割（Ctrl/⌘ + B）")}
+            aria-keyshortcuts="Control+B Meta+B"
+          >
+            <span aria-hidden="true">✂</span>
+            {t("分割")}
           </button>
-        )}
+          {selection && selected && (
+            <button type="button" className="comic-delete-overlay-btn" disabled={disabled} onClick={deleteSelectedOverlay}
+              aria-keyshortcuts="Delete Backspace">
+              {t("删除所选")}
+            </button>
+          )}
+        </div>
+        <div className="comic-actions comic-timeline-align-tools" role="group" aria-label={t("对齐选项")}>
+          <button type="button" aria-pressed={snapEnabled} onClick={() => setSnapEnabled(v => !v)}>
+            {t("吸附对齐")}
+          </button>
+          {hasVoiceOrSub && (
+            <button type="button" aria-pressed={linkSubtitles} onClick={() => setLinkSubtitles(v => !v)}>
+              {t("配音联动字幕")}
+            </button>
+          )}
+        </div>
         <div className="comic-zoom-group" role="group" aria-label={t("时间线缩放")}>
           <button type="button" aria-label={t("缩小时间线")} disabled={zoomIndex <= 0}
             onClick={() => setZoomIndex(i => Math.max(0, i - 1))}>−</button>
+          <input
+            type="range"
+            className="comic-zoom-slider"
+            aria-label={t("时间线缩放档位")}
+            min={0}
+            max={zoomLevels.length - 1}
+            step={1}
+            value={zoomIndex}
+            onChange={event => setZoomIndex(Number(event.target.value))}
+          />
           <span>{zoom}×</span>
           <button type="button" aria-label={t("放大时间线")} disabled={zoomIndex >= zoomLevels.length - 1}
             onClick={() => setZoomIndex(i => Math.min(zoomLevels.length - 1, i + 1))}>+</button>
@@ -429,231 +754,61 @@ export function ComicTimelineTracks({
           )}
         </div>
         {onPreviewTemp && (
-          <button type="button" className="primary" disabled={!layout.durationMs} onClick={onPreviewTemp}>
+          <button type="button" disabled={!layout.durationMs} onClick={onPreviewTemp}>
             {t("试看临时成片")}
           </button>
         )}
       </div>
     </header>
+
     {!!layout.durationMs && (
-      <p className="comic-timeline-hint">
-        {t("可直接拖动色块调整位置、拖左右边缘调时长；点轨道左侧「平移」可一键整体前移/后移（如配音延后 2 秒），选中后按 ←/→ 微调。")}
-      </p>
-    )}
-    <div className="comic-track-ruler">
-      <label>{t("定位播放位置")}<input type="range" min={0} max={total} step={1} value={playhead} disabled={!layout.durationMs}
-        onChange={event => seek(Number(event.target.value))} /></label>
-    </div>
-    <div ref={viewportRef} className="comic-tracks-viewport">
-      <div className="comic-tracks-inner" style={zoom > 1 ? { width: `${zoom * 100}%` } : undefined}>
-        {!!layout.durationMs && (
-          <div className="comic-ruler-bar">
-            <div className="comic-track-head comic-ruler-head">
-              <span>{t("时间标尺")}</span>
-            </div>
-            <div className="comic-ruler-track"
-              onPointerDown={event => {
-                if (event.button !== 0) return;
-                tryCapture(event.currentTarget, event.pointerId);
-                setScrubbing(true);
-                onInteractingChange?.(true);
-                seekAtPointer(event.currentTarget, event.clientX);
-              }}
-              onPointerMove={event => {
-                if (!scrubbing) return;
-                seekAtPointer(event.currentTarget, event.clientX);
-              }}
-              onPointerUp={event => {
-                if (!scrubbing) return;
-                tryRelease(event.currentTarget, event.pointerId);
-                setScrubbing(false);
-                onInteractingChange?.(false);
-              }}
-              onPointerCancel={event => {
-                if (!scrubbing) return;
-                tryRelease(event.currentTarget, event.pointerId);
-                setScrubbing(false);
-                onInteractingChange?.(false);
-              }}>
-              {rulerTicks.map(tick => (
-                <span key={tick.ms} className="comic-ruler-tick" data-major={tick.major}
-                  style={{ insetInlineStart: `${Math.min(98, (tick.ms / total) * 100)}%` }}>
-                  {tick.label}
-                </span>
-              ))}
-              <i className="comic-ruler-head-marker" aria-hidden="true"
-                style={{ insetInlineStart: `${(playhead / total) * 100}%` }} />
-            </div>
-          </div>
-        )}
-        {tracks.map(track => {
-          const basePlacements = layout[track];
-          const displayPlacements = drag?.activated ? basePlacements.map((entry, idx) => {
-            if (track === drag.track && entry.id === drag.itemId) {
-              return { ...entry, startMs: drag.currentStartMs, endMs: drag.currentEndMs };
-            }
-            if (track === "subtitles" && drag.track === "voice" && drag.kind === "move" && drag.linkedSubIds.has(entry.id)) {
-              const item = timeline.subtitles[idx];
-              const dur = item?.durationMs ?? (entry.endMs - entry.startMs);
-              const nextStart = Math.round(Math.max(0, Math.min(Math.max(0, layout.durationMs - dur), entry.startMs + drag.deltaMs)));
-              return { ...entry, startMs: nextStart, endMs: nextStart + dur };
-            }
-            return entry;
-          }) : basePlacements;
-          const { lanes, rows } = stack(displayPlacements);
-          const count = timeline[track].length;
-          const shiftOpen = shiftPanel?.track === track;
-          return <div key={track} className="comic-track-row">
-            <div className="comic-track-head">
-              <span>{t(names[track])}</span>
-              {track !== "video" && count > 0 && (
-                <button type="button" className="comic-track-shift-btn" disabled={disabled}
-                  aria-expanded={shiftOpen} aria-label={t("整轨平移 {0}", [t(names[track])])}
-                  onClick={() => {
-                    setTrackNotice("");
-                    setShiftPanel(prev => prev?.track === track ? null : {
-                      track,
-                      scope: selection?.track === track ? "all" : "all",
-                    });
-                  }}>
-                  {t("平移")}
-                </button>
-              )}
-            </div>
-            <div className="comic-track-lane" data-track={track}
-              style={{ height: `calc(var(--comic-track-row, 2.25rem) * ${rows})` }}
-              onClick={event => {
-                if (event.target === event.currentTarget) seekAtPointer(event.currentTarget, event.clientX);
-              }}>
-              {track !== "video" && cutMarkersMs.map(cutMs => (
-                <b key={cutMs} className="comic-cut-marker" aria-hidden="true"
-                  style={{ insetInlineStart: `${(cutMs / total) * 100}%` }} />
-              ))}
-              {lanes.map(({ id, startMs, endMs, index, lane }) => {
-                const title = itemTitle(track, index);
-                const start = Math.min(99, (startMs / total) * 100);
-                const width = Math.min(100 - start, Math.max(0.5, ((endMs - startMs) / total) * 100));
-                const pressed = track === "video" ? selectedVideo === id && !selection : selection?.id === id;
-                const isDragging = Boolean(drag?.activated && drag.track === track && drag.itemId === id);
-                const tip = `${title} (${formatTimelineSec(startMs)} – ${formatTimelineSec(endMs)})`;
-                if (track === "video") {
-                  return <button key={id} type="button" title={tip}
-                    aria-label={t("{0} · {1} 秒", [title, seconds(startMs)])} aria-pressed={pressed}
-                    data-overflow={overflow.has(id)}
-                    style={{ insetInlineStart: `${start}%`, width: `${width}%`, top: `calc(var(--comic-track-row, 2.25rem) * ${lane} + 3px)` }}
-                    onClick={() => choose(track, id, Math.min(startMs, layout.durationMs))}>{title}</button>;
-                }
-                return <div key={id} className="comic-track-clip" data-dragging={isDragging}
-                  style={{ insetInlineStart: `${start}%`, width: `${width}%`, top: `calc(var(--comic-track-row, 2.25rem) * ${lane} + 3px)` }}>
-                  <span className="comic-track-handle comic-track-handle-start" aria-hidden="true"
-                    onPointerDown={event => beginClipDrag(event, "resize-start", track, id, startMs, endMs)}
-                    onPointerMove={moveClipDrag}
-                    onPointerUp={event => endClipDrag(event, true)}
-                    onPointerCancel={event => endClipDrag(event, false)} />
-                  <button type="button" className="comic-track-item" title={tip}
-                    aria-label={t("{0} · {1} 秒", [title, seconds(startMs)])} aria-pressed={pressed}
-                    data-overflow={overflow.has(id)}
-                    onPointerDown={event => beginClipDrag(event, "move", track, id, startMs, endMs)}
-                    onPointerMove={moveClipDrag}
-                    onPointerUp={event => endClipDrag(event, true)}
-                    onPointerCancel={event => endClipDrag(event, false)}
-                    onClick={() => {
-                      if (suppressClickRef.current) {
-                        suppressClickRef.current = false;
-                        return;
-                      }
-                      choose(track, id, Math.min(startMs, layout.durationMs));
-                    }}>{title}</button>
-                  <span className="comic-track-handle comic-track-handle-end" aria-hidden="true"
-                    onPointerDown={event => beginClipDrag(event, "resize-end", track, id, startMs, endMs)}
-                    onPointerMove={moveClipDrag}
-                    onPointerUp={event => endClipDrag(event, true)}
-                    onPointerCancel={event => endClipDrag(event, false)} />
-                  {isDragging && drag && (
-                    <span className="comic-drag-badge" role="status">
-                      {drag.kind === "move"
-                        ? `${formatTimelineSec(drag.currentStartMs)} – ${formatTimelineSec(drag.currentEndMs)} (${drag.deltaMs >= 0 ? "+" : ""}${roundSec(drag.deltaMs)}s)`
-                        : `${t("时长")} ${formatTimelineSec(drag.currentEndMs - drag.currentStartMs)}`}
-                    </span>
-                  )}
-                </div>;
-              })}
-              {drag?.activated && drag.snapLineMs !== null && (
-                <u className="comic-snap-guide" aria-hidden="true"
-                  style={{ insetInlineStart: `${(drag.snapLineMs / total) * 100}%` }} />
-              )}
-              <i aria-hidden="true" style={{ insetInlineStart: `${(playhead / total) * 100}%` }} />
-            </div>
-          </div>;
-        })}
-      </div>
-    </div>
-
-    {shiftPanel && activeShiftBounds && activeShiftBounds.count > 0 && (
-      <div className="comic-track-shift-panel" role="region" aria-label={t("整轨平移 {0}", [t(names[shiftPanel.track])])}>
-        <div className="comic-shift-head">
-          <div>
-            <strong>{t("整轨平移 · {0}", [t(names[shiftPanel.track])])}</strong>
-            <small>
-              {t("当前 {0} 条（{1} – {2}）· 最多可提前 {3} / 延后 {4}", [
-                activeShiftBounds.count,
-                formatTimelineSec(activeShiftBounds.minStartMs),
-                formatTimelineSec(activeShiftBounds.maxEndMs),
-                formatTimelineSec(activeShiftBounds.maxShiftEarlierMs),
-                formatTimelineSec(activeShiftBounds.maxShiftLaterMs),
-              ])}
-            </small>
-          </div>
-          <button type="button" onClick={() => setShiftPanel(null)}>{t("收起")}</button>
-        </div>
-        {selection?.track === shiftPanel.track && (
-          <div className="comic-actions" role="group" aria-label={t("平移范围")}>
-            <button type="button" aria-pressed={shiftPanel.scope === "all"}
-              onClick={() => setShiftPanel({ ...shiftPanel, scope: "all" })}>{t("整轨全部")}</button>
-            <button type="button" aria-pressed={shiftPanel.scope === "from_selected"}
-              onClick={() => setShiftPanel({ ...shiftPanel, scope: "from_selected" })}>{t("当前条及后续")}</button>
-          </div>
-        )}
-        <div className="comic-actions">
-          {([-2000, -1000, -500, 500, 1000, 2000] as const).map(delta => {
-            const label = delta < 0 ? t("提前 {0} 秒", [-delta / 1000]) : t("延后 {0} 秒", [delta / 1000]);
-            const canMove = delta < 0 ? activeShiftBounds.maxShiftEarlierMs > 0 : activeShiftBounds.maxShiftLaterMs > 0;
-            return <button key={delta} type="button" disabled={disabled || !canMove}
-              onClick={() => applyTrackShift(shiftPanel.track, delta, shiftPanel.scope)}>{label}</button>;
-          })}
-        </div>
-        <div className="comic-actions comic-shift-custom">
-          <label>
-            {t("平移秒数")}
-            <input type="number" min={0.05} max={300} step={0.1} value={shiftSeconds}
-              onChange={event => setShiftSeconds(event.target.value)} />
-          </label>
-          <button type="button" disabled={disabled || !customShiftMs || activeShiftBounds.maxShiftEarlierMs <= 0}
-            onClick={() => applyTrackShift(shiftPanel.track, -customShiftMs, shiftPanel.scope)}>
-            {t("往前移（提前）")}
+      <fieldset className="comic-track-quickbar" disabled={disabled}>
+        <div className="comic-actions comic-track-quick-actions">
+          <button
+            type="button"
+            aria-pressed={picker === "music"}
+            onClick={() => setPicker(prev => prev === "music" ? undefined : "music")}
+          >
+            {t("添加音乐")}
           </button>
-          <button type="button" className="primary" disabled={disabled || !customShiftMs || activeShiftBounds.maxShiftLaterMs <= 0}
-            onClick={() => applyTrackShift(shiftPanel.track, customShiftMs, shiftPanel.scope)}>
-            {t("往后移（延后）")}
+          <button
+            type="button"
+            aria-pressed={picker === "sfx"}
+            onClick={() => setPicker(prev => prev === "sfx" ? undefined : "sfx")}
+          >
+            {t("添加音效")}
           </button>
+          <form className="comic-actions comic-quick-sub-form" onSubmit={event => {
+            event.preventDefault();
+            addSubtitle(new FormData(event.currentTarget));
+            event.currentTarget.reset();
+          }}>
+            <input
+              aria-label={t("字幕文字")}
+              placeholder={t("输入字幕内容…")}
+              name="text"
+              maxLength={2000}
+              required
+            />
+            <button type="submit">{t("在播放头添加字幕")}</button>
+          </form>
+          {!!timeline.subtitles.length && (
+            <button
+              type="button"
+              aria-pressed={captionStyleOpen}
+              onClick={() => setCaptionStyleOpen(v => !v)}
+            >
+              {t("字幕样式")}
+            </button>
+          )}
         </div>
-        {shiftPanel.track === "voice" && activeShiftLinkedCount > 0 && (
-          <label className="comic-track-loop">
-            <input type="checkbox" checked={linkSubtitles} onChange={event => setLinkSubtitles(event.target.checked)} />
-            {t("同步移动对应字幕（{0} 条）", [activeShiftLinkedCount])}
-          </label>
+        {!!timeline.subtitles.length && captionStyleOpen && (
+          <CaptionStyleFields timeline={timeline} change={captionStyle => update({ ...timeline, captionStyle })} />
         )}
-      </div>
+      </fieldset>
     )}
 
-    {trackNotice && (
-      <div className="comic-track-notice-bar" role="status">
-        <span>{trackNotice}</span>
-        {onPreviewTemp && !!layout.durationMs && (
-          <button type="button" onClick={onPreviewTemp}>{t("试看临时成片")}</button>
-        )}
-      </div>
-    )}
+    {trackNotice && <div className="comic-track-notice-bar" role="status">{trackNotice}</div>}
     {!!overflow.size && (
       <div className="comic-error comic-overflow-banner" role="alert">
         <span>{t("有配音、音乐、音效或字幕超出可用时间，请调整后导出")}</span>
@@ -663,91 +818,429 @@ export function ComicTimelineTracks({
         }}>{t("一键修复超出项")}</button>
       </div>
     )}
-    {!!layout.durationMs && <fieldset className="comic-track-editor" disabled={disabled}>
-      <div className="comic-actions">
-        <button type="button" onClick={() => setPicker("music")}>{t("添加音乐")}</button>
-        <button type="button" onClick={() => setPicker("sfx")}>{t("添加音效")}</button>
-        <form className="comic-actions" onSubmit={event => {
-          event.preventDefault();
-          addSubtitle(new FormData(event.currentTarget));
-          event.currentTarget.reset();
-        }}>
-          <input aria-label={t("字幕文字")} name="text" maxLength={2000} required />
-          <button type="submit">{t("在播放头添加字幕")}</button>
-        </form>
+
+    <div className="comic-multitrack-body">
+      <div ref={viewportRef} className="comic-tracks-viewport" onWheel={handleViewportWheel}>
+        <div className="comic-tracks-inner" style={zoom > 1 ? { width: `${zoom * 100}%` } : undefined}>
+          {!!displayLayout.durationMs && (
+            <div className="comic-ruler-bar">
+              <div className="comic-track-head comic-ruler-head">
+                <span>{t("时间标尺")}</span>
+              </div>
+              <div
+                className="comic-ruler-track"
+                onPointerDown={beginScrub}
+                onPointerMove={moveScrub}
+                onPointerUp={endScrub}
+                onPointerCancel={endScrub}
+                onLostPointerCapture={endScrub}
+              >
+                {rulerTicks.map(tick => (
+                  <span key={tick.ms} className="comic-ruler-tick" data-major={tick.major}
+                    style={{ insetInlineStart: `${Math.min(98, (tick.ms / displayTotal) * 100)}%` }}>
+                    {tick.label}
+                  </span>
+                ))}
+                <i className="comic-ruler-head-marker" aria-hidden="true"
+                  style={{ insetInlineStart: `${(Math.min(playhead, displayTotal) / displayTotal) * 100}%` }} />
+              </div>
+            </div>
+          )}
+          {tracks.map(track => {
+            const { lanes, rows } = stack(displayLayout[track]);
+            const count = displayTimeline[track].length;
+            const shiftOpen = shiftPanel?.track === track;
+            return <div key={track} className="comic-track-row">
+              <div className="comic-track-head">
+                <span>{t(names[track])}</span>
+                {track !== "video" && count > 0 && (
+                  <button type="button" className="comic-track-shift-btn" disabled={disabled}
+                    aria-expanded={shiftOpen} aria-label={t("整轨平移 {0}", [t(names[track])])}
+                    onClick={() => {
+                      setTrackNotice("");
+                      setShiftPanel(prev => prev?.track === track ? null : {
+                        track,
+                        scope: "all",
+                      });
+                    }}>
+                    {t("平移")}
+                  </button>
+                )}
+              </div>
+              <div
+                className="comic-track-lane"
+                data-track={track}
+                style={{ height: `calc(var(--comic-track-row, 2.25rem) * ${rows})` }}
+                onPointerDown={event => {
+                  if (event.target === event.currentTarget) beginScrub(event);
+                }}
+                onPointerMove={moveScrub}
+                onPointerUp={endScrub}
+                onPointerCancel={endScrub}
+                onLostPointerCapture={endScrub}
+                onClick={event => {
+                  if (event.target === event.currentTarget) seekAtPointer(event.currentTarget, event.clientX);
+                }}
+              >
+                {track !== "video" && cutMarkersMs.map(cutMs => (
+                  <b key={cutMs} className="comic-cut-marker" aria-hidden="true"
+                    style={{ insetInlineStart: `${(cutMs / displayTotal) * 100}%` }} />
+                ))}
+                {lanes.map(({ id, startMs, endMs, index, lane }) => {
+                  const title = itemTitle(track, index);
+                  const start = Math.min(99, (startMs / displayTotal) * 100);
+                  const width = Math.min(100 - start, Math.max(0.5, ((endMs - startMs) / displayTotal) * 100));
+                  const pressed = track === "video" ? selectedVideo === id && !selection : selection?.id === id;
+                  const isDragging = Boolean(drag?.activated && drag.track === track && drag.itemId === id);
+                  const durLabel = formatTimelineSec(endMs - startMs);
+                  const tip = `${title} (${formatTimelineSec(startMs)} – ${formatTimelineSec(endMs)})`;
+                  if (track === "video") {
+                    const vEntry = displayTimeline.video[index];
+                    const transitionKind = index > 0 && vEntry?.transitionIn.kind !== "cut"
+                      ? vEntry?.transitionIn.kind
+                      : undefined;
+                    const clipBadge = String(index + 1).padStart(2, "0");
+                    return <div
+                      key={id}
+                      className="comic-track-clip comic-video-clip"
+                      data-dragging={isDragging}
+                      data-transition={transitionKind}
+                      style={{
+                        insetInlineStart: `${start}%`,
+                        width: `${width}%`,
+                        top: `calc(var(--comic-track-row, 2.25rem) * ${lane} + 3px)`,
+                      }}
+                    >
+                      <span
+                        className="comic-track-handle comic-track-handle-start"
+                        aria-hidden="true"
+                        title={t("拖动裁切片段入点")}
+                        onPointerDown={event => beginClipDrag(event, "resize-start", "video", id, startMs, endMs)}
+                        onPointerMove={moveClipDrag}
+                        onPointerUp={event => endClipDrag(event, true)}
+                        onPointerCancel={event => endClipDrag(event, false)}
+                        onLostPointerCapture={event => endClipDrag(event, false)}
+                      />
+                      <button
+                        type="button"
+                        className="comic-track-item"
+                        title={tip}
+                        aria-label={t("{0} · {1} 秒", [title, seconds(startMs)])}
+                        aria-pressed={pressed}
+                        data-overflow={overflow.has(id)}
+                        data-clip-num={clipBadge}
+                        data-clip-dur={durLabel}
+                        data-muted={vEntry && vEntry.volume <= 0 ? "true" : undefined}
+                        onClick={event => {
+                          if (suppressClickRef.current) {
+                            suppressClickRef.current = false;
+                            return;
+                          }
+                          const laneEl = event.currentTarget.closest(".comic-track-lane") as HTMLElement | null;
+                          choose("video", id, resolveClickSeekMs(laneEl, event.clientX, startMs, endMs));
+                        }}
+                      >
+                        {title}
+                      </button>
+                      <span
+                        className="comic-track-handle comic-track-handle-end"
+                        aria-hidden="true"
+                        title={t("拖动裁切片段出点")}
+                        onPointerDown={event => beginClipDrag(event, "resize-end", "video", id, startMs, endMs)}
+                        onPointerMove={moveClipDrag}
+                        onPointerUp={event => endClipDrag(event, true)}
+                        onPointerCancel={event => endClipDrag(event, false)}
+                        onLostPointerCapture={event => endClipDrag(event, false)}
+                      />
+                      {isDragging && dragEdit && (
+                        <span className="comic-drag-badge" role="status">
+                          {`${t("时长")} ${formatTimelineSec((dragEdit.videoOutMs ?? endMs) - (dragEdit.videoInMs ?? startMs))}`}
+                        </span>
+                      )}
+                    </div>;
+                  }
+                  return <div
+                    key={id}
+                    className="comic-track-clip"
+                    data-dragging={isDragging}
+                    style={{
+                      insetInlineStart: `${start}%`,
+                      width: `${width}%`,
+                      top: `calc(var(--comic-track-row, 2.25rem) * ${lane} + 3px)`,
+                    }}
+                  >
+                    <span
+                      className="comic-track-handle comic-track-handle-start"
+                      aria-hidden="true"
+                      onPointerDown={event => beginClipDrag(event, "resize-start", track, id, startMs, endMs)}
+                      onPointerMove={moveClipDrag}
+                      onPointerUp={event => endClipDrag(event, true)}
+                      onPointerCancel={event => endClipDrag(event, false)}
+                      onLostPointerCapture={event => endClipDrag(event, false)}
+                    />
+                    <button
+                      type="button"
+                      className="comic-track-item"
+                      title={tip}
+                      aria-label={t("{0} · {1} 秒", [title, seconds(startMs)])}
+                      aria-pressed={pressed}
+                      data-overflow={overflow.has(id)}
+                      data-clip-dur={durLabel}
+                      onPointerDown={event => beginClipDrag(event, "move", track, id, startMs, endMs)}
+                      onPointerMove={moveClipDrag}
+                      onPointerUp={event => endClipDrag(event, true)}
+                      onPointerCancel={event => endClipDrag(event, false)}
+                      onLostPointerCapture={event => endClipDrag(event, false)}
+                      onClick={event => {
+                        if (suppressClickRef.current) {
+                          suppressClickRef.current = false;
+                          return;
+                        }
+                        const laneEl = event.currentTarget.closest(".comic-track-lane") as HTMLElement | null;
+                        choose(track, id, resolveClickSeekMs(laneEl, event.clientX, startMs, endMs));
+                      }}
+                    >
+                      {title}
+                    </button>
+                    <span
+                      className="comic-track-handle comic-track-handle-end"
+                      aria-hidden="true"
+                      onPointerDown={event => beginClipDrag(event, "resize-end", track, id, startMs, endMs)}
+                      onPointerMove={moveClipDrag}
+                      onPointerUp={event => endClipDrag(event, true)}
+                      onPointerCancel={event => endClipDrag(event, false)}
+                      onLostPointerCapture={event => endClipDrag(event, false)}
+                    />
+                    {isDragging && drag && (
+                      <span className="comic-drag-badge" role="status">
+                        {drag.kind === "move"
+                          ? t("{0} 至 {1}（移动 {2}）", [
+                            formatTimelineSec(drag.currentStartMs),
+                            formatTimelineSec(drag.currentEndMs),
+                            `${drag.deltaMs >= 0 ? "+" : ""}${formatTimelineSec(drag.deltaMs)}`,
+                          ])
+                          : `${t("时长")} ${formatTimelineSec(drag.currentEndMs - drag.currentStartMs)}`}
+                      </span>
+                    )}
+                  </div>;
+                })}
+                {drag?.activated && drag.snapLineMs !== null && (
+                  <u className="comic-snap-guide" aria-hidden="true"
+                    style={{ insetInlineStart: `${(drag.snapLineMs / displayTotal) * 100}%` }} />
+                )}
+                <i aria-hidden="true" style={{ insetInlineStart: `${(Math.min(playhead, displayTotal) / displayTotal) * 100}%` }} />
+              </div>
+            </div>;
+          })}
+        </div>
       </div>
-      {picker && <AudioPicker track={picker} choose={material => insertAudio(picker, material)} close={() => setPicker(undefined)} />}
-      {selection && selected && selectedPlacement && <div className="comic-track-inspector">
-        <div className="comic-inspector-head">
-          <div>
-            <h3>{t(names[selection.track])}</h3>
-            <small>
-              {selectedIndex >= 0 ? itemTitle(selection.track, selectedIndex) : ""} ·{" "}
-              {formatTimelineSec(selectedPlacement.startMs)} – {formatTimelineSec(selectedPlacement.endMs)} ·{" "}
-              {t("时长")} {formatTimelineSec(selected.durationMs)}
-            </small>
-          </div>
-          <span className="comic-pill" data-tone={selected.anchor.kind === "clip" ? "idle" : "done"}>
-            {(() => {
-              const clipId = selected.anchor.kind === "clip" ? selected.anchor.videoItemId : null;
-              return clipId
-                ? t("跟随片段 {0}", [Math.max(1, timeline.video.findIndex(v => v.id === clipId) + 1)])
-                : t("按工程时间");
-            })()}
-          </span>
-        </div>
-        {overflow.has(selected.id) && (
-          <div className="comic-error comic-overflow-banner">
-            <span>{t("此条目超出了锚点允许的时长")}</span>
-            <button type="button" onClick={() => {
-              update(fixOverlayOverflow(timeline, selection.track, selected.id));
-              setTrackNotice(t("已修复该条目的时间范围"));
-            }}>
-              {selectedPlacement.startMs + selected.durationMs <= layout.durationMs
-                ? t("改为跨片段定位")
-                : t("自动适配总时长")}
-            </button>
-          </div>
-        )}
-        <div className="comic-quick-nudge" role="group" aria-label={t("快速微调位置")}>
-          {([-2000, -1000, -500, -100, 100, 500, 1000, 2000] as const).map(delta => (
-            <button key={delta} type="button"
-              onClick={() => applyNudge(selection.track, selected.id, selectedPlacement.startMs + delta)}>
-              {delta > 0 ? `+${delta / 1000}s` : `${delta / 1000}s`}
-            </button>
-          ))}
-          <button type="button" onClick={() => applyNudge(selection.track, selected.id, playhead)}>
-            {t("对齐播放头")}
-          </button>
-          <button type="button" onClick={() => setShiftPanel({ track: selection.track, scope: "all" })}>
-            {t("平移此轨")}
-          </button>
-        </div>
-        {formError && <p className="comic-error" role="alert">{t(formError)}</p>}
-        <OverlayFields key={JSON.stringify(selected)} item={selected} video={timeline.video} layoutVideo={layout.video}
-          apply={replace} remove={() => {
-            update({ ...timeline, [selection.track]: timeline[selection.track].filter(item => item.id !== selected.id) });
-            setSelection(undefined);
-          }} />
-        {selectedAudio && length && <MediaPreview key={selectedAudio.mediaId}
-          media={{ id: selectedAudio.mediaId, hasThumbnail: false, durationMs: length }} title={t("试听源音频")} />}
-      </div>}
-      {!!timeline.subtitles.length && <CaptionStyleFields timeline={timeline} change={captionStyle => update({ ...timeline, captionStyle })} />}
-    </fieldset>}
+
+      {hasSideDrawer && (
+        <fieldset className="comic-track-editor comic-track-side-dock" disabled={disabled}>
+          {shiftPanel && activeShiftBounds && activeShiftBounds.count > 0 && (
+            <div className="comic-track-shift-panel" role="region" aria-label={t("整轨平移 {0}", [t(names[shiftPanel.track])])}>
+              <div className="comic-shift-head">
+                <div>
+                  <strong>{t("整轨平移 · {0}", [t(names[shiftPanel.track])])}</strong>
+                  <small>
+                    {t("当前 {0} 条（{1} – {2}）· 最多可提前 {3} / 延后 {4}", [
+                      activeShiftBounds.count,
+                      formatTimelineSec(activeShiftBounds.minStartMs),
+                      formatTimelineSec(activeShiftBounds.maxEndMs),
+                      formatTimelineSec(activeShiftBounds.maxShiftEarlierMs),
+                      formatTimelineSec(activeShiftBounds.maxShiftLaterMs),
+                    ])}
+                  </small>
+                </div>
+                <button type="button" onClick={() => setShiftPanel(null)}>{t("收起")}</button>
+              </div>
+              {selection?.track === shiftPanel.track && (
+                <div className="comic-actions" role="group" aria-label={t("平移范围")}>
+                  <button type="button" aria-pressed={shiftPanel.scope === "all"}
+                    onClick={() => setShiftPanel({ ...shiftPanel, scope: "all" })}>{t("整轨全部")}</button>
+                  <button type="button" aria-pressed={shiftPanel.scope === "from_selected"}
+                    onClick={() => setShiftPanel({ ...shiftPanel, scope: "from_selected" })}>{t("当前条及后续")}</button>
+                </div>
+              )}
+              <div className="comic-actions">
+                {([-2000, -1000, -500, 500, 1000, 2000] as const).map(delta => {
+                  const label = delta < 0 ? t("提前 {0} 秒", [-delta / 1000]) : t("延后 {0} 秒", [delta / 1000]);
+                  const canMove = delta < 0
+                    ? activeShiftBounds.maxShiftEarlierMs > 0
+                    : activeShiftBounds.maxShiftLaterMs > 0;
+                  return <button key={delta} type="button" disabled={disabled || !canMove}
+                    onClick={() => applyTrackShift(shiftPanel.track, delta, shiftPanel.scope)}>{label}</button>;
+                })}
+              </div>
+              <div className="comic-actions comic-shift-custom">
+                <label>
+                  {t("平移秒数")}
+                  <input type="number" min={0.05} max={300} step={0.1} value={shiftSeconds}
+                    onChange={event => setShiftSeconds(event.target.value)} />
+                </label>
+                <button type="button" disabled={disabled || !customShiftMs || activeShiftBounds.maxShiftEarlierMs <= 0}
+                  onClick={() => applyTrackShift(shiftPanel.track, -customShiftMs, shiftPanel.scope)}>
+                  {t("往前移（提前）")}
+                </button>
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={disabled || !customShiftMs || activeShiftBounds.maxShiftLaterMs <= 0}
+                  onClick={() => applyTrackShift(shiftPanel.track, customShiftMs, shiftPanel.scope)}
+                >
+                  {t("往后移（延后）")}
+                </button>
+              </div>
+              {shiftPanel.track === "voice" && activeShiftLinkedCount > 0 && (
+                <label className="comic-track-loop">
+                  <input type="checkbox" checked={linkSubtitles} onChange={event => setLinkSubtitles(event.target.checked)} />
+                  {t("同步移动对应字幕（{0} 条）", [activeShiftLinkedCount])}
+                </label>
+              )}
+            </div>
+          )}
+
+          {picker && (
+            <AudioPicker
+              track={picker}
+              choose={material => insertAudio(picker, material)}
+              close={() => setPicker(undefined)}
+            />
+          )}
+
+          {selection && selected && selectedPlacement && (
+            <div className="comic-track-inspector">
+              <div className="comic-inspector-head">
+                <div>
+                  <h3>{t(names[selection.track])}</h3>
+                  <small>
+                    {selectedIndex >= 0 ? itemTitle(selection.track, selectedIndex) : ""} ·{" "}
+                    {formatTimelineSec(selectedPlacement.startMs)} – {formatTimelineSec(selectedPlacement.endMs)} ·{" "}
+                    {t("时长")} {formatTimelineSec(selected.durationMs)}
+                  </small>
+                </div>
+                <div className="comic-actions">
+                  <span className="comic-pill" data-tone={selected.anchor.kind === "clip" ? "idle" : "done"}>
+                    {(() => {
+                      const clipId = selected.anchor.kind === "clip" ? selected.anchor.videoItemId : null;
+                      return clipId
+                        ? t("跟随片段 {0}", [Math.max(1, timeline.video.findIndex(v => v.id === clipId) + 1)])
+                        : t("按工程时间");
+                    })()}
+                  </span>
+                  <button
+                    type="button"
+                    className="comic-inspector-close"
+                    aria-label={t("关闭轨道属性")}
+                    onClick={() => setSelection(undefined)}
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+              {overflow.has(selected.id) && (
+                <div className="comic-error comic-overflow-banner">
+                  <span>{t("此条目超出了锚点允许的时长")}</span>
+                  <button type="button" onClick={() => {
+                    update(fixOverlayOverflow(timeline, selection.track, selected.id));
+                    setTrackNotice(t("已修复该条目的时间范围"));
+                  }}>
+                    {selectedPlacement.startMs + selected.durationMs <= layout.durationMs
+                      ? t("改为跨片段定位")
+                      : t("自动适配总时长")}
+                  </button>
+                </div>
+              )}
+              <div className="comic-quick-nudge" role="group" aria-label={t("快速微调位置")}>
+                {([-2000, -1000, -500, -100, 100, 500, 1000, 2000] as const).map(delta => (
+                  <button key={delta} type="button"
+                    onClick={() => applyNudge(selection.track, selected.id, selectedPlacement.startMs + delta)}>
+                    {delta > 0 ? `+${delta / 1000}s` : `${delta / 1000}s`}
+                  </button>
+                ))}
+                <button type="button" onClick={() => applyNudge(selection.track, selected.id, playhead)}>
+                  {t("对齐播放头")}
+                </button>
+                <button type="button" onClick={() => setShiftPanel({ track: selection.track, scope: "all" })}>
+                  {t("平移此轨")}
+                </button>
+              </div>
+              {formError && <p className="comic-error" role="alert">{t(formError)}</p>}
+              <OverlayFields
+                key={JSON.stringify(selected)}
+                track={selection.track}
+                item={selected}
+                video={timeline.video}
+                layoutVideo={layout.video}
+                apply={replace}
+                onLiveChange={draftItem => setLiveDraftItem({ track: selection.track, item: draftItem })}
+                remove={() => {
+                  update({
+                    ...timeline,
+                    [selection.track]: timeline[selection.track].filter(item => item.id !== selected.id),
+                  });
+                  setSelection(undefined);
+                }}
+              />
+              {selectedAudio && length && (
+                <MediaPreview
+                  key={selectedAudio.mediaId}
+                  media={{ id: selectedAudio.mediaId, hasThumbnail: false, durationMs: length }}
+                  title={t("试听源音频")}
+                />
+              )}
+            </div>
+          )}
+        </fieldset>
+      )}
+    </div>
   </section>;
 }
 
-function OverlayFields({ item, video, layoutVideo, apply, remove }: {
-  item: Audio | Subtitle; video: ComicTimeline["video"];
+function OverlayFields({ track, item, video, layoutVideo, apply, onLiveChange, remove }: {
+  track: OverlayTrack;
+  item: Audio | Subtitle;
+  video: ComicTimeline["video"];
   layoutVideo: ReturnType<typeof layoutComicTimeline>["video"];
-  apply: (item: Audio | Subtitle) => void; remove: () => void;
+  apply: (item: Audio | Subtitle) => void;
+  onLiveChange?: (item: Audio | Subtitle) => void;
+  remove: () => void;
 }) {
   const { t } = useI18n();
   const isAudio = "mediaId" in item;
   const [anchorVal, setAnchorVal] = useState<string>(item.anchor.kind === "clip" ? item.anchor.videoItemId : "timeline");
   const [offsetText, setOffsetText] = useState<string>(String(seconds(item.anchor.offsetMs)));
 
-  const handleAnchorChange = (nextAnchor: string) => {
+  const emitLiveFromForm = (formEl: HTMLFormElement) => {
+    if (!onLiveChange) return;
+    const form = new FormData(formEl);
+    const dur = ms(form, "duration");
+    const off = ms(form, "offset");
+    if (!Number.isFinite(dur) || dur <= 0 || !Number.isFinite(off) || off < 0) return;
+    const common = { anchor: position(form), durationMs: dur };
+    if (isAudio && track !== "subtitles") {
+      const vol = Number(form.get("volume")) / 100;
+      const srcIn = ms(form, "source");
+      const fIn = ms(form, "fadeIn");
+      const fOut = ms(form, "fadeOut");
+      if ([vol, srcIn, fIn, fOut].some(v => !Number.isFinite(v) || v < 0) || vol > 2 || fIn + fOut > dur) return;
+      onLiveChange({
+        ...item,
+        ...common,
+        sourceInMs: srcIn,
+        volume: vol,
+        fadeInMs: fIn,
+        fadeOutMs: fOut,
+        loop: form.get("loop") === "on",
+      });
+    } else if (!isAudio) {
+      const text = String(form.get("text") ?? "");
+      if (!text.trim()) return;
+      onLiveChange({ ...item, ...common, text });
+    }
+  };
+
+  const handleAnchorChange = (nextAnchor: string, formEl: HTMLFormElement | null) => {
     const clipStart = (id: string) => layoutVideo.find(entry => entry.id === id)?.startMs ?? 0;
     const currentOffsetMs = Math.round((Number(offsetText) || 0) * 1000);
     const absStartMs = anchorVal === "timeline" ? currentOffsetMs : clipStart(anchorVal) + currentOffsetMs;
@@ -756,19 +1249,24 @@ function OverlayFields({ item, video, layoutVideo, apply, remove }: {
       : Math.max(0, absStartMs - clipStart(nextAnchor));
     setAnchorVal(nextAnchor);
     setOffsetText(String(Number((nextOffsetMs / 1000).toFixed(3))));
+    if (formEl) setTimeout(() => emitLiveFromForm(formEl), 0);
   };
 
-  return <form className="comic-overlay-fields" onSubmit={event => {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const common = { anchor: position(form), durationMs: ms(form, "duration") };
-    apply(isAudio ? {
-      ...item, ...common, sourceInMs: ms(form, "source"), volume: Number(form.get("volume")) / 100,
-      fadeInMs: ms(form, "fadeIn"), fadeOutMs: ms(form, "fadeOut"), loop: form.get("loop") === "on",
-    } : { ...item, ...common, text: String(form.get("text") ?? "") });
-  }}>
+  return <form
+    className="comic-overlay-fields"
+    onInput={event => emitLiveFromForm(event.currentTarget)}
+    onSubmit={event => {
+      event.preventDefault();
+      const form = new FormData(event.currentTarget);
+      const common = { anchor: position(form), durationMs: ms(form, "duration") };
+      apply(isAudio ? {
+        ...item, ...common, sourceInMs: ms(form, "source"), volume: Number(form.get("volume")) / 100,
+        fadeInMs: ms(form, "fadeIn"), fadeOutMs: ms(form, "fadeOut"), loop: form.get("loop") === "on",
+      } : { ...item, ...common, text: String(form.get("text") ?? "") });
+    }}
+  >
     <label>{t("时间锚点")}<select name="anchor" aria-label={t("时间锚点")} value={anchorVal}
-      onChange={event => handleAnchorChange(event.target.value)}>
+      onChange={event => handleAnchorChange(event.target.value, event.currentTarget.form)}>
       <option value="timeline">{t("工程起点")}</option>
       {video.map((clip, index) => <option key={clip.id} value={clip.id}>{t("片段 {0}", [index + 1])}</option>)}
     </select></label>
@@ -779,18 +1277,38 @@ function OverlayFields({ item, video, layoutVideo, apply, remove }: {
       <TimeField label={t("音频入点（秒）")} name="source" value={item.sourceInMs} />
       <TimeField label={t("淡入（秒）")} name="fadeIn" value={item.fadeInMs} />
       <TimeField label={t("淡出（秒）")} name="fadeOut" value={item.fadeOutMs} />
-      <label>{t("音量（%）")}<input name="volume" type="number" min={0} max={200} required defaultValue={Math.round(item.volume * 100)} /></label>
+      <label>
+        {t("音量（%）")}
+        <input name="volume" type="number" min={0} max={200} required defaultValue={Math.round(item.volume * 100)} />
+      </label>
       <label className="comic-track-loop"><input type="checkbox" name="loop" defaultChecked={item.loop} />{t("循环")}</label>
-    </> : <label>{t("字幕文字")}<textarea aria-label={t("字幕文字")} name="text" required maxLength={2000} defaultValue={item.text} /></label>}
-    <div className="comic-actions"><button type="submit">{t("应用轨道设置")}</button><button type="button" onClick={remove}>{t("移除")}</button></div>
+    </> : (
+      <label>
+        {t("字幕文字")}
+        <textarea aria-label={t("字幕文字")} name="text" required maxLength={2000} defaultValue={item.text} />
+      </label>
+    )}
+    <div className="comic-actions">
+      <button type="submit" className="primary">{t("应用轨道设置")}</button>
+      <button type="button" onClick={remove}>{t("移除")}</button>
+    </div>
   </form>;
 }
 
 function TimeField({ label, name, value, min = 0 }: { label: string; name: string; value: number; min?: number }) {
-  return <label>{label}<input type="number" name={name} min={min} max={300} step={0.001} required defaultValue={seconds(value)} /></label>;
+  return (
+    <label>
+      {label}
+      <input type="number" name={name} min={min} max={300} step={0.001} required defaultValue={seconds(value)} />
+    </label>
+  );
 }
 
-function AudioPicker({ track, choose, close }: { track: "music" | "sfx"; choose: (material: ComicMaterial) => void; close: () => void }) {
+function AudioPicker({ track, choose, close }: {
+  track: "music" | "sfx";
+  choose: (material: ComicMaterial) => void;
+  close: () => void;
+}) {
   const { t } = useI18n();
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
@@ -798,20 +1316,26 @@ function AudioPicker({ track, choose, close }: { track: "music" | "sfx"; choose:
   useEffect(() => {
     const controller = new AbortController();
     setState(null);
-    void comicLibraryApi.materials({ kind: track === "music" ? "music" : "sound", query: search, page: String(page) }, controller.signal)
+    const kind = track === "music" ? "music" : "sound";
+    void comicLibraryApi.materials({ kind, query: search, page: String(page) }, controller.signal)
       .then(value => { if (!controller.signal.aborted) setState(value); })
       .catch(() => { if (!controller.signal.aborted) setState("error"); });
     return () => controller.abort();
   }, [track, search, page]);
   return <div className="comic-track-picker">
     <div className="comic-actions">
-      <label>{t("搜索音频素材")}<input value={search} maxLength={120} onChange={event => { setSearch(event.target.value); setPage(1); }} /></label>
+      <label>
+        {t("搜索音频素材")}
+        <input value={search} maxLength={120} onChange={event => { setSearch(event.target.value); setPage(1); }} />
+      </label>
       <button type="button" onClick={close}>{t("取消")}</button>
     </div>
     {state === null ? <p role="status">{t("加载中…")}</p> : state === "error" ? <p role="alert">{t("操作失败，请重试")}</p> : <>
       {state.entries.length ? <ul>{state.entries.map(material => <li key={material.id}>
         <span>{material.name} · {t("{0} 秒", [seconds(material.media.durationMs ?? 0)])}</span>
-        <button type="button" disabled={!material.media.durationMs} onClick={() => choose(material)}>{t("添加到轨道")}</button>
+        <button type="button" disabled={!material.media.durationMs} onClick={() => choose(material)}>
+          {t("添加到轨道")}
+        </button>
       </li>)}</ul> : <p>{t("素材库暂无此类音频")}</p>}
       <div className="comic-actions">
         <button type="button" disabled={page < 2} onClick={() => setPage(value => value - 1)}>{t("上一页")}</button>
@@ -822,7 +1346,8 @@ function AudioPicker({ track, choose, close }: { track: "music" | "sfx"; choose:
 }
 
 function CaptionStyleFields({ timeline, change }: {
-  timeline: ComicTimeline; change: (style: NonNullable<ComicTimeline["captionStyle"]>) => void;
+  timeline: ComicTimeline;
+  change: (style: NonNullable<ComicTimeline["captionStyle"]>) => void;
 }) {
   const { t } = useI18n();
   const style = timeline.captionStyle ?? { size: "medium", position: "medium", color: "white" };

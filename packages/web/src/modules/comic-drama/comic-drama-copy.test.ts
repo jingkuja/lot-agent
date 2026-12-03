@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ComicSpeechPresetMeta } from "@lot-agent/core/comic-drama";
 import { ApiClientError } from "../../api/client.js";
+import { translate } from "../../i18n/locale.js";
 import { messages } from "../../i18n/messages.js";
 import { presetVoiceLabel } from "./ComicCharacterVoice.js";
 import { comicDirectorError } from "./director-api.js";
@@ -492,11 +493,43 @@ describe("comic-drama error copy and trilingual i18n coverage", () => {
       "清空搜索",
       "没有匹配的分镜",
       "更多操作",
+      "当前时间码",
+      "实时联动",
+      "编辑字幕：{0}",
+      "上一帧",
+      "下一帧",
+      "分割",
+      "删除所选",
+      "时间线缩放档位",
+      "输入字幕内容…",
+      "字幕样式",
+      "拖动裁切片段入点",
+      "拖动裁切片段出点",
+      "关闭轨道属性",
+      "剪辑工具",
+      "对齐选项",
+      "调整时间线高度",
+      "默认高度",
+      "拖动或按方向键调整高度，双击或按回车恢复默认",
+      "撤销（Ctrl/⌘ + Z）",
+      "重做（Ctrl/⌘ + Shift + Z）",
+      "在播放头处分割（Ctrl/⌘ + B）",
+      "播放工程（空格键）",
+      "暂停（空格键）",
     ];
     for (const key of requiredKeys) {
       expect(messages[key]?.en).toBeTruthy();
       expect(messages[key]?.id).toBeTruthy();
     }
+  });
+
+  it.each([
+    ["zh", "已在 1.25s 处分割字幕轨", "296 像素"],
+    ["en", "Split Captions at 1.25s", "296 pixels"],
+    ["id", "Takarir dibelah pada 1.25s", "296 piksel"],
+  ] as const)("formats the split feedback and separator value in %s", (locale, splitFeedback, size) => {
+    expect(translate("已在 {0} 处分割{1}", locale, ["1.25s", translate("字幕轨", locale)])).toBe(splitFeedback);
+    expect(translate("{0} 像素", locale, [296])).toBe(size);
   });
 
   it("prefers server-returned presetCatalog labels and falls back to COMIC_SPEECH_PRESET_CATALOG", () => {

@@ -411,88 +411,92 @@ export function ComicDramaEditWorkspace({
     );
   }
 
-  return (
-    <div className="comic-drama-edit-workspace">
-      <nav className="comic-hierarchy-bar" aria-label={t("剪辑层级路径")}>
-        <button type="button" className="comic-hierarchy-btn" onClick={exit}>
-          {t("剪辑工作台")}
+  const navigation = (
+    <nav className="comic-hierarchy-bar" aria-label={t("剪辑层级路径")}>
+      <button type="button" className="comic-hierarchy-btn" onClick={exit}>
+        {t("剪辑工作台")}
+      </button>
+      <span className="comic-hierarchy-sep" aria-hidden="true">›</span>
+      <div className="comic-hierarchy-tier" data-tier="drama">
+        <span className="comic-hierarchy-level">{t("整部剧")}</span>
+        <button type="button" className="comic-hierarchy-drama-link" onClick={goBackToSelect}>
+          《{task.dramaTitle}》
         </button>
-        <span className="comic-hierarchy-sep" aria-hidden="true">›</span>
-        <div className="comic-hierarchy-tier" data-tier="drama">
-          <span className="comic-hierarchy-level">{t("整部剧")}</span>
-          <button type="button" className="comic-hierarchy-drama-link" onClick={goBackToSelect}>
-            《{task.dramaTitle}》
-          </button>
-          <button type="button" className="comic-hierarchy-btn" onClick={goBackToSelect}>
-            {t("返回选集（{0} 集）", [episodes.length])}
-          </button>
-        </div>
-        <span className="comic-hierarchy-sep" aria-hidden="true">›</span>
-        <div className="comic-hierarchy-tier" data-tier="episode">
-          <span className="comic-hierarchy-level">{t("具体操作台")}</span>
-          {episodes.length > 0 && (
-            <select
-              className="comic-hierarchy-select"
-              aria-label={t("切换分集操作台")}
-              value={activeSeriesId ?? ""}
-              onChange={event => {
-                if (event.target.value) switchEpisode(event.target.value);
-              }}
-            >
-              {episodes.map(ep => (
-                <option key={ep.seriesId} value={ep.seriesId}>
-                  {t("第 {0} 集（{1}）", [ep.episodeNo, ep.title])}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-        <div className="comic-hierarchy-actions">
-          {activeSeriesId && (
-            <button
-              type="button"
-              className="comic-hierarchy-btn"
-              onClick={() => openEpisodeProduction(activeSeriesId)}
-            >
-              {t("回到本集分镜")}
-            </button>
-          )}
+        <button type="button" className="comic-hierarchy-btn" onClick={goBackToSelect}>
+          {t("返回选集（{0} 集）", [episodes.length])}
+        </button>
+      </div>
+      <span className="comic-hierarchy-sep" aria-hidden="true">›</span>
+      <div className="comic-hierarchy-tier" data-tier="episode">
+        <span className="comic-hierarchy-level">{t("具体操作台")}</span>
+        {episodes.length > 0 && (
+          <select
+            className="comic-hierarchy-select"
+            aria-label={t("切换分集操作台")}
+            value={activeSeriesId ?? ""}
+            onChange={event => {
+              if (event.target.value) switchEpisode(event.target.value);
+            }}
+          >
+            {episodes.map(ep => (
+              <option key={ep.seriesId} value={ep.seriesId}>
+                {t("第 {0} 集（{1}）", [ep.episodeNo, ep.title])}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+      <div className="comic-hierarchy-actions">
+        {activeSeriesId && (
           <button
             type="button"
             className="comic-hierarchy-btn"
-            onClick={() => openDramaHub(dramaId, "episodes")}
+            onClick={() => openEpisodeProduction(activeSeriesId)}
           >
-            {t("全剧筹备")}
+            {t("回到本集分镜")}
           </button>
-        </div>
-      </nav>
+        )}
+        <button
+          type="button"
+          className="comic-hierarchy-btn"
+          onClick={() => openDramaHub(dramaId, "episodes")}
+        >
+          {t("全剧筹备")}
+        </button>
+      </div>
+    </nav>
+  );
 
-      {!edit ? (
-        <div className="comic-empty comic-drama-empty-episodes">
-          <h2>{t("暂无分集操作台")}</h2>
-          <p>{t("请返回选集页选择有效分集或先创建第 1 集。")}</p>
-          <button type="button" className="primary" onClick={goBackToSelect}>
-            {t("返回选集")}
-          </button>
-        </div>
-      ) : (
-        <ComicEditWorkspace
-          key={edit.id}
-          id={edit.id}
-          initialData={edit}
-          dramaEpisodes={episodes}
-          embeddedInDramaTask
-          setGuard={registerChildGuard}
-          openVideo={openVideo}
-          openVoiceLibrary={openVoiceLibrary}
-          onProjectChange={handleProjectUpdated}
-          onOpenDramaSelect={openDramaTaskSelect ? () => openDramaTaskSelect(dramaId) : exit}
-          onEpisodeProduction={openEpisodeProduction}
-          onRenderUpdated={refreshEpisodeList}
-          onSwitchEpisode={openEpisodeEditor}
-          exit={exit}
-        />
-      )}
+  if (!edit) return (
+    <div className="comic-drama-edit-workspace">
+      {navigation}
+      <div className="comic-empty comic-drama-empty-episodes">
+        <h2>{t("暂无分集操作台")}</h2>
+        <p>{t("请返回选集页选择有效分集或先创建第 1 集。")}</p>
+        <button type="button" className="primary" onClick={goBackToSelect}>
+          {t("返回选集")}
+        </button>
+      </div>
     </div>
+  );
+
+  return (
+    <ComicEditWorkspace
+      key={edit.id}
+      id={edit.id}
+      initialData={edit}
+      dramaEpisodes={episodes}
+      embeddedInDramaTask
+      navigation={navigation}
+      setGuard={registerChildGuard}
+      openVideo={openVideo}
+      openVoiceLibrary={openVoiceLibrary}
+      onProjectChange={handleProjectUpdated}
+      onOpenDramaSelect={openDramaTaskSelect ? () => openDramaTaskSelect(dramaId) : exit}
+      onEpisodeProduction={openEpisodeProduction}
+      onRenderUpdated={refreshEpisodeList}
+      onSwitchEpisode={openEpisodeEditor}
+      exit={exit}
+    />
   );
 }

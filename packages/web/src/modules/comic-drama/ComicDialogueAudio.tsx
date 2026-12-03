@@ -149,7 +149,7 @@ export function ComicDialogueAudio({
         <span className="comic-stage-collapse-label">{t(isCollapsed ? "展开" : "收起")}</span>
       </button>
     </header>
-    <div className="comic-stage-card-body" hidden={isCollapsed}>
+    <div className="comic-stage-card-body" role="group" aria-label={t("台词")} tabIndex={0} hidden={isCollapsed}>
       {clipContext && (
         <div className="comic-dialogue-context" key={item.id}>
           <div className="comic-dialogue-context-main">

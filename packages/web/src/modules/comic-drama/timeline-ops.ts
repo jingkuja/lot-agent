@@ -1,9 +1,10 @@
 import {
-  comicTimelineOverflow, layoutComicTimeline,
+  COMIC_RENDER_MAX_VIDEO_CLIPS, comicTimelineOverflow, layoutComicTimeline,
   type ComicEditSource, type ComicTimeline,
 } from "@lot-agent/core/comic-drama";
 
 export type OverlayTrack = "voice" | "music" | "sfx" | "subtitles";
+export type TimelineTrack = "video" | OverlayTrack;
 export type AudioOverlayItem = ComicTimeline["voice"][number];
 export type SubtitleOverlayItem = ComicTimeline["subtitles"][number];
 export type OverlayItem = AudioOverlayItem | SubtitleOverlayItem;
@@ -51,9 +52,34 @@ export type TrackShiftResult = {
   linkedCount: number;
 };
 
+export type VideoTrimResult = {
+  timeline: ComicTimeline;
+  previewMs: number;
+  inMs: number;
+  outMs: number;
+  changed: boolean;
+};
+
+export type TimelineSplitResult = {
+  timeline: ComicTimeline;
+  track: TimelineTrack;
+  leftId: string;
+  rightId: string;
+};
+
 export function formatTimelineSec(ms: number): string {
   const sec = Number((ms / 1000).toFixed(2));
   return `${sec}s`;
+}
+
+export function formatNleTimecode(ms: number): string {
+  const safe = Math.max(0, Math.round(ms));
+  const totalCs = Math.round(safe / 10);
+  const mins = Math.floor(totalCs / 6000);
+  const rem = totalCs % 6000;
+  const secs = Math.floor(rem / 100);
+  const cs = rem % 100;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${String(cs).padStart(2, "0")}`;
 }
 
 export function computeRulerTicks(totalMs: number, zoom: number): RulerTick[] {
@@ -562,4 +588,208 @@ export function getOverlayItemTitle(
   const named = audio ? audioNames[audio.mediaId] : undefined;
   if (named) return named;
   return translate(track === "music" ? "音乐 {0}" : "音效 {0}", [index + 1]);
+}
+
+export function trimVideoClip(
+  timeline: ComicTimeline,
+  videoItemId: string,
+  edge: "start" | "end",
+  deltaMs: number,
+): VideoTrimResult {
+  const index = timeline.video.findIndex(item => item.id === videoItemId);
+  if (index < 0) return { timeline, previewMs: 0, inMs: 0, outMs: 0, changed: false };
+  const item = timeline.video[index]!;
+  const inOverlap = item.transitionIn.durationMs;
+  const outOverlap = timeline.video[index + 1]?.transitionIn.durationMs ?? 0;
+  let maxAnchoredEnd = 0;
+  for (const track of ["voice", "sfx", "music", "subtitles"] as const) {
+    for (const entry of timeline[track]) {
+      if (entry.anchor.kind === "clip" && entry.anchor.videoItemId === videoItemId) {
+        maxAnchoredEnd = Math.max(maxAnchoredEnd, entry.anchor.offsetMs + entry.durationMs);
+      }
+    }
+  }
+  const currentLen = item.outMs - item.inMs;
+  const requiredMin = Math.max(200, inOverlap + outOverlap + 100, maxAnchoredEnd);
+  const safeMinLen = Math.min(currentLen, requiredMin);
+
+  let nextInMs = item.inMs;
+  let nextOutMs = item.outMs;
+  if (edge === "start") {
+    const maxIn = Math.max(0, item.outMs - safeMinLen);
+    nextInMs = Math.round(Math.max(0, Math.min(maxIn, item.inMs + deltaMs)));
+  } else {
+    const minOut = Math.min(item.sourceDurationMs, item.inMs + safeMinLen);
+    nextOutMs = Math.round(Math.max(minOut, Math.min(item.sourceDurationMs, item.outMs + deltaMs)));
+  }
+
+  const changed = nextInMs !== item.inMs || nextOutMs !== item.outMs;
+  const priorOverflow = new Set(comicTimelineOverflow(timeline));
+  const rawNext: ComicTimeline = changed
+    ? {
+      ...timeline,
+      video: timeline.video.map((entry, i) => (
+        i === index ? { ...entry, inMs: nextInMs, outMs: nextOutMs } : entry
+      )),
+    }
+    : timeline;
+
+  const nextLayout = layoutComicTimeline(rawNext);
+  const newlyOverflowing = new Set(
+    comicTimelineOverflow(rawNext).filter(overflowId => !priorOverflow.has(overflowId)),
+  );
+  let finalTimeline = rawNext;
+  if (newlyOverflowing.size > 0 && nextLayout.durationMs > 0) {
+    const clampNewlyOverflowing = <T extends OverlayItem>(items: T[], placements: { startMs: number }[]) =>
+      items.map((entry, idx) => (
+        newlyOverflowing.has(entry.id)
+          ? fixSingleOverflowItem(entry, placements[idx]?.startMs ?? 0, nextLayout.durationMs)
+          : entry
+      ));
+    finalTimeline = {
+      ...rawNext,
+      voice: clampNewlyOverflowing(rawNext.voice, nextLayout.voice),
+      sfx: clampNewlyOverflowing(rawNext.sfx, nextLayout.sfx),
+      music: clampNewlyOverflowing(rawNext.music, nextLayout.music),
+      subtitles: clampNewlyOverflowing(rawNext.subtitles, nextLayout.subtitles),
+    };
+  }
+
+  const placed = nextLayout.video[index]!;
+  const previewMs = edge === "start"
+    ? placed.startMs
+    : Math.max(placed.startMs, placed.endMs - outOverlap - 1);
+  return { timeline: finalTimeline, previewMs, inMs: nextInMs, outMs: nextOutMs, changed };
+}
+
+export function splitTimelineAtPlayhead(
+  timeline: ComicTimeline,
+  playheadMs: number,
+  target?: { track: TimelineTrack; id: string },
+  options?: { makeId?: () => string; audioDurations?: ReadonlyMap<string, number> },
+): TimelineSplitResult | null {
+  const makeId = options?.makeId ?? (() => crypto.randomUUID());
+  const layout = layoutComicTimeline(timeline);
+  const cutMs = Math.round(playheadMs);
+  if (layout.durationMs <= 0 || cutMs <= 0 || cutMs >= layout.durationMs) return null;
+
+  if (target && target.track !== "video") {
+    const track = target.track;
+    const idx = timeline[track].findIndex(entry => entry.id === target.id);
+    const placed = idx >= 0 ? layout[track][idx] : undefined;
+    if (idx >= 0 && placed && cutMs >= placed.startMs + 100 && cutMs <= placed.endMs - 100) {
+      const item = timeline[track][idx]!;
+      const leftDur = cutMs - placed.startMs;
+      const rightDur = Math.max(1, item.durationMs - leftDur);
+      const leftAnchor = resolveAnchorForMove(timeline, layout, item.anchor, placed.startMs, leftDur);
+      const rightAnchor = resolveAnchorForMove(timeline, layout, item.anchor, cutMs, rightDur);
+      const newId = makeId();
+      if ("mediaId" in item) {
+        const audioItem = item as AudioOverlayItem;
+        const sourceDur = options?.audioDurations?.get(audioItem.mediaId);
+        const rawRightSourceIn = audioItem.sourceInMs + leftDur;
+        const rightSourceIn = audioItem.loop && sourceDur && sourceDur > 0
+          ? rawRightSourceIn % sourceDur
+          : rawRightSourceIn;
+        if (!audioItem.loop && sourceDur !== undefined && rightSourceIn >= sourceDur) return null;
+        const leftItem = clampAudioFades({ ...audioItem, anchor: leftAnchor, durationMs: leftDur, fadeOutMs: 0 }, leftDur);
+        const rightItem = clampAudioFades({
+          ...audioItem,
+          id: newId,
+          anchor: rightAnchor,
+          durationMs: rightDur,
+          sourceInMs: rightSourceIn,
+          fadeInMs: 0,
+        }, rightDur);
+        const nextItems = [...timeline[track]];
+        nextItems.splice(idx, 1, leftItem, rightItem);
+        return {
+          timeline: { ...timeline, [track]: nextItems },
+          track,
+          leftId: item.id,
+          rightId: newId,
+        };
+      }
+      const subItem = item as SubtitleOverlayItem;
+      const leftSub: SubtitleOverlayItem = { ...subItem, anchor: leftAnchor, durationMs: leftDur };
+      const rightSub: SubtitleOverlayItem = { ...subItem, id: newId, anchor: rightAnchor, durationMs: rightDur };
+      const nextSubs = [...timeline.subtitles];
+      nextSubs.splice(idx, 1, leftSub, rightSub);
+      return {
+        timeline: { ...timeline, subtitles: nextSubs },
+        track: "subtitles",
+        leftId: subItem.id,
+        rightId: newId,
+      };
+    }
+    return null;
+  }
+
+  if (timeline.video.length >= COMIC_RENDER_MAX_VIDEO_CLIPS) return null;
+  let videoIdx = -1;
+  if (target?.track === "video") {
+    const candidate = timeline.video.findIndex(v => v.id === target.id);
+    const placed = candidate >= 0 ? layout.video[candidate] : undefined;
+    if (placed && cutMs > placed.startMs && cutMs < placed.endMs) videoIdx = candidate;
+  }
+  if (videoIdx < 0) {
+    videoIdx = layout.video.reduce(
+      (active, clip, i) => (clip.startMs < cutMs && cutMs < clip.endMs ? i : active),
+      -1,
+    );
+  }
+  if (videoIdx < 0) return null;
+
+  const clip = timeline.video[videoIdx]!;
+  const placed = layout.video[videoIdx]!;
+  const clipDur = clip.outMs - clip.inMs;
+  const leftLen = cutMs - placed.startMs;
+  const rightLen = clipDur - leftLen;
+  const inOverlap = clip.transitionIn.durationMs;
+  const outOverlap = timeline.video[videoIdx + 1]?.transitionIn.durationMs ?? 0;
+  if (leftLen < Math.max(250, inOverlap + 100) || rightLen < Math.max(250, outOverlap + 100)) {
+    return null;
+  }
+
+  const newId = makeId();
+  const splitSourceMs = clip.inMs + leftLen;
+  const leftClip = { ...clip, outMs: splitSourceMs };
+  const rightClip = {
+    ...clip,
+    id: newId,
+    inMs: splitSourceMs,
+    transitionIn: { kind: "cut" as const, durationMs: 0 as const },
+  };
+  const nextVideo = [...timeline.video];
+  nextVideo.splice(videoIdx, 1, leftClip, rightClip);
+
+  const reanchor = <T extends OverlayItem>(items: T[]): T[] => items.map(entry => {
+    if (entry.anchor.kind !== "clip" || entry.anchor.videoItemId !== clip.id) return entry;
+    const endOffset = entry.anchor.offsetMs + entry.durationMs;
+    if (endOffset <= leftLen) return entry;
+    if (entry.anchor.offsetMs >= leftLen) {
+      return {
+        ...entry,
+        anchor: { kind: "clip", videoItemId: newId, offsetMs: entry.anchor.offsetMs - leftLen },
+      };
+    }
+    return {
+      ...entry,
+      anchor: { kind: "timeline", offsetMs: Math.max(0, placed.startMs + entry.anchor.offsetMs) },
+    };
+  });
+
+  return {
+    timeline: {
+      ...timeline,
+      video: nextVideo,
+      voice: reanchor(timeline.voice),
+      sfx: reanchor(timeline.sfx),
+      music: reanchor(timeline.music),
+      subtitles: reanchor(timeline.subtitles),
+    },
+    track: "video",
+    leftId: clip.id,
+    rightId: newId,
+  };
 }

@@ -9,9 +9,9 @@ import { ComicTempPreviewDialog } from "./ComicTempPreviewDialog.js";
 import { ComicTimelineTracks } from "./ComicTimelineTracks.js";
 import { comicEditApi } from "./edit-api.js";
 import {
-  computeRulerTicks, fixAllTimelineOverflows, fixOverlayOverflow, getOverlayItemTitle,
+  computeRulerTicks, fixAllTimelineOverflows, fixOverlayOverflow, formatNleTimecode, getOverlayItemTitle,
   getTrackShiftBounds, moveOverlayItem, resizeOverlayItem, resolveAnchorForMove,
-  shiftOverlayTrack, snapEdgeMs, snapTimelineMs,
+  shiftOverlayTrack, snapEdgeMs, snapTimelineMs, splitTimelineAtPlayhead, trimVideoClip,
 } from "./timeline-ops.js";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -219,10 +219,137 @@ describe("timeline-ops pure timeline manipulation", () => {
     expect(getOverlayItemTitle(timeline, "voice", 0, [], {}, t)).toBe("配音 1 · 第一句台词");
     expect(getOverlayItemTitle(timeline, "music", 0, [], { [uuid(204)]: "雨夜钢琴曲" }, t)).toBe("雨夜钢琴曲");
     expect(getOverlayItemTitle(timeline, "sfx", 0, [], {}, t)).toBe("音效 1");
+    expect(formatNleTimecode(0)).toBe("00:00.00");
+    expect(formatNleTimecode(2500)).toBe("00:02.50");
+    expect(formatNleTimecode(65430)).toBe("01:05.43");
+  });
+
+  it("trims video clips directly on timeline and clamps newly overflowing timeline BGM", () => {
+    const base = makeTimeline();
+    const withFullBgm = comicTimelineSchema.parse({
+      ...base,
+      music: [{ ...base.music[0]!, durationMs: 10000 }],
+    });
+    const res = trimVideoClip(withFullBgm, uuid(2), "end", -1500);
+    expect(res.changed).toBe(true);
+    expect(res.inMs).toBe(0);
+    expect(res.outMs).toBe(4500);
+    expect(comicTimelineSchema.safeParse(res.timeline).success).toBe(true);
+    expect(comicTimelineOverflow(res.timeline)).toEqual([]);
+    const nextLayout = layoutComicTimeline(res.timeline);
+    expect(nextLayout.durationMs).toBe(8500);
+    expect(res.timeline.music[0]!.durationMs).toBe(8500);
+    expect(res.previewMs).toBe(8499);
+  });
+
+  it("splits video clips and overlay items cleanly at playhead while preserving exact timings", () => {
+    const timeline = makeTimeline();
+    const beforeLayout = layoutComicTimeline(timeline);
+
+    // Split subtitle item at 3100ms (inside 2500..3700ms)
+    const subSplit = splitTimelineAtPlayhead(
+      timeline,
+      3100,
+      { track: "subtitles", id: uuid(40) },
+      { makeId: () => uuid(901) },
+    );
+    expect(subSplit).toBeTruthy();
+    expect(subSplit!.track).toBe("subtitles");
+    expect(comicTimelineSchema.safeParse(subSplit!.timeline).success).toBe(true);
+    const subLayout = layoutComicTimeline(subSplit!.timeline);
+    expect(subLayout.subtitles.map(s => [s.startMs, s.endMs])).toEqual([
+      [2500, 3100],
+      [3100, 3700],
+      [4500, 6000],
+    ]);
+
+    // Split video clip 1 (0..4000ms) at 3000ms, spanning voice/subtitle (2500..3700ms) across the cut!
+    const vidSplit = splitTimelineAtPlayhead(
+      timeline,
+      3000,
+      { track: "video", id: uuid(1) },
+      { makeId: () => uuid(902) },
+    );
+    expect(vidSplit).toBeTruthy();
+    expect(vidSplit!.track).toBe("video");
+    expect(comicTimelineSchema.safeParse(vidSplit!.timeline).success).toBe(true);
+    expect(comicTimelineOverflow(vidSplit!.timeline)).toEqual([]);
+    const afterLayout = layoutComicTimeline(vidSplit!.timeline);
+    expect(afterLayout.durationMs).toBe(beforeLayout.durationMs);
+    expect(afterLayout.video.map(v => [v.startMs, v.endMs])).toEqual([
+      [0, 3000],
+      [3000, 4000],
+      [4000, 10000],
+    ]);
+    expect(afterLayout.voice).toEqual(beforeLayout.voice);
+    expect(afterLayout.subtitles).toEqual(beforeLayout.subtitles);
+  });
+
+  it("keeps the video intact when the playhead is outside the selected subtitle or too close to its edges", () => {
+    const timeline = makeTimeline();
+    const selected = { track: "subtitles", id: uuid(40) } as const;
+    const makeId = vi.fn(() => uuid(903));
+    for (const playhead of [1500, 2500, 2599, 3601, 3700, 6500]) {
+      expect(splitTimelineAtPlayhead(timeline, playhead, selected, { makeId })).toBeNull();
+    }
+    expect(makeId).not.toHaveBeenCalled();
+    expect(splitTimelineAtPlayhead(timeline, 1500, undefined, { makeId })?.track).toBe("video");
   });
 });
 
 describe("ComicTimelineTracks UI usability & compatibility", () => {
+  it.each(["pointerup", "pointercancel", "Escape"])("previews linked subtitles during a drag and handles %s", endEvent => {
+    const timeline = makeTimeline();
+    const update = vi.fn();
+    const onPreviewTimelineChange = vi.fn<(next: ComicTimeline | null) => void>();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() => root.render(createElement(ComicTimelineTracks, {
+        timeline, videoSources: [], audioSources: [], positionMs: 2500, seek: vi.fn(), selectVideo: vi.fn(),
+        update, disabled: false, onPreviewTimelineChange,
+      })));
+      const lane = container.querySelector('.comic-track-lane[data-track="voice"]')!;
+      vi.spyOn(lane, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1000, 32));
+      const clip = lane.querySelector<HTMLButtonElement>(".comic-track-item")!;
+      const pointer = (type: string, clientX: number) => act(() => {
+        clip.dispatchEvent(new PointerEvent(type, { pointerId: 1, clientX, button: 0, bubbles: true }));
+      });
+
+      pointer("pointerdown", 300);
+      pointer("pointermove", 480);
+      const preview = onPreviewTimelineChange.mock.lastCall?.[0];
+      expect(preview).toBeTruthy();
+      const previewLayout = layoutComicTimeline(preview!);
+      expect(previewLayout.voice[0]?.startMs).toBe(4300);
+      expect(previewLayout.subtitles[0]?.startMs).toBe(4300);
+      expect(update).not.toHaveBeenCalled();
+
+      if (endEvent === "Escape") {
+        act(() => clip.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+        expect(onPreviewTimelineChange).toHaveBeenLastCalledWith(null);
+        pointer("pointermove", 500);
+        expect(onPreviewTimelineChange).toHaveBeenLastCalledWith(null);
+        pointer("pointerup", 500);
+        act(() => clip.click());
+        expect(clip.getAttribute("aria-pressed")).toBe("false");
+      } else {
+        pointer(endEvent, 480);
+      }
+      expect(onPreviewTimelineChange).toHaveBeenLastCalledWith(null);
+      if (endEvent === "pointerup") {
+        expect(update).toHaveBeenCalledTimes(1);
+        expect(update).toHaveBeenCalledWith(preview);
+      } else {
+        expect(update).not.toHaveBeenCalled();
+      }
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
   it("supports one-click +2s whole voice track shift, quick nudge, and preserves 5-row Playwright selectors", () => {
     const timeline = makeTimeline();
     const updates: ComicTimeline[] = [];
@@ -339,6 +466,62 @@ describe("ComicTimelineTracks UI usability & compatibility", () => {
       expect(previewBtn).toBeTruthy();
       act(() => { previewBtn!.click(); });
       expect(onPreviewTemp).toHaveBeenCalledTimes(1);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("live-scrubs preview playhead when trimming video handles on timeline and splits at playhead", () => {
+    const timeline = makeTimeline();
+    const seek = vi.fn<(ms: number) => void>();
+    const update = vi.fn<(next: ComicTimeline) => void>();
+    const onPreviewTimelineChange = vi.fn<(next: ComicTimeline | null) => void>();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(createElement(ComicTimelineTracks, {
+          timeline,
+          videoSources: [],
+          audioSources: [],
+          selectedVideo: uuid(2),
+          positionMs: 6000,
+          seek,
+          selectVideo: vi.fn(),
+          update,
+          disabled: false,
+          onPreviewTimelineChange,
+        }));
+      });
+      const videoLane = container.querySelector('.comic-track-lane[data-track="video"]')!;
+      vi.spyOn(videoLane, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1000, 32));
+      const clip2EndHandle = videoLane.querySelectorAll(".comic-track-handle-end")[1]!;
+      act(() => {
+        clip2EndHandle.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 2, clientX: 1000, button: 0, bubbles: true }));
+      });
+      act(() => {
+        clip2EndHandle.dispatchEvent(new PointerEvent("pointermove", { pointerId: 2, clientX: 850, button: 0, bubbles: true }));
+      });
+      const livePreview = onPreviewTimelineChange.mock.lastCall?.[0];
+      expect(livePreview).toBeTruthy();
+      expect(livePreview!.video[1]!.outMs).toBe(4500);
+      expect(seek).toHaveBeenLastCalledWith(8499);
+
+      act(() => {
+        clip2EndHandle.dispatchEvent(new PointerEvent("pointerup", { pointerId: 2, clientX: 850, button: 0, bubbles: true }));
+      });
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(update.mock.lastCall?.[0]?.video[1]?.outMs).toBe(4500);
+
+      // Test split button at 6000ms (inside clip 2: 4000..10000ms)
+      const splitBtn = container.querySelector("button.comic-split-btn") as HTMLButtonElement;
+      expect(splitBtn).toBeTruthy();
+      expect(splitBtn.disabled).toBe(false);
+      act(() => { splitBtn.click(); });
+      expect(update).toHaveBeenCalledTimes(2);
+      expect(update.mock.lastCall?.[0]?.video).toHaveLength(3);
     } finally {
       act(() => root.unmount());
       container.remove();

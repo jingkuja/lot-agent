@@ -7,7 +7,7 @@ import type {
 } from "@lot-agent/core/comic-drama";
 import { api } from "../../api/client.js";
 import { LanguageProvider } from "../../i18n/index.js";
-import { LOCALE_STORAGE_KEY } from "../../i18n/locale.js";
+import { LOCALE_STORAGE_KEY, type Locale } from "../../i18n/locale.js";
 import { ComicDialogueAudio } from "./ComicDialogueAudio.js";
 import { ComicDramaEditWorkspace } from "./ComicDramaEditWorkspace.js";
 import { ComicEditsIndex } from "./ComicEditList.js";
@@ -29,7 +29,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function mount(node: React.ReactElement, locale: "zh" | "en" = "zh"): Promise<HTMLDivElement> {
+async function mount(node: React.ReactElement, locale: Locale = "zh"): Promise<HTMLDivElement> {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.spyOn(api, "getProductLinks").mockResolvedValue({
@@ -393,6 +393,14 @@ describe("editing workbench drama tasks and episode-unit workflow", () => {
     });
 
     expect(hostEn.textContent).toContain("Workbench - Ep. 1 (Night 1)");
+    const heading = hostEn.querySelector(".comic-editor-screen > .comic-heading");
+    expect(heading?.querySelector(".comic-editor-episode-progress")?.textContent).toBe("2 timeline clips · 2/2 shots adopted");
+    const mergeJump = [...heading!.querySelectorAll("button")].find(button => button.textContent?.includes("Merge episode deliverable"));
+    const mergePanel = hostEn.querySelector<HTMLElement>("#comic-episode-merge-panel")!;
+    const scrollToMerge = vi.spyOn(mergePanel, "scrollIntoView").mockImplementation(() => {});
+    act(() => mergeJump!.click());
+    expect(scrollToMerge).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
+    expect(hostEn.querySelector(".comic-episode-assembly-bar")).toBeNull();
     expect(hostEn.textContent).toContain("Merge into episode deliverable");
     expect(hostEn.textContent).toContain("Merge into episode MP4");
     expect(hostEn.textContent).toContain("~9.5s");
@@ -460,6 +468,9 @@ describe("editing workbench drama tasks and episode-unit workflow", () => {
     });
 
     expect(host.textContent).toContain("操作台 - 第 1 集（雨夜里的过期快乐）");
+    expect(host.querySelector(".comic-editor-episode-progress")?.textContent).toBe("时间线 0 段 · 分镜已采用 0/4");
+    expect(host.querySelector(".comic-video-track-card")?.textContent).toContain("尚有 4 个分镜未采用成片");
+    expect(host.textContent).not.toContain("合并成一集剧成果");
     expect(getSpy).toHaveBeenCalledTimes(0);
 
     const reloadBtn = Array.from(host.querySelectorAll("button")).find(b => b.textContent === "重新读取工程");
@@ -625,15 +636,29 @@ describe("editing workbench drama tasks and episode-unit workflow", () => {
     const dialoguePanel = stage?.querySelector(".comic-dialogue-panel");
     expect(dialoguePanel).toBeTruthy();
 
-    const multitrack = host.querySelector(".comic-multitrack");
+    const multitrack = stage?.querySelector(".comic-multitrack");
     expect(multitrack).toBeTruthy();
-    expect(Boolean(dialoguePanel!.compareDocumentPosition(multitrack!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(stage?.querySelector(".comic-timeline-preview")?.nextElementSibling).toBe(multitrack);
 
     const clipRows = Array.from(host.querySelectorAll(".comic-video-track li"));
+    const details = () => document.querySelector(".comic-track-details[role='tooltip']");
+    const pointAt = (row: Element, event: "pointerover" | "pointerout") => {
+      act(() => row.dispatchEvent(new PointerEvent(event, { bubbles: true, pointerType: "mouse" })));
+    };
     expect(clipRows).toHaveLength(2);
-    expect(clipRows[0]?.textContent).toContain("已配音 1");
-    expect(clipRows[0]?.textContent).toContain("字幕 1");
-    expect(clipRows[0]?.textContent).toContain("配音中");
+    expect(clipRows[0]?.textContent).toBe("01深夜双重打击");
+    const [up, down, remove] = [...clipRows[0]!.querySelectorAll<HTMLButtonElement>(".comic-track-row-actions button")];
+    expect([up, down, remove].map(button => button?.getAttribute("aria-label"))).toEqual(["上移", "下移", "移除"]);
+    expect(up?.disabled).toBe(true);
+    expect(down?.disabled).toBe(false);
+    expect(details()).toBeNull();
+    pointAt(clipRows[0]!, "pointerover");
+    expect(details()?.textContent).toContain("版本 1 · 6.042 秒");
+    expect(details()?.textContent).toContain("已配音 1");
+    expect(details()?.textContent).toContain("字幕 1");
+    expect(details()?.textContent).toContain("配音中");
+    pointAt(clipRows[0]!, "pointerout");
+    expect(details()).toBeNull();
     expect(linesSpy).toHaveBeenCalledWith(projectId, clipItem1, expect.anything());
     expect(dialoguePanel?.textContent).toContain("深夜双重打击");
     expect(dialoguePanel?.textContent).toContain("鲜食五折，最后十分钟。");
@@ -646,7 +671,10 @@ describe("editing workbench drama tasks and episode-unit workflow", () => {
     });
 
     expect(clip2Btn.getAttribute("aria-pressed")).toBe("true");
-    expect(clipRows[1]?.textContent).toContain("配音中");
+    pointAt(clipRows[1]!, "pointerover");
+    expect(details()?.textContent).toContain("配音中");
+    act(() => clip2Btn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(details()).toBeNull();
     expect(linesSpy).toHaveBeenCalledWith(projectId, clipItem2, expect.anything());
     expect(dialoguePanel?.querySelector(".comic-dialogue-context")?.textContent).toContain("暴雨冲进便利店");
     expect(dialoguePanel?.textContent).toContain("雨太大了，先躲一躲。");
@@ -665,16 +693,19 @@ describe("editing workbench drama tasks and episode-unit workflow", () => {
     expect(dialoguePanel?.querySelector(".comic-dialogue-context")?.textContent).toContain("深夜双重打击");
 
     const dialogueButton = (label: string) => [...dialoguePanel!.querySelectorAll("button")].find(button => button.textContent === label);
+    pointAt(clipRows[0]!, "pointerover");
+    expect(details()?.textContent).toContain("字幕 1");
     expect(dialogueButton("移除字幕")?.disabled).toBe(false);
     act(() => dialogueButton("移除字幕")!.click());
     expect(dialoguePanel?.textContent).not.toContain("已加字幕");
-    expect(clipRows[0]?.textContent).not.toContain("字幕 1");
+    expect(details()?.textContent).not.toContain("字幕 1");
     expect(dialogueButton("移除配音")?.disabled).toBe(false);
     expect(dialogueButton("这句加入字幕轨")?.disabled).toBe(false);
     act(() => dialogueButton("这句加入字幕轨")!.click());
     expect(dialoguePanel?.textContent).toContain("已加字幕");
-    expect(clipRows[0]?.textContent).toContain("字幕 1");
+    expect(details()?.textContent).toContain("字幕 1");
     expect(dialogueButton("移除字幕")?.disabled).toBe(false);
+    pointAt(clipRows[0]!, "pointerout");
 
     const previewCard = stage?.querySelector(".comic-timeline-preview") as HTMLElement;
     const videoCard = stage?.querySelector(".comic-video-track-card") as HTMLElement;
@@ -852,6 +883,145 @@ describe("editing workbench drama tasks and episode-unit workflow", () => {
     });
     expect(stage?.getAttribute("data-orientation")).toBe("landscape");
     expect(player.style.aspectRatio).toBe("21 / 9");
+  });
+
+  it.each([
+    ["zh", "编辑字幕", "预览播放位置", "调整时间线高度", "默认高度", "324 像素", "下一帧"],
+    ["en", "Edit caption", "Preview position", "Resize timeline", "Default height", "324 pixels", "Next frame"],
+    ["id", "Edit takarir", "Posisi pratinjau", "Ubah tinggi linimasa", "Tinggi standar", "324 piksel", "Bingkai berikutnya"],
+  ] as const)("edits captions and controls the preview and separator in %s", async (
+    locale, editCaption, previewPosition, resizeTimeline, defaultHeight, resizedHeight, nextFrame,
+  ) => {
+    const projectId = uuid(701);
+    const seriesId = uuid(702);
+    const clipItem1 = uuid(711);
+    const take1 = uuid(721);
+    const media1 = uuid(731);
+    const subId = uuid(741);
+
+    const editProject: ComicEdit = {
+      id: projectId,
+      seriesId,
+      taskKind: "free",
+      title: "实时反馈验证工程",
+      revision: 1,
+      updatedAt: "2026-12-03T06:00:00.000Z",
+      timeline: {
+        schemaVersion: 1,
+        aspectRatio: "9:16",
+        video: [{
+          id: clipItem1,
+          takeId: take1,
+          sourceDurationMs: 5000,
+          inMs: 0,
+          outMs: 5000,
+          volume: 1,
+          transitionIn: { kind: "cut", durationMs: 0 },
+        }],
+        voice: [],
+        sfx: [],
+        music: [],
+        subtitles: [{
+          id: subId,
+          text: "初始台词画面",
+          anchor: { kind: "clip", videoItemId: clipItem1, offsetMs: 0 },
+          durationMs: 2500,
+        }],
+      },
+      sources: [{
+        takeId: take1,
+        mediaId: media1,
+        seriesId,
+        seriesTitle: "测试集",
+        clipId: uuid(751),
+        clipOrdinal: 1,
+        scene: "街头转角",
+        version: 1,
+        durationMs: 5000,
+        aspectRatio: "9:16",
+        adopted: null,
+      }],
+      audioSources: [],
+    };
+
+    vi.spyOn(comicEditApi, "renders").mockResolvedValue({ entries: [], nextCursor: null });
+    vi.spyOn(comicLibraryApi, "links").mockResolvedValue({ url: "https://example.com/clip.mp4", thumbnailUrl: null });
+    vi.spyOn(comicEditApi, "lines").mockResolvedValue({ clipRevision: 1, presets: ["nova"], characters: [], lines: [] });
+
+    const host = await mount(createElement(ComicEditWorkspace, {
+      id: projectId,
+      initialData: editProject,
+      exit: vi.fn(),
+      openVideo: vi.fn(),
+      setGuard: vi.fn(),
+    }), locale);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const captionOnCanvas = host.querySelector<HTMLButtonElement>("button.comic-preview-caption")!;
+    expect(captionOnCanvas?.textContent).toBe("初始台词画面");
+    expect(captionOnCanvas.getAttribute("aria-label")).toContain(editCaption);
+    expect(host.querySelector(".comic-track-inspector")).toBeNull();
+
+    // Clicking subtitle directly on preview monitor opens the timeline side-docked inspector
+    act(() => { captionOnCanvas.click(); });
+    const inspector = host.querySelector(".comic-multitrack .comic-track-inspector") as HTMLElement;
+    expect(inspector).toBeTruthy();
+
+    // Live typing in subtitle textarea reflects on preview monitor immediately before saving
+    const textarea = inspector.querySelector<HTMLTextAreaElement>('textarea[name="text"]')!;
+    act(() => {
+      textarea.value = "实时同步的新字幕";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.querySelector(".comic-preview-caption")?.textContent).toBe("实时同步的新字幕");
+    expect(host.querySelector(".comic-timeline-preview")?.getAttribute("data-live-preview")).toBe("true");
+
+    // Frame step button advances timecode accurately
+    const nextFrameBtn = host.querySelector<HTMLButtonElement>(`button[aria-label="${nextFrame}"]`)!;
+    expect(nextFrameBtn).toBeTruthy();
+    act(() => { nextFrameBtn.click(); });
+    expect(host.querySelector(".comic-preview-timecode")?.textContent).toContain("00:00.04");
+
+    const press = (target: EventTarget, key: string, options: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options });
+      act(() => target.dispatchEvent(event));
+      return event.defaultPrevented;
+    };
+    const scrubber = host.querySelector<HTMLElement>(`[role="slider"][aria-label="${previewPosition}"]`)!;
+    expect(press(scrubber, "ArrowRight")).toBe(true);
+    expect(scrubber.getAttribute("aria-valuenow")).toBe("84");
+    expect(press(scrubber, "End")).toBe(true);
+    expect(scrubber.getAttribute("aria-valuenow")).toBe("5000");
+    expect(captionOnCanvas.isConnected).toBe(false);
+    expect(press(scrubber, "Home")).toBe(true);
+
+    const videoRow = host.querySelector<HTMLButtonElement>(".comic-video-track .comic-track-label")!;
+    act(() => videoRow.click());
+    expect(host.querySelector(".comic-track-inspector")).toBeNull();
+
+    const separator = host.querySelector<HTMLElement>(`[role="separator"][aria-label="${resizeTimeline}"]`)!;
+    const timelinePanel = host.querySelector(".comic-multitrack")!;
+    vi.spyOn(timelinePanel, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 900, 300));
+    expect(separator.getAttribute("aria-controls")).toBe(timelinePanel.id);
+    expect(separator.getAttribute("aria-valuetext")).toBe(defaultHeight);
+    expect(press(separator, "ArrowUp")).toBe(true);
+    expect(separator.getAttribute("aria-valuetext")).toBe(resizedHeight);
+    expect(press(separator, "End")).toBe(true);
+    expect(separator.getAttribute("aria-valuenow")).toBe("500");
+    expect(press(separator, "Enter")).toBe(true);
+    expect(separator.getAttribute("aria-valuetext")).toBe(defaultHeight);
+
+    const ruler = host.querySelector<HTMLElement>(".comic-preview-scrubber")!;
+    for (let step = 0; step < 7; step += 1) press(ruler, "ArrowRight");
+    expect(press(videoRow, "b", { ctrlKey: true })).toBe(true);
+    expect(host.querySelectorAll(".comic-video-track li")).toHaveLength(2);
+    expect(press(videoRow, "z", { metaKey: true })).toBe(true);
+    expect(host.querySelectorAll(".comic-video-track li")).toHaveLength(1);
+    expect(press(videoRow, "z", { metaKey: true, shiftKey: true })).toBe(true);
+    expect(host.querySelectorAll(".comic-video-track li")).toHaveLength(2);
   });
 });
 

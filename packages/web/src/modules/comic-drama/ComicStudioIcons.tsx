@@ -150,6 +150,14 @@ export function ArrowDownIcon({ size = 14 }: IconProps) {
   );
 }
 
+export function ArrowUpIcon({ size = 14 }: IconProps) {
+  return (
+    <Icon size={size}>
+      <path d="M12 19V5M6 11l6-6 6 6" />
+    </Icon>
+  );
+}
+
 export function ElementsGridIcon({ size = 15 }: IconProps) {
   return (
     <Icon size={size}>
