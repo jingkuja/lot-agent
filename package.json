@@ -1,0 +1,32 @@
+{
+  "name": "lot-agent",
+  "private": true,
+  "scripts": {
+    "dev": "concurrently -n core,server,worker,web -c blue,green,cyan,magenta \"pnpm --filter @lot-agent/core run dev\" \"pnpm --filter @lot-agent/server run dev\" \"pnpm --filter @lot-agent/server run dev:worker\" \"pnpm --filter @lot-agent/web run dev\"",
+    "dev:server": "pnpm --filter @lot-agent/server run dev",
+    "dev:web": "pnpm --filter @lot-agent/web run dev",
+    "dev:desktop": "pnpm --filter @lot-agent/desktop run build && concurrently -n web,electron -c magenta,yellow \"pnpm --filter @lot-agent/web run dev --mode desktop\" \"wait-on http://localhost:5173 && pnpm --filter @lot-agent/desktop run dev\"",
+    "dist:desktop": "pnpm --filter @lot-agent/desktop run dist",
+    "dist:desktop:win": "pnpm --filter @lot-agent/desktop run dist:win",
+    "dist:desktop:mac": "pnpm --filter @lot-agent/desktop run dist:mac",
+    "release:desktop": "node packages/desktop/scripts/release.mjs",
+    "build": "pnpm -r run build",
+    "clean": "pnpm -r run clean",
+    "test": "vitest run",
+    "typecheck": "pnpm --filter @lot-agent/core run build && tsc --noEmit -p packages/core && tsc --noEmit -p packages/server && tsc --noEmit -p packages/web",
+    "check:line-width": "node packages/server/scripts/check-line-width.mjs",
+    "check:agent-navigation:ui": "node packages/server/scripts/check-agent-navigation-ui.mjs",
+    "check:desktop-tools:ui": "node packages/server/scripts/check-desktop-tools-ui.mjs",
+    "check:feishu:ui": "node packages/server/scripts/check-feishu-ui.mjs",
+    "check:desktop-updates:ui": "node packages/server/scripts/check-desktop-updates-ui.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "concurrently": "^9.0.0",
+    "happy-dom": "20.14.6",
+    "typescript": "^5.7.0",
+    "vitest": "^2.0.0",
+    "wait-on": "^9.1.0"
+  },
+  "packageManager": "pnpm@10.33.0"
+}

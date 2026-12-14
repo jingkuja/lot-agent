@@ -1,0 +1,40 @@
+{
+  "name": "@lot-agent/server",
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node --import tsx/esm src/index.ts",
+    "dev:worker": "node --import tsx/esm src/workers/index.ts",
+    "build": "tsup",
+    "clean": "rm -rf dist",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.0.0",
+    "@larksuiteoapi/node-sdk": "^1.75.0",
+    "@lot-agent/core": "workspace:*",
+    "bullmq": "^5.0.0",
+    "docx": "^9.7.1",
+    "hono": "^4.0.0",
+    "ioredis": "^5.0.0",
+    "jszip": "^3.10.1",
+    "mammoth": "^1.12.0",
+    "marked": "^18.0.5",
+    "pdf-parse": "^2.4.5",
+    "pdfkit": "^0.19.1",
+    "pg": "^8.0.0",
+    "pptxgenjs": "^4.0.1",
+    "sharp": "^0.35.5",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@types/pdfkit": "^0.17.6",
+    "@types/pg": "^8.0.0",
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
+    "tsup": "^8.0.0",
+    "tsx": "^4.0.0",
+    "typescript": "^5.7.0",
+    "vitest": "^2.0.0"
+  }
+}

@@ -1,0 +1,50 @@
+node_modules/
+dist/
+.zcode/
+*.tsbuildinfo
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/assets
+data/documents
+data/uploads
+data/localstorage
+data/tmp
+data/image-receipts/
+packages/*/dist/
+packages/*/data/
+.env
+.env.local
+config/local.json
+config/*.tmp
+.DS_Store
+*.db
+*.log
+packages/desktop/release/
+packages/miniprogram/project.private.config.json
+packages/miniprogram/miniprogram/miniprogram_npm/
+design/
+/docs/
+
+# Private knowledge originals must never be committed or served as static files.
+data/knowledge/
+
+# Reference video originals, model receipts and signed share links are private.
+data/marketing-analysis/
+data/marketing-analysis-probes/
+data/media-tools/
+# Per-draft twin narration takes (private user audio).
+data/marketing-narration/
+# Digital presenter voice takes, prepared inputs and downloaded clips.
+data/digital-presenter/
+# Comic drama private sources and thumbnails.
+data/comic-drama/
+
+# Backups contain credentials/business data.
+data/backups/
+
+# WeChat DevTools local settings when importing the repository root.
+/project.private.config.json
+
+# Desktop release private keys must stay outside Git.
+*update-private*.pem

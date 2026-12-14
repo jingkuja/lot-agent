@@ -1,0 +1,62 @@
+{
+  "pages": [
+    "pages/boot/index",
+    "pages/studio/index",
+    "pages/poster/index",
+    "pages/video/index",
+    "pages/gallery/index",
+    "pages/mine/index",
+    "pages/materials/index",
+    "pages/about/index",
+    "pages/edit/index",
+    "pages/preview/index",
+    "pages/recharge/index"
+  ],
+  "window": {
+    "navigationBarTitleText": "美图海报",
+    "navigationBarBackgroundColor": "#faf6f0",
+    "navigationBarTextStyle": "black",
+    "backgroundColor": "#faf6f0",
+    "backgroundTextStyle": "dark"
+  },
+  "tabBar": {
+    "color": "#82766c",
+    "selectedColor": "#c86b4b",
+    "backgroundColor": "#faf6f0",
+    "borderStyle": "white",
+    "list": [
+      {
+        "pagePath": "pages/studio/index",
+        "text": "创图",
+        "iconPath": "assets/tab-studio.png",
+        "selectedIconPath": "assets/tab-studio-active.png"
+      },
+      {
+        "pagePath": "pages/video/index",
+        "text": "创影",
+        "iconPath": "assets/tab-video.png",
+        "selectedIconPath": "assets/tab-video-active.png"
+      },
+      {
+        "pagePath": "pages/gallery/index",
+        "text": "作品",
+        "iconPath": "assets/tab-gallery.png",
+        "selectedIconPath": "assets/tab-gallery-active.png"
+      },
+      {
+        "pagePath": "pages/mine/index",
+        "text": "我的",
+        "iconPath": "assets/tab-mine.png",
+        "selectedIconPath": "assets/tab-mine-active.png"
+      }
+    ]
+  },
+  "style": "v2",
+  "lazyCodeLoading": "requiredComponents",
+  "sitemapLocation": "sitemap.json",
+  "permission": {
+    "scope.writePhotosAlbum": {
+      "desc": "把做好的图片和视频保存到你的手机相册"
+    }
+  }
+}
