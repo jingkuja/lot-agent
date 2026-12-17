@@ -49,3 +49,30 @@ export function resolveLlmSelection(
   if (persisted && llmCatalog.some((m) => m.id === persisted)) return persisted;
   return llmCatalog[0]?.id ?? null;
 }
+
+/** Only UI keys are encoded. API requests always carry the original model and provider separately. */
+export function pickerModels(models: CatalogModel[], translate: (label: string) => string = value => value) {
+  const counts = new Map<string, number>();
+  for (const m of models) counts.set(m.id, (counts.get(m.id) ?? 0) + 1);
+  return models.map(m => ({
+    ...m, modelId: m.id, id: JSON.stringify([m.provider, m.id]),
+    label: counts.get(m.id) === 1 ? m.label ?? m.id : `${translate(m.label ?? m.id)} · ${m.provider}`,
+  }));
+}
+
+export function pickerSelection(models: ReturnType<typeof pickerModels>, model?: string | null, provider?: string | null) {
+  if (!model) return models[0]?.id ?? null;
+  const matches = models.filter(m => m.modelId === model && (!provider || provider === m.provider));
+  return matches.length === 1 ? matches[0].id : null;
+}
+
+export function selectedOption(
+  models: ReturnType<typeof pickerModels>,
+  key: string | null,
+  binding?: { modelId: string; providerId: string | null },
+) {
+  const selected = key ?? pickerSelection(models, binding?.modelId, binding?.providerId);
+  return models.find(item => item.id === selected);
+}
+
+export { pickerModels as llmPickerModels, pickerSelection as llmPickerSelection };

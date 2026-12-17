@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { EMPTY_SELECTED, fillModelDefaults, groupForKind, resolveImageSelection, resolveLlmSelection } from "./model-defaults.js";
-import type { CatalogModel } from "./model-filter.js";
+import {
+  pickerModels, pickerSelection, selectedOption, EMPTY_SELECTED, fillModelDefaults, groupForKind, resolveImageSelection, resolveLlmSelection,
+} from "./model-defaults.js";
+import { visibleImageModels, visibleVideoModels, type CatalogModel } from "./model-filter.js";
 
 const m = (id: string, type: CatalogModel["type"]): CatalogModel => ({ id, type, provider: "p" });
 
@@ -100,4 +102,28 @@ describe("groupForKind", () => {
     expect(groupForKind("copywriting")).toBe("llm");
     expect(groupForKind(undefined)).toBe("llm");
   });
+});
+
+it("keeps the provider/model pair across catalog reordering and requires a new choice for a missing or ambiguous binding", () => {
+  const models = ["a", "b"].map(provider => ({ ...m("shared", "llm"), provider }));
+  const options = pickerModels(models);
+  expect(options[0].label).not.toBe(options[1].label);
+  expect(pickerSelection(options)).toBe(options[0].id);
+  expect(pickerSelection(pickerModels(models.reverse()), "shared", "a")).toBe(options[0].id);
+  expect(pickerSelection(options, "shared")).toBeNull();
+  expect(pickerSelection(options, "shared", "gone")).toBeNull();
+});
+
+it.each([
+  ["image", "gpt-image-2.5-flare"], ["image", "gpt-image-1.5"], ["image", "linqu-image"], ["video", "grok-imagine-video-1.5"],
+] as const)("preserves duplicate %s providers for %s and requires reselection on removal", (type, id) => {
+  const models = ["a", "b"].map(provider => ({ ...m(id, type), provider }));
+  const options = pickerModels(type === "image" ? visibleImageModels(models) : visibleVideoModels(models));
+  expect(options).toHaveLength(2);
+  expect(options[0].label).not.toBe(options[1].label);
+  const binding = { modelId: id, providerId: "b" };
+  expect(selectedOption(options, null, binding)).toMatchObject({ provider: "b", modelId: id });
+  expect(selectedOption(options.slice(0, 1), null, binding)).toBeUndefined();
+  expect(selectedOption(options.slice(0, 1), options[1].id)).toBeUndefined();
+  expect(selectedOption(options, options[0].id, binding)).toMatchObject({ provider: "a", modelId: id });
 });

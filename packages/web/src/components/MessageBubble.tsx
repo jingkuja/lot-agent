@@ -1,5 +1,4 @@
 import type { PosterFields, PosterStyle, PosterTemplate } from "@lot-agent/core/poster";
-import { RunRecoveryCard } from "./RunRecoveryCard.js";
 import { runStatusLabels } from "../lib/run-status.js";
 import { useI18n } from "../i18n/index.js";
 import React, { useState, useCallback } from "react";
@@ -232,9 +231,6 @@ export function MessageBubble({
       <div className="message-wrapper-inner">
         {message.runStatus && message.runStatus !== "completed" && !message.isStreaming && (
           <div className="message-content" role="status">{t(runStatusLabels[message.runStatus])}</div>
-        )}
-        {message.runStatus === "unknown_outcome" && message.conversationId && (
-          <RunRecoveryCard conversationId={message.conversationId} />
         )}
         {message.thinking && (
           <CollapsibleToolCard

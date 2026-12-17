@@ -295,6 +295,9 @@ export async function* mapGeminiSseStream(
     }
     const out: ChatChunk[] = [];
     const candidate = payload.candidates?.[0];
+    if (finishReason && (candidate?.content?.parts?.length || (candidate?.finishReason && candidate.finishReason !== finishReason))) {
+      throw new LLMResponseError("Gemini returned content or conflicting status after termination", usage);
+    }
     if (candidate?.finishReason) finishReason = candidate.finishReason;
     for (const part of candidate?.content?.parts ?? []) {
       recordedParts.push(part);
@@ -336,15 +339,14 @@ export async function* mapGeminiSseStream(
     throw error;
   }
 
-  if (!finishReason && !toolCalls.length && !recordedParts.length) {
+  if (!finishReason) {
     throw new LLMResponseError("Gemini stream ended before completion (missing finishReason)", usage);
   }
-  for (const toolCall of toolCalls) {
-    yield { type: "tool_call", toolCall };
-  }
-  const mappedFinish = toolCalls.length > 0 && (!finishReason || finishReason === "STOP")
-    ? "tool_calls"
-    : GEMINI_FINISH_REASONS[finishReason ?? ""] ?? (finishReason?.toLowerCase() || "stop");
+  // Only a provider-confirmed successful terminal may release buffered operations.
+  const approved = finishReason === "STOP";
+  if (approved) for (const toolCall of toolCalls) yield { type: "tool_call", toolCall };
+  const mappedFinish = approved && toolCalls.length ? "tool_calls"
+    : Object.hasOwn(GEMINI_FINISH_REASONS, finishReason) ? GEMINI_FINISH_REASONS[finishReason] : "incomplete";
   yield {
     type: "done",
     finishReason: mappedFinish,

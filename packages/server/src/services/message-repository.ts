@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Message, ContentPart } from "@lot-agent/core";
+import type { Message, ContentPart, ToolContext } from "@lot-agent/core";
 import type { DB } from "../db/database.js";
 import type { AttachmentRef } from "./attachment-extractor.js";
 
@@ -9,20 +9,36 @@ import type { AttachmentRef } from "./attachment-extractor.js";
  * original streamAgentResponse implementation.
  */
 export class MessageRepository {
-  constructor(private readonly db: DB, private readonly runId?: string, private readonly finalMessageId?: string) {}
+  constructor(
+    private readonly db: DB,
+    private readonly runId?: string,
+    private readonly finalMessageId?: string,
+    private readonly replacing = false,
+  ) {}
 
-  forRun(runId: string, finalMessageId?: string): MessageRepository { return new MessageRepository(this.db, runId, finalMessageId); }
+  forRun(runId: string, finalMessageId?: string, replacing = false): MessageRepository {
+    return new MessageRepository(this.db, runId, finalMessageId, replacing);
+  }
+
+  // Keep failed attempts visible for diagnosis, but never use them as prior answers.
+  // A successful replacement clears this marker atomically with retiring the previous answer.
+  private get replacement() {
+    return this.replacing ? { replacementRunId: this.runId } : {};
+  }
 
   /** Insert the user message and return its generated id. */
   async saveUserMessage(
     conversationId: string,
     userMessage: string,
     attachments?: AttachmentRef[],
+    turn?: { id: string; mediaGrant?: ToolContext["mediaGrant"]; mediaHold?: object | null },
   ): Promise<string> {
-    const userMsgId = randomUUID();
+    const userMsgId = turn?.id ?? randomUUID();
     await this.db.addMessage(userMsgId, conversationId, "user", userMessage, {
       ...(this.runId ? { runId: this.runId } : {}),
+      mediaHold: turn?.mediaHold,
       metadata: {
+        ...(turn?.mediaGrant && { mediaGrant: turn.mediaGrant }),
         ...(attachments?.length ? { attachments } : {}),
       },
     });
@@ -42,7 +58,8 @@ export class MessageRepository {
     const stored = await this.db.getMessages(conversationId);
     // Queued channel tasks may already have later user/result rows. Never leak them into this turn.
     const cutoff = stored.findIndex(m => m.id === excludeMessageId);
-    const filtered = (cutoff < 0 ? stored : stored.slice(0,cutoff)).filter(m => m.role !== "assistant" || !["pending","running"].includes(String(m.metadata?.feishuStatus)));
+    const filtered = (cutoff < 0 ? stored : stored.slice(0, cutoff)).filter(m =>
+      !m.metadata?.replacementRunId && (m.role !== "assistant" || !["pending", "running"].includes(String(m.metadata?.feishuStatus))));
 
     // Tool calls live in a side table (message_tool_calls), keyed by message id —
     // NOT on the messages row. Load them so an assistant turn that issued tool
@@ -128,7 +145,7 @@ export class MessageRepository {
       conversationId,
       "assistant",
       content,
-      { ...(this.runId ? { runId: this.runId } : {}), toolCallId: undefined, metadata: thinking ? { thinking } : {} }
+      { ...(this.runId ? { runId: this.runId } : {}), toolCallId: undefined, metadata: { ...this.replacement, ...(thinking ? { thinking } : {}) } }
     );
     for (const tc of toolCalls) {
       await this.db.addToolCall(assistantMsgId, tc.id, tc.name, tc.arguments);
@@ -152,7 +169,8 @@ export class MessageRepository {
       // A failed call must stay recognizable after reload: the web renders
       // interactive calls (propose_outline/ask_user) as confirmation cards
       // and needs to skip the ones whose execution was rejected.
-      { ...(this.runId ? { runId: this.runId } : {}), toolCallId, metadata: { ...(isError ? { isError: true } : {}), ...(errorKind ? { errorKind } : {}) } }
+      { ...(this.runId ? { runId: this.runId } : {}), toolCallId,
+        metadata: { ...this.replacement, ...(isError ? { isError: true } : {}), ...(errorKind ? { errorKind } : {}) } }
     );
   }
 
@@ -181,6 +199,7 @@ export class MessageRepository {
       {
         ...(this.runId ? { runId: this.runId } : {}),
         metadata: {
+          ...this.replacement,
           ...(run ? { runId: run.runId, runStatus: run.status } : {}),
           ...(thinking ? { thinking } : {}),
         },

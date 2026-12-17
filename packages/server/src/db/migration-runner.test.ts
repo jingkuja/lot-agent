@@ -167,7 +167,8 @@ describe("runMigrations", () => {
         [108, "comic-drama-edit-tasks"], [109, "volc-assets"], [110, "comic-drama-voices"], [111, "comic-drama-character-gender"],
         [112, "comic-drama-video-take-archive"], [113, "comic-drama-style-profiles"], [114, "comic-drama-library-deletion"],
         [115, "comic-drama-material-drama"], [116, "comic-drama-temporary-voices"], [117, "model-settings"],
-        [118, "prune-audio-portrait-model-settings"]]);
+        [118, "prune-audio-portrait-model-settings"],
+        [119, "chat-submission-key"], [120, "model-identity"]]);
     expect(calls.some(({ sql }) => sql.includes("CREATE TABLE IF NOT EXISTS virtual_payment_orders"))).toBe(true);
   });
 

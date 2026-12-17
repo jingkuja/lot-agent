@@ -160,6 +160,8 @@ export const migrations: Migration[] = [
   comicDramaTemporaryVoices,
   modelSettings,
   pruneAudioPortraitModelSettings,
+  chatSubmissionKey,
+  modelIdentity,
 ];
 import { marketingShotDurations } from "./0041-marketing-shot-durations.js";
 
@@ -240,3 +242,5 @@ import { comicDramaMaterialDrama } from "./0115-comic-drama-material-drama.js";
 import { comicDramaTemporaryVoices } from "./0116-comic-drama-temporary-voices.js";
 import { modelSettings } from "./0117-model-settings.js";
 import { pruneAudioPortraitModelSettings } from "./0118-prune-audio-portrait-model-settings.js";
+import { chatSubmissionKey } from "./0119-chat-submission-key.js";
+import { modelIdentity } from "./0120-model-identity.js";

@@ -221,3 +221,25 @@ describe("ModelSettingsService", () => {
     ).rejects.toBeInstanceOf(ModelSettingsError);
   });
 });
+
+it("keeps the provider binding when two LLMs have the same model ID", async () => {
+  const service = new ModelSettingsService(createMemoryRepo(), { validateBaseUrl: async () => {} });
+  for (const id of ["first", "second"]) await service.createProvider({
+    id, category: "llm", displayName: id, protocol: "openai-chat", baseUrl: "https://example.com", apiKey: "fixture",
+    models: [{ id: "shared", enabled: true }],
+  });
+  await expect(service.resolveModel("llm", "shared", "llm_default")).rejects.toThrow();
+  await service.updateDefaults({ defaults: {
+    llm_default: { providerId: "second", modelId: "shared" }, llm_utility: { providerId: "first", modelId: "shared" },
+  } });
+  expect((await service.getCatalog()).llm.filter(m => m.id === "shared").map(m => m.provider)).toEqual(["second", "first"]);
+  expect((await service.resolveModel("llm", "shared", "llm_default"))?.providerId).toBe("second");
+  expect((await service.resolveLlmProvider({ scene: "llm_utility" }))?.target.providerId).toBe("first");
+  await expect(service.resolveLlmProvider({ modelId: "shared", requireUnambiguous: true })).rejects.toThrow();
+  const choice = { providerId: "first", modelId: "shared" };
+  expect((await service.resolveLlmProvider(choice))?.target.providerId).toBe("first");
+  await service.upsertProvider("first", { enabled: false });
+  await expect(service.resolveLlmProvider({ scene: "llm_utility" })).rejects.toThrow();
+  await service.deleteProvider("first");
+  await expect(service.resolveLlmProvider(choice)).rejects.toThrow();
+});

@@ -24,6 +24,8 @@ describe.skipIf(process.env.IMAGE_PG_TEST !== "1")("image receipts on local Post
     created = true;
     await pool.query("CREATE TABLE tasks(id UUID PRIMARY KEY,user_id TEXT,status TEXT)");
     await imageCallReceipts.up(pool);
+    // Migration 0087 adds this field alongside tables outside this isolated fixture.
+    await pool.query("ALTER TABLE image_call_receipts ADD COLUMN gateway_request_id TEXT");
     root = await mkdtemp(join(tmpdir(), "image-receipts-test-"));
   });
   afterAll(async () => {
@@ -39,11 +41,12 @@ describe.skipIf(process.env.IMAGE_PG_TEST !== "1")("image receipts on local Post
     const claims = await Promise.all(stores.map(store => store.claim(0, "scope")));
     expect(claims.filter(Boolean)).toHaveLength(1);
     const owner = stores[claims.indexOf(true)];
-    await owner.save(0, { state: "completed", fingerprint: "scope", result: {
+    await owner.save(0, { state: "completed", fingerprint: "scope", gatewayRequestId: "gateway-id", result: {
       status: "completed", progress: 100, urls: ["data:image/png;base64,aGVsbG8=", "https://images.example/second.png"],
     } });
     const recovered = new PgImageCallStore(pool, root, "owner", id);
     const receipt = await recovered.get(0);
+    expect(receipt?.gatewayRequestId).toBe("gateway-id");
     const url = receipt!.result!.urls![0];
     expect(url).toMatch(/^image-receipt:/);
     expect((await recovered.read(url)).body.toString()).toBe("hello");

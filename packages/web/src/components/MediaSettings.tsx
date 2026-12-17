@@ -169,6 +169,7 @@ const POPUP_MAX_HEIGHT = 640;
 
 export interface ImageModelOption {
   id: string;
+  modelId?: string;
   label?: string;
   description?: string;
 }
@@ -207,7 +208,7 @@ export function ImageSettingsPicker({
   const [ratio, setRatio] = useState(() => lastImage.ratio);
   const [resolution, setResolution] = useState(() => lastImage.resolution);
   const [preset, setPreset] = useState<(typeof IMAGE_PRESETS)[number]>(IMAGE_PRESETS[0]);
-  const fixedSize = isGptImage15(selectedModel);
+  const fixedSize = isGptImage15(models.find(model => model.id === selectedModel)?.modelId ?? selectedModel);
   const count = allowCount ? n : 1;
   // Open upward unless the space above is short and below is roomier; never past the visible band.
   const [placement, setPlacement] = useState<{ below: boolean; maxHeight: number; left: number } | null>(null);
@@ -262,7 +263,7 @@ export function ImageSettingsPicker({
   const allRatios: string[] = [IMAGE_AUTO_RATIO, ...IMAGE_RATIOS];
   const firstRow = allRatios.slice(0, RATIO_ROW);
   const shownRatios = ratiosOpen ? allRatios : firstRow.includes(ratio) ? firstRow : [...firstRow.slice(0, -1), ratio];
-  const modelOptions = [...models].sort((a, b) => Number(isLingquImage(a.id)) - Number(isLingquImage(b.id)));
+  const modelOptions = [...models].sort((a, b) => Number(isLingquImage(a.modelId ?? a.id)) - Number(isLingquImage(b.modelId ?? b.id)));
 
   return (
     <div className="media-picker" ref={wrapRef}>
@@ -346,7 +347,7 @@ export function ImageSettingsPicker({
               {models.length ? (
                 <div className="image-model-grid">
                   {modelOptions.map((model) => {
-                    const description = imageModelDescription(model.id) ?? model.description;
+                    const description = imageModelDescription(model.modelId ?? model.id) ?? model.description;
                     const name = t(modelName(model.label ?? model.id));
                     return (
                       <button

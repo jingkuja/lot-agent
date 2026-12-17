@@ -74,7 +74,7 @@ function upstreamHandler(
     }, 30);
     return;
   }
-  if (req.url?.startsWith("/api/model-settings") || req.url?.startsWith("/api/uploads/")) {
+  if (req.url?.startsWith("/api/model-settings") || req.url === "/api/uploads" || req.url?.startsWith("/api/uploads/")) {
     if (req.headers.authorization !== "Bearer model-fixture") {
       res.writeHead(401);
       res.end();

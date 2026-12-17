@@ -65,7 +65,8 @@
         "toolOutput": 20000,
         "history": 44000
       },
-      "maxRawRounds": 15
+      "maxRawRounds": 15,
+      "maxCompressionAttempts": 4
     }
   },
   "mcp": {

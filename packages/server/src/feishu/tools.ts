@@ -81,7 +81,7 @@ export function createFeishuTools(service: FeishuService, userId: string, revisi
           requestId: hash(JSON.stringify([...key, ...(!self && identity === "bot" ? ["bot"] : [])])),
           ...(!self ? { alternateRequestId: hash(JSON.stringify([...key, ...(identity === "bot" ? [] : ["bot"])])) } : {}),
         }, revision, context.signal);
-        return { content: JSON.stringify({ status: "sent", ...result }) };
+        return { delivery: "receipt", content: JSON.stringify({ status: "sent", ...result }) };
       } catch (error) { return failure(error, true); }
     },
   }];

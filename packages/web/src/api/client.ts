@@ -141,6 +141,12 @@ export type ExportPosterOptions = PosterPreviewEdit & { scale?: 1 | 2; ratio?: P
 export type RestorePosterHandler = (messageId: string, index: number, versionIndex: number) => Promise<string | undefined>;
 export type ExportPosterHandler = (messageId: string, index: number, options: ExportPosterOptions) => Promise<string | undefined>;
 
+export interface ChatTurnOptions {
+  modelId?: string;
+  providerId?: string;
+  regenerateFrom?: string;
+}
+
 export interface ConversationProject { id: string; name: string; }
 
 export interface Conversation {
@@ -150,6 +156,7 @@ export interface Conversation {
   title: string;
   agent_id: string;
   model?: string | null;
+  provider?: string | null;
   metadata?: Record<string, unknown>;
   created_at: string;
   updated_at: string;
@@ -176,6 +183,8 @@ export interface Rating {
 
 export interface AgentEvent {
   type: "text" | "thinking" | "tool_call" | "tool_result" | "done" | "error" | "stream_end" | "artifact" | "title";
+  /** Stable source ID on stream_end, including failures after the user message was saved. */
+  userMessageId?: string;
   id?: string;
   /** tool_result variant: id of the tool_call this result answers. */
   toolCallId?: string;
@@ -420,14 +429,14 @@ export const api = {
       `/conversations?limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`
     ),
 
-  createConversation: (title?: string, agentId?: string, featureScope?: string, projectId?: string) =>
+  createConversation: (title?: string, agentId?: string, featureScope?: string, projectId?: string, choice?: Pick<ChatTurnOptions, "modelId" | "providerId">) =>
     request<Conversation>("/conversations", {
       method: "POST",
-      body: JSON.stringify({ title, agentId, featureScope, projectId }),
+      body: JSON.stringify({ title, agentId, featureScope, projectId, modelId: choice?.modelId, providerId: choice?.providerId }),
     }),
 
   getConversation: (id: string) =>
-    request<Conversation & { messages: StoredMessage[] }>(
+    request<Conversation & { messages: StoredMessage[]; hasPendingOperations?: boolean }>(
       `/conversations/${id}`
     ),
 
@@ -463,7 +472,7 @@ export const api = {
     // Caller may pass its own controller so a single Stop aborts both the
     // file-upload phase and the SSE stream.
     controller: AbortController = new AbortController(),
-    modelId?: string,
+    { modelId, providerId, regenerateFrom }: ChatTurnOptions = {},
   ): AbortController => {
     (async () => {
       let localPrepared = false;
@@ -478,7 +487,7 @@ export const api = {
             headers: {
               "Content-Type": "application/json",
             },
-            body: JSON.stringify({ content, attachments, modelId }),
+            body: JSON.stringify({ content, attachments, modelId, providerId, regenerateFrom }),
             signal: controller.signal,
           }
         );
@@ -566,6 +575,7 @@ export const api = {
       first_frame?: string;
       last_frame?: string;
       model?: string;
+      providerId?: string;
       /** Image scene; omitted for 自由创作. */
       scene?: string;
       posterReference?: PosterReference;

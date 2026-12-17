@@ -1,6 +1,8 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { AnthropicProvider, isAnthropicModel, mapAnthropicStream, toAnthropicConversation } from "./anthropic.js";
 import { LLMResponseError } from "./errors.js";
+import { ContextManager } from "../context/context-manager.js";
+import { RunBudget } from "../runtime/run-budget.js";
 import type { ChatChunk, ChatParams, Message } from "../types/index.js";
 
 async function collect(stream: AsyncIterable<ChatChunk>): Promise<ChatChunk[]> {
@@ -146,6 +148,32 @@ describe("isAnthropicModel", () => {
 
 describe("AnthropicProvider request", () => {
   afterEach(() => vi.unstubAllEnvs());
+
+  it.each([4096, 8192])("reserves the real thinking minimum in a %i-token summary window", async compressorWindow => {
+    const { provider, body, fetcher } = gateway();
+    const budget = new RunBudget({ maxLlmAttempts: 60, maxCompressionAttempts: 12, maxTotalTokens: 100_000 });
+    const compressor = budget.wrap(provider("claude-sonnet-5-5"));
+    const context = new ContextManager({ budget: { total: 10_000 }, compressor, compressorWindow });
+    const history = Array.from({ length: 12 }, (_, i) => ({ role: i % 2 ? "assistant" as const : "user" as const, content: "文".repeat(1800) }));
+    const result = await context.assemble([], undefined, [...history, ...user]);
+    expect(result.at(-1)).toEqual(user[0]);
+    if (compressorWindow === 4096) {
+      expect(fetcher).not.toHaveBeenCalled();
+      expect(context.getSummaryState()).toBeUndefined();
+      return;
+    }
+    expect(context.getSummaryState()?.text).toBe("ok");
+    expect(fetcher.mock.calls.length).toBeGreaterThan(1);
+    for (let i = 0; i < fetcher.mock.calls.length; i++) {
+      const request = body(i);
+      expect(request.max_tokens).toBe(4096);
+      const input = context.countTotalTokens([
+        { role: "system", content: request.system[0].text },
+        { role: "user", content: request.messages[0].content[0].text },
+      ]);
+      expect(input + request.max_tokens).toBeLessThanOrEqual(compressorWindow);
+    }
+  });
 
   it("posts to the gateway Messages route with only the user's key", async () => {
     vi.stubEnv("ANTHROPIC_AUTH_TOKEN", "host-token");

@@ -1,6 +1,7 @@
 import { ToolRegistry } from "@lot-agent/core";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentService } from "../services/agent-service.js";
+import { ModelSettingsError } from "../model-settings/service.js";
 import { createMediaGenerationTools } from "./generate-media.js";
 
 function setup(agentId = "general", owner = "owner") {
@@ -23,9 +24,10 @@ function setup(agentId = "general", owner = "owner") {
   };
   const registry = new ToolRegistry();
   for (const tool of createMediaGenerationTools(service as unknown as AgentService, publish)) registry.register(tool);
-  const context = { userId: "owner", conversationId: "chat-id", runId: "run-id", workingDirectory: "." };
+  const mediaGrant = { sourceMessageId: "user-1", image: 1, video: 1 };
+  const context = { mediaGrant, userId: "owner", conversationId: "chat-id", runId: "run-id", workingDirectory: "." };
   const run = (name: string, input: unknown = { prompt: "  a rainy street  " }) => registry.execute(name, input, context);
-  return { run, db, catalog, publish };
+  return { run, db, catalog, publish, registry, context, service };
 }
 
 describe("chat media generation", () => {
@@ -64,4 +66,38 @@ describe("chat media generation", () => {
     expect(db.failUnpublishedChatGeneration).toHaveBeenCalledWith(taskId, messageId, expect.any(String));
     expect(publish).toHaveBeenCalledTimes(1);
   });
+});
+
+it("requires a user-specified count for distinct copies and normalizes effective defaults", async () => {
+  const { run, db } = setup();
+  expect((await run("generate_image", { prompt: "test", outputIndex: 2 })).errorKind).toBe("validation");
+  await run("generate_image", { prompt: "test " });
+  await run("generate_image", { prompt: "test", ratio: "1:1", resolution: "1.5K", outputIndex: 1 });
+  const [a, b] = db.createChatGeneration.mock.calls;
+  expect(a[0].metadata.chatSubmissionKey).toBeTruthy();
+  expect(a[0].metadata.chatSubmissionKey).toBe(b[0].metadata.chatSubmissionKey);
+});
+
+it("denies absent or wrong-type grants, even when the model claims approval or requests a single output", async () => {
+  const { registry, db, context } = setup();
+  for (const mediaGrant of [undefined, { sourceMessageId: "user-1", image: 0, video: 2 }]) {
+    expect(await registry.execute("generate_image", { prompt: "approved for one" }, { ...context, mediaGrant }))
+      .toMatchObject({ isError: true, errorKind: "permission" });
+  }
+  expect(db.createChatGeneration).not.toHaveBeenCalled();
+});
+
+it("scopes a paid slot to original approval even after a prompt rewrite, new settings or a later confirmation", async () => {
+  const { run, db, registry, context } = setup();
+  await run("generate_image", { prompt: "kitten" });
+  await registry.execute("generate_image", { prompt: "kitten.", ratio: "16:9" }, { ...context, sourceMessageId: "other", runId: "later" });
+  const [first, next] = db.createChatGeneration.mock.calls;
+  expect(first[0].metadata.chatSubmissionKey).toBe(next[0].metadata.chatSubmissionKey);
+});
+
+it("declines an unavailable binding before submission without reporting an uncertain write", async () => {
+  const { run, db, service } = setup();
+  Object.assign(service, { modelSettings: { resolveModel: async () => { throw new ModelSettingsError("unavailable", 409); } } });
+  expect(await run("generate_image")).toMatchObject({ isError: true, errorKind: "permission", content: "unavailable" });
+  expect(db.createChatGeneration).not.toHaveBeenCalled();
 });

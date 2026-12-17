@@ -5,12 +5,12 @@ export type RunStatus = "completed" | "awaiting_input" | "failed" | "cancelled" 
 
 /** Implemented by the server. Recording must succeed before a tool may execute. */
 export interface ExecutionJournal {
-  start(call: ToolCall, iteration: number, effect: NonNullable<Tool["effect"]>): Promise<{
+  start(call: ToolCall, iteration: number, effect: NonNullable<Tool["effect"]>, signal?: AbortSignal): Promise<{
     operationId: string;
     /** Previously completed or ambiguous operation: return it without replay. */
     result?: ToolResult;
   }>;
-  finish(operationId: string, result: ToolResult): Promise<void>;
+  finish(operationId: string, result: ToolResult, signal?: AbortSignal): Promise<void>;
 }
 
 export type RuntimeObservation =

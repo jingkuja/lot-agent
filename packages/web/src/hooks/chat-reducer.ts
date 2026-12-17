@@ -90,6 +90,8 @@ export interface DisplayMessage {
 export interface ChatState {
   messages: DisplayMessage[];
   conversationModel: string | null;
+  conversationProvider?: string;
+  hasPendingOperations?: boolean;
   isStreaming: boolean;
 }
 
@@ -118,6 +120,8 @@ export type ChatAction =
       type: "snapshot_loaded";
       messages: DisplayMessage[];
       model: string | null;
+      provider?: string;
+      hasPendingOperations?: boolean;
       isStreaming: boolean;
     }
   | { type: "user_appended"; message: DisplayMessage }
@@ -135,7 +139,12 @@ export type ChatAction =
     }
   /** Turn ended (done / stream_end / error): finalize, drop the bubble if it has nothing to show. */
   | { type: "run_finished"; message: DisplayMessage }
-  | { type: "turn_finalized"; message: DisplayMessage }
+  | {
+      type: "turn_finalized";
+      message: DisplayMessage;
+      persistedUser?: { localId: string; dbId: string };
+      replacement?: { sourceId: string; firstAssistantId: string };
+    }
   /** Regenerate: cut the tail of the list starting at this message (inclusive). */
   | { type: "truncated_from"; id: string }
   /** Optimistic user + "生成中" bubble pair, before /generations resolves. */
@@ -177,7 +186,13 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return { ...state, isStreaming: true };
 
     case "stream_stopped":
-      return { ...state, isStreaming: false };
+      return {
+        ...state,
+        isStreaming: false,
+        messages: state.messages.map(m => m.isStreaming && m.role === "assistant" && !m.generation
+          ? { ...m, isStreaming: false, runStatus: "cancelled" }
+          : m),
+      };
 
     case "cleared":
       return initialChatState;
@@ -186,6 +201,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return {
         messages: action.messages,
         conversationModel: action.model,
+        conversationProvider: action.provider,
+        hasPendingOperations: action.hasPendingOperations,
         isStreaming: action.isStreaming,
       };
 
@@ -217,10 +234,24 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     }
 
     case "run_finished":
-      return { ...state, messages: upsert(state.messages, { ...action.message, isStreaming: false }) };
+      return {
+        ...state,
+        hasPendingOperations: action.message.runStatus === "unknown_outcome" || state.hasPendingOperations,
+        messages: upsert(state.messages, { ...action.message, isStreaming: false }),
+      };
 
     case "turn_finalized": {
       const done = { ...action.message, isStreaming: false };
+      let messages = state.messages;
+      const { persistedUser, replacement } = action;
+      if (persistedUser) {
+        messages = messages.map(m => m.id === persistedUser.localId ? { ...m, dbId: persistedUser.dbId } : m);
+      }
+      if (replacement) {
+        const source = messages.findIndex(m => m.role === "user" && m.dbId === replacement.sourceId);
+        const first = messages.findIndex(m => m.id === replacement.firstAssistantId);
+        if (source >= 0 && first > source) messages = [...messages.slice(0, source + 1), ...messages.slice(first)];
+      }
       // A bubble with neither text nor tool calls has nothing to show — drop
       // it (a thinking-only turn is persisted server-side and comes back on
       // the stream_end reload).
@@ -229,8 +260,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         ...state,
         isStreaming: false,
         messages: keep
-          ? upsert(state.messages, done)
-          : state.messages.filter((m) => m.id !== done.id),
+          ? upsert(messages, done)
+          : messages.filter((m) => m.id !== done.id),
       };
     }
 

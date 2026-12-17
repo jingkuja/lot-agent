@@ -199,9 +199,10 @@ async function main() {
     const maxBytes = mediaType === "image" ? IMAGE_MAX_BYTES : VIDEO_MAX_BYTES;
     const downloadTimeoutMs = mediaType === "image" ? IMAGE_DOWNLOAD_TIMEOUT_MS : VIDEO_DOWNLOAD_TIMEOUT_MS;
     const requestedModel = pickGenModel(mediaType, job.input, base.modelId);
+    const providerId = typeof job.input.providerId === "string" ? job.input.providerId : undefined;
     const dynamicResolved = mediaType === "image"
-      ? await modelSettings.resolveImageProvider(requestedModel, true)
-      : await modelSettings.resolveVideoProvider(requestedModel, "video_default", true);
+      ? await modelSettings.resolveImageProvider(requestedModel, true, providerId)
+      : await modelSettings.resolveVideoProvider(requestedModel, "video_default", true, providerId);
     const model = dynamicResolved?.target.modelId ?? requestedModel;
     const apiKey = dynamicResolved?.target.apiKey || (await db.getUserApiKey(job.userId)) || "";
     const provider = dynamicResolved
@@ -298,7 +299,7 @@ async function main() {
   // Register memory.extract handler — runs a cheap LLM to pull durable user
   // facts/preferences from the latest turn and persist them. Best-effort.
   queue.process("memory.extract", async (job) => {
-    const { conversationId, modelId } = job.input as { conversationId: string; modelId?: string };
+    const { conversationId, modelId, providerId } = job.input as { conversationId: string; modelId?: string; providerId?: string };
     const userId = job.userId;
 
     // Some agents keep facts in their own controlled tables, not user memory.
@@ -319,7 +320,7 @@ async function main() {
     const existing = await memAdapter.list(userId);
 
     const dynamicLlm = await modelSettings.resolveLlmProvider({
-      modelId,
+      modelId, providerId,
       scene: "llm_utility",
       allowSceneFallback: true,
     });

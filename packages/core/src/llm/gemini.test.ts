@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { Agent } from "../agent/agent.js";
+import { ToolRegistry } from "../tools/registry.js";
 import type { ChatChunk } from "../types/index.js";
 import { buildGeminiUrl, GeminiProvider, toGeminiRequest } from "./gemini.js";
 
@@ -176,4 +178,26 @@ describe("GeminiProvider", () => {
     expect(retried).toHaveBeenCalledTimes(2);
     expect(out[0]).toEqual({ type: "text", content: "ok" });
   });
+});
+
+it.each([undefined, "MAX_TOKENS", "SAFETY", "OTHER"])("never commits a Gemini write without STOP (%s)", async finishReason => {
+  const registry = new ToolRegistry();
+  const execute = vi.fn(async () => ({ content: "created" }));
+  registry.register({ name: "create", description: "", effect: "write", parameters: {}, execute });
+  const llm = new GeminiProvider({
+    model: "fixture", apiKey: "fixture", fetch: async () => new Response(sseStream([{
+      candidates: [{ content: { parts: [{ functionCall: { name: "create", args: {} } }] }, finishReason }],
+      usageMetadata: { promptTokenCount: 8, candidatesTokenCount: 2 },
+    }])),
+  });
+  const events = [];
+  for await (const e of new Agent({ maxIterations: 1 }).run("create", { llm, toolRegistry: registry, toolContext: { workingDirectory: "." } })) events.push(e);
+  expect(execute).not.toHaveBeenCalled();
+  expect(events.at(-1)).toMatchObject({ status: "failed", totalTokens: 10 });
+});
+
+it("rejects a Gemini text stream that stops between frames", async () => {
+  const llm = new GeminiProvider({ model: "fixture", apiKey: "fixture", fetch: async () =>
+    new Response(sseStream([{ candidates: [{ content: { parts: [{ text: "partial" }] } }] }])) });
+  await expect(collect(llm.chat([]))).rejects.toThrow(/missing finishReason/);
 });

@@ -96,6 +96,8 @@ export interface ChatOptions {
 export interface LLMProvider {
   /** Provider reports every transport attempt through ChatOptions callbacks. */
   reportsAttempts?: boolean;
+  /** Effective wire limit when this adapter applies a default or raises an output cap. */
+  effectiveMaxTokens?(params?: ChatParams): number;
   chat(
     messages: Message[],
     tools?: LLMTool[],
@@ -118,6 +120,8 @@ export type ToolErrorKind =
 /** Tool execution result */
 export interface ToolResult {
   content: string;
+  /** Explicit user-facing delivery. Ordinary observations still require an assistant answer. */
+  delivery?: "artifact" | "receipt";
   isError?: boolean;
   errorKind?: ToolErrorKind;
   /** Suggested retry delay in ms (for retryable errors) */
@@ -154,8 +158,8 @@ export interface ToolContext {
   /** Source conversation/message are optional generic provenance fields for business-domain tools. */
   conversationId?: string;
   sourceMessageId?: string;
-  /** The original user text, supplied by the server rather than the model. */
-  sourceText?: string;
+  /** User-approved output slots, scoped by the server to the original request, including across confirmation turns. */
+  mediaGrant?: Readonly<{ sourceMessageId: string; image: number; video: number; confirmed?: boolean }>;
   /** Model actually selected for this turn, for domain audit records only. */
   modelId?: string;
   /** Visible product-module scope persisted on the conversation. */

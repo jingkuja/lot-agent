@@ -2372,7 +2372,23 @@ export const messages: Record<string, { en: string; id: string }> = {
   "提问未成功发出，已自动重试": {"en": "Question could not be sent; retried automatically", "id": "Pertanyaan gagal dikirim; dicoba ulang otomatis"},
   "正在执行工具": {"en": "Running tool", "id": "Menjalankan alat"},
   "模型目录暂时不可用，请稍后重试": {"en": "Model catalog unavailable. Try again later.", "id": "Katalog model tidak tersedia. Coba lagi nanti."},
+  "所选模型已失效或存在同名模型，请重新选择。": {
+    en: "The model is unavailable or has multiple providers. Select a model again.",
+    id: "Model tidak tersedia atau memiliki beberapa penyedia. Pilih kembali model.",
+  },
   "选择模型": {"en": "Select model", "id": "Pilih model"},
+  "所选供应商或模型已不可用，请重新选择模型。": {
+    en: "The selected provider or model is unavailable. Select another model.",
+    id: "Penyedia atau model yang dipilih tidak tersedia. Pilih model lain.",
+  },
+  "默认供应商或模型已不可用，请在模型设置中重新选择。": {
+    en: "The default provider or model is unavailable. Choose a new default in Model settings.",
+    id: "Penyedia atau model bawaan tidak tersedia. Pilih yang baru di Pengaturan model.",
+  },
+  "多个供应商提供同名模型，请重新选择供应商和模型。": {
+    en: "Multiple providers offer this model. Select the provider and model again.",
+    id: "Beberapa penyedia menawarkan model ini. Pilih lagi penyedia dan model.",
+  },
   "输入字母快速筛选…": {"en": "Type to filter…", "id": "Ketik untuk memfilter…"},
   "无匹配模型": {"en": "No matching models", "id": "Tidak ada model yang cocok"},
   "演示大纲": {"en": "Presentation outline", "id": "Kerangka presentasi"},

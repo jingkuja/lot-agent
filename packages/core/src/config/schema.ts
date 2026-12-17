@@ -72,7 +72,9 @@ export const AppConfigSchema = z.object({
     maxToolCalls: z.number().int().positive().optional(),
     maxParallelTools: z.number().int().positive().optional(),
     systemPrompt: z.string(),
-    context: z.object({}).passthrough().optional(),
+    context: z.object({
+      maxCompressionAttempts: z.number().int().nonnegative().optional(),
+    }).passthrough().optional(),
   }),
   mcp: z.object({
     servers: z.array(MCPServerSchema),

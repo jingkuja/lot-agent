@@ -2,7 +2,7 @@ import { storedPosters, type PosterFields, type PosterStyle, type PosterTemplate
 import { useI18n } from "../i18n/index.js";
 import { useReducer, useCallback, useRef, useState, useEffect } from "react";
 import {
-  api, ApiClientError, type ExportPosterHandler, type PickedFile, type PosterPreviewEdit,
+  api, ApiClientError, type ChatTurnOptions, type ExportPosterHandler, type PickedFile, type PosterPreviewEdit,
   type PreviewPosterHandler, type RestorePosterHandler, type UploadedAttachment,
 } from "../api/client.js";
 import { randomId } from "../lib/uuid.js";
@@ -123,7 +123,9 @@ export function useChat(
   const onTitleRef = useRef(onTitle);
   onTitleRef.current = onTitle;
   // Allow caller to inject a ref so send() reads the latest id synchronously.
-  const cidRef = conversationIdRef ?? { current: conversationId };
+  const localCid = useRef(conversationId);
+  localCid.current = conversationId;
+  const cidRef = conversationIdRef ?? localCid;
 
   // Poll a generation task until it terminates, patching the message by id with
   // live progress, then the final assets/failure. Shared by a fresh send and by
@@ -177,7 +179,7 @@ export function useChat(
                 progress: 100,
                 assets: out?.assets,
                 error: downloadFailed ? (out?.error as string | undefined) : t.error,
-                unknownResult: out?.unknownResult === true || t.error === "IMAGE_RESULT_UNKNOWN",
+                unknownResult: out?.unknownResult === true || t.error === "IMAGE_RESULT_UNKNOWN" || t.error === "VIDEO_RESULT_UNKNOWN",
                 ...(typeof out?.missing === "number" && out.missing > 0 ? { notice: missingNotice(out.missing), missing: out.missing } : {}),
                 whiteChecks: whiteBackgroundChecks(out?.whiteChecks),
                 posters: storedPosters(out?.posters),
@@ -249,7 +251,7 @@ export function useChat(
               supportsProgress: parsedMeta.supportsProgress as boolean | undefined,
               assets: parsedMeta.assets,
               error: parsedMeta.error,
-              unknownResult: parsedMeta.unknownResult === true || parsedMeta.errorCode === "IMAGE_RESULT_UNKNOWN",
+              unknownResult: parsedMeta.unknownResult === true || parsedMeta.errorCode === "IMAGE_RESULT_UNKNOWN" || parsedMeta.errorCode === "VIDEO_RESULT_UNKNOWN",
               ...(typeof parsedMeta.missing === "number" && parsedMeta.missing > 0
                 ? { notice: missingNotice(parsedMeta.missing), missing: parsedMeta.missing } : {}),
               taskId: parsedMeta.taskId as string | undefined,
@@ -298,7 +300,9 @@ export function useChat(
     dispatch({
       type: "snapshot_loaded",
       messages: orderChatGenerationCards(display),
-      model: (data as { model?: string | null }).model ?? null,
+      model: data.model ?? null,
+      provider: data.provider ?? undefined,
+      hasPendingOperations: data.hasPendingOperations,
       isStreaming: streamsRef.current.has(convId),
     });
 
@@ -326,6 +330,7 @@ export function useChat(
       if (genPollRef.current) genPollRef.current.cancelled = true;
       const token = { cancelled: false };
       genPollRef.current = token;
+      ++loadSeq.current; // A pending snapshot predates this turn.
       dispatch({ type: "stream_started" });
       pollGeneration(last.generation.taskId, last.id, last.generation.mediaType, token);
     }
@@ -349,8 +354,8 @@ export function useChat(
     (
       content: string,
       files: PickedFile[] = [],
+      options: ChatTurnOptions = {},
       preUploaded?: UploadedAttachment[],
-      modelId?: string,
     ) => {
       const cid = cidRef.current;
       if (
@@ -361,6 +366,7 @@ export function useChat(
       )
         return;
 
+      ++loadSeq.current; // A pending snapshot predates this turn.
       dispatch({ type: "stream_started" });
 
       // One controller for the whole turn so Stop can abort an in-flight upload
@@ -397,11 +403,12 @@ export function useChat(
 
         const userMsg: DisplayMessage = {
           id: `user-${randomId()}`,
+          conversationId: cid,
           role: "user",
           content,
           attachments: uploaded,
         };
-        if (isCurrent()) dispatch({ type: "user_appended", message: userMsg });
+        if (!options.regenerateFrom && isCurrent()) dispatch({ type: "user_appended", message: userMsg });
 
         // The accumulating assistant message for the current LLM iteration.
         // It deliberately lives here, NOT in the reducer: while this stream's
@@ -415,18 +422,22 @@ export function useChat(
           content: "",
           isStreaming: true,
         };
+        const firstAssistantId = assistantMsg.id;
         let pendingToolCalls: { name: string; input: unknown }[] = [];
 
         // stream_end ends the turn but the connection stays open for the tail
         // (title generation). A new send may reuse this cid meanwhile, so tail
         // handlers must not touch the map entry unless it is still ours.
         let turnEnded = false;
+        let unsavedError = false;
         const releaseStream = () => {
           if (streamsRef.current.get(cid) === controller)
             streamsRef.current.delete(cid);
         };
 
         api.sendMessage(cid, content, async (event) => {
+        // Ignore buffered callbacks from a stopped turn, even after the same source is retried.
+        if (event.type !== "title" && streamsRef.current.get(cid) !== controller) return;
         if (event.type === "thinking" && event.content) {
           assistantMsg = {
             ...assistantMsg,
@@ -490,13 +501,23 @@ export function useChat(
         }
 
         if (event.type === "done" || event.type === "stream_end") {
+          if (event.type === "done") unsavedError = false;
           assistantMsg = { ...assistantMsg, isStreaming: false, ...(event.status ? { runStatus: event.status } : {}) };
-          if (isCurrent()) dispatch({ type: event.type === "done" ? "run_finished" : "turn_finalized", message: assistantMsg });
+          if (isCurrent() && event.type === "done") dispatch({ type: "run_finished", message: assistantMsg });
 
           if (event.type === "stream_end") {
             turnEnded = true;
             releaseStream();
-            if (isCurrent()) loadMessages(cid);
+            if (isCurrent()) {
+              const saved = event.userMessageId;
+              const replaced = !unsavedError && (assistantMsg.runStatus === "completed" || assistantMsg.runStatus === "awaiting_input");
+              dispatch({
+                type: "turn_finalized", message: assistantMsg,
+                persistedUser: saved && !options.regenerateFrom ? { localId: userMsg.id, dbId: saved } : undefined,
+                replacement: saved && replaced && saved === options.regenerateFrom ? { sourceId: saved, firstAssistantId } : undefined,
+              });
+              if (!unsavedError) void loadMessages(cid).catch(() => {});
+            }
             // Sidebar refresh runs regardless — the finished conversation's
             // title/order must update even while another one is on screen.
             onStreamEndRef.current?.();
@@ -507,6 +528,7 @@ export function useChat(
           // A failure in the tail (after stream_end) only concerns the
           // best-effort title — the turn already ended cleanly on screen.
           if (turnEnded) return;
+          unsavedError = true;
           if (event.transportClosed) releaseStream();
           assistantMsg = {
             ...assistantMsg,
@@ -515,43 +537,18 @@ export function useChat(
           };
           if (isCurrent()) dispatch({ type: event.transportClosed ? "turn_finalized" : "run_finished", message: assistantMsg });
         }
-      }, uploaded, controller, modelId);
+      }, uploaded, controller, options);
       })();
     },
     [conversationId, state.isStreaming, loadMessages]
   );
 
-  const regenerate = useCallback(async () => {
-    if (state.isStreaming || !conversationId) return;
-
-    const reversed = [...state.messages].reverse();
-    const lastUserMsg = reversed.find((m) => m.role === "user" && m.dbId);
-    if (!lastUserMsg?.dbId) return;
-
-    const lastUserContent = lastUserMsg.content;
-    // Preserve the original message's attachments so regenerating a message
-    // that carried a file doesn't silently drop the document/image content.
-    const lastUserAttachments = lastUserMsg.attachments;
-
-    try {
-      await api.regenerate(conversationId, lastUserMsg.dbId);
-    } catch (error) {
-      // Bail out here — don't touch the view or resend. `api.regenerate`
-      // failing (e.g. the run-lease 409 when another tab/device is mid-turn
-      // on this conversation) means the server deleted nothing, so slicing
-      // messages locally and re-streaming would both show a UI missing
-      // messages that still exist server-side AND immediately hit its own
-      // 409. Same "surface it, don't invent new UI" pattern as the file-
-      // upload failure alert above.
-      showAlert(
-        translateRef.current(`重新生成失败：${error instanceof Error ? error.message : String(error)}`)
-      );
-      return;
-    }
-
-    dispatch({ type: "truncated_from", id: lastUserMsg.id });
-
-    streamMessage(lastUserContent, [], lastUserAttachments);
+  const regenerate = useCallback((choice?: Pick<ChatTurnOptions, "modelId" | "providerId">) => {
+    if (!conversationId || cidRef.current !== conversationId || state.isStreaming) return;
+    const last = [...state.messages].reverse().find(m => m.role === "user");
+    // Never fall back to an earlier user while the latest DB id is still loading.
+    if (!last?.dbId || last.conversationId !== conversationId) return;
+    streamMessage(last.content, [], { ...choice, regenerateFrom: last.dbId }, last.attachments ?? []);
   }, [state.messages, state.isStreaming, conversationId, streamMessage]);
 
   const imageUploads = useRef(new WeakMap<File, UploadedAttachment>());
@@ -560,7 +557,7 @@ export function useChat(
     // image being edited), sent as reference images without a re-upload.
     async (
       prompt: string, mediaType: "image" | "video", settings?: unknown, files: PickedFile[] = [],
-      modelId?: string, references: string[] = [], requestId?: string, regenerateFrom?: string,
+      model?: string | { modelId: string; providerId?: string }, references: string[] = [], requestId?: string, regenerateFrom?: string,
       posterOverride?: PosterPreviewEdit,
     ): Promise<"accepted" | "rejected" | "unknown"> => {
       const cid = cidRef.current;
@@ -638,7 +635,8 @@ export function useChat(
           reference_audio: referenceAudio.length ? referenceAudio : undefined,
           first_frame: firstFrame,
           last_frame: lastFrame,
-          model: modelId,
+          model: typeof model === "string" ? model : model?.modelId,
+          providerId: typeof model === "string" ? undefined : model?.providerId,
           // Settings stay whitelisted on the server; the scene travels on its own.
           scene, requestId, regenerateFrom,
           ...(scene === "poster_remix" ? { posterReference } : {}),
@@ -691,6 +689,7 @@ export function useChat(
         // A scene request that was off-topic or could not be prepared sent no image: say why on the card.
         const sceneNotice = e instanceof ApiClientError && (
           e.code === "IMAGE_SCENE_MISMATCH" || e.code === "IMAGE_SCENE_UNAVAILABLE" || e.code?.startsWith("IMAGE_POSTER_")
+          || e.code === "MODEL_UNAVAILABLE" || e.code === "AMBIGUOUS_MODEL"
         );
         dispatch({
           type: "generation_finished",
@@ -957,6 +956,8 @@ export function useChat(
     channel,
     messages: state.messages,
     conversationModel: state.conversationModel,
+    conversationProvider: state.conversationProvider,
+    hasPendingOperations: state.hasPendingOperations,
     send: streamMessage,
     stop,
     isStreaming: state.isStreaming,

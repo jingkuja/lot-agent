@@ -443,12 +443,14 @@ export class DB {
   /** Shallow-merge keys into a conversation's metadata JSONB. */
   async mergeConversationMetadata(
     id: string,
-    patch: Record<string, unknown>
+    patch: Record<string, unknown>,
+    runId?: string,
   ): Promise<void> {
-    await this.pool.query(
-      "UPDATE conversations SET metadata = metadata || $1::jsonb WHERE id = $2",
-      [JSON.stringify(patch), id]
+    const { rowCount } = await this.pool.query(
+      "UPDATE conversations SET metadata = metadata || $1::jsonb WHERE id = $2 AND ($3::uuid IS NULL OR active_run_id=$3)",
+      [JSON.stringify(patch), id, runId]
     );
+    if (runId && !rowCount) throw new Error("Conversation run no longer owns the execution lease");
   }
 
   async getConversationCustomerContext(
@@ -507,11 +509,10 @@ export class DB {
     );
   }
 
-  /** Persist the per-conversation selected model (reuses the `model` column). */
-  async setConversationModel(id: string, modelId: string): Promise<void> {
+  async setConversationModel(id: string, modelId: string, providerId?: string): Promise<void> {
     await this.pool.query(
-      "UPDATE conversations SET model = $1 WHERE id = $2",
-      [modelId, id]
+      "UPDATE conversations SET model = $1, provider = $3 WHERE id = $2",
+      [modelId, id, providerId ?? null]
     );
   }
 
@@ -578,6 +579,8 @@ export class DB {
       model?: string;
       latencyMs?: number;
       metadata?: Record<string, unknown>;
+      /** Apply a hold or withdrawal atomically with its originating user message. */
+      mediaHold?: object | null;
       /** Row status; generation messages are born 'generating' so no separate
        * status write (and its race window) is needed after insert. */
       status?: string;
@@ -593,7 +596,10 @@ export class DB {
     // conversation_id with no owning row is already a caller bug.
     const { rowCount } = await this.pool.query(
       `WITH alloc AS (
-         UPDATE conversations SET next_seq = next_seq + 1
+         UPDATE conversations SET next_seq = next_seq + 1,
+           metadata = CASE WHEN $12::jsonb IS NULL THEN metadata
+             WHEN $12::jsonb = 'null'::jsonb THEN metadata - 'mediaHold'
+             ELSE jsonb_set(COALESCE(metadata,'{}'::jsonb), '{mediaHold}', $12::jsonb) END
          WHERE id = $2 AND ($11::uuid IS NULL OR active_run_id = $11) RETURNING next_seq
        )
        INSERT INTO messages (id, conversation_id, role, content, tool_call_id, token_count, model, latency_ms, metadata, status, seq)
@@ -610,6 +616,7 @@ export class DB {
         JSON.stringify(options.metadata ?? {}),
         options.status ?? "completed",
         options.runId ?? null,
+        role === "user" && options.mediaHold !== undefined ? JSON.stringify(options.mediaHold) : null,
       ]
     );
     if (options.runId && !rowCount) throw new Error("Conversation execution lease lost before message persistence");
@@ -641,6 +648,10 @@ export class DB {
     await this.pool.query(
       `UPDATE messages m SET status = $1, metadata = $2::jsonb ||
          CASE WHEN m.metadata @> '{"chatGeneration":true}' THEN '{"chatGeneration":true}'::jsonb ELSE '{}'::jsonb END ||
+         CASE WHEN m.metadata ? 'chatSubmissionKey' THEN jsonb_build_object(
+           'chatSubmissionKey', m.metadata->'chatSubmissionKey', 'submissionTaskId', m.metadata->'submissionTaskId'
+         ) ELSE '{}'::jsonb END ||
+         CASE WHEN m.metadata ? 'providerId' THEN jsonb_build_object('providerId',m.metadata->'providerId') ELSE '{}'::jsonb END ||
          CASE WHEN m.metadata ? 'requestId' THEN jsonb_build_object(
            'requestId', m.metadata->'requestId',
            'userMessageId', m.metadata->'userMessageId',
@@ -857,6 +868,48 @@ export class DB {
     return map;
   }
 
+  /** Regeneration may replace only the latest user turn, never replay a submitted action. */
+  async regenerationSource(conversationId: string, runId: string, userId: string, sourceId: string) {
+    const { rows } = await this.pool.query<Pick<StoredMessage, "content" | "metadata">>(
+      `SELECT m.content, m.metadata FROM messages m JOIN conversations c ON c.id=m.conversation_id
+       WHERE c.id=$1 AND c.active_run_id=$2 AND c.user_id=$3 AND m.id=$4 AND m.role='user'
+         AND NOT EXISTS (SELECT 1 FROM messages later WHERE later.conversation_id=c.id AND later.seq>m.seq
+           AND (later.role='user' OR later.metadata @> '{"kind":"generation"}' OR later.metadata @> '{"chatGeneration":true}'))
+         AND NOT EXISTS (SELECT 1 FROM agent_runs r JOIN agent_steps s ON s.run_id=r.id
+           WHERE r.conversation_id=c.id AND r.source_message_id=m.id AND s.effect='write'
+           AND s.status IN ('running','succeeded','unknown_outcome'))`,
+      [conversationId, runId, userId, sourceId],
+    );
+    return rows[0];
+  }
+
+  /** Keep the source ID stable. Publish the replacement and retire the old reply together. */
+  async retireRegeneratedTurn(conversationId: string, runId: string, sourceId: string) {
+    const { rowCount } = await this.pool.query(
+      `WITH boundary AS (
+         SELECT src.seq FROM conversations c JOIN messages src ON src.conversation_id=c.id
+         WHERE c.id=$1 AND c.active_run_id=$2 AND src.id=$3 AND src.role='user'
+           AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=c.id AND m.seq>src.seq AND m.role='user')
+           AND NOT EXISTS (SELECT 1 FROM agent_runs r JOIN agent_steps s ON s.run_id=r.id
+             WHERE r.conversation_id=c.id AND r.source_message_id=src.id AND r.id<>$2 AND s.effect='write'
+               AND s.status IN ('running','succeeded','unknown_outcome'))
+         FOR UPDATE OF c
+       ), accepted AS (
+         UPDATE messages m SET metadata=m.metadata-'replacementRunId'
+         FROM boundary b WHERE m.conversation_id=$1 AND m.seq>b.seq AND m.metadata->>'replacementRunId'=$2::uuid::text
+         RETURNING m.id
+       ), deleted AS (
+         DELETE FROM messages m USING boundary b WHERE m.conversation_id=$1 AND m.seq>b.seq AND m.role IN ('assistant','tool')
+           AND m.metadata->>'replacementRunId' IS DISTINCT FROM $2::uuid::text
+           AND m.metadata->>'kind' IS DISTINCT FROM 'generation' AND m.metadata->>'chatGeneration' IS DISTINCT FROM 'true'
+           AND EXISTS (SELECT 1 FROM accepted)
+       ) UPDATE conversations SET metadata=COALESCE(metadata,'{}'::jsonb)-'contextSummary'
+         WHERE id=$1 AND EXISTS (SELECT 1 FROM accepted)`,
+      [conversationId, runId, sourceId],
+    );
+    if (!rowCount) throw new Error("The original turn has changed. Refresh the conversation.");
+  }
+
   /**
    * Delete the given message and all messages after it (by seq), scoped to
    * `conversationId`. The boundary subquery is ALSO scoped to
@@ -869,29 +922,41 @@ export class DB {
    * Returns whether the boundary message was deleted, or paid_generation if
    * replaying that part of the conversation could submit another paid request.
    */
-  async deleteMessagesFromAndAfter(conversationId: string, messageId: string): Promise<boolean | "paid_generation"> {
+  async deleteMessagesFromAndAfter(conversationId: string, messageId: string): Promise<boolean | "paid_generation" | "write_operation"> {
     const { rowCount } = await this.pool.query(
       `WITH deleted AS (
          DELETE FROM messages
          WHERE conversation_id = $1
-           AND seq >= (SELECT seq FROM messages WHERE id = $2 AND conversation_id = $1)
            AND NOT EXISTS (
-             SELECT 1 FROM messages WHERE conversation_id = $1 AND metadata @> '{"chatGeneration":true}'
+             SELECT 1 FROM agent_runs r JOIN agent_steps s ON s.run_id=r.id
+             WHERE r.conversation_id=$1 AND r.source_message_id=$2 AND s.effect='write'
+               AND s.status IN ('running','succeeded','unknown_outcome')
+           )
+           AND seq >= (SELECT seq FROM messages WHERE id = $2 AND conversation_id = $1 AND role='user')
+           AND NOT EXISTS (SELECT 1 FROM messages WHERE conversation_id=$1 AND role='user'
+             AND seq > (SELECT seq FROM messages WHERE id = $2 AND conversation_id = $1))
+           AND NOT EXISTS (
+             SELECT 1 FROM messages WHERE conversation_id = $1 AND (metadata @> '{"kind":"generation"}' OR metadata @> '{"chatGeneration":true}')
                AND seq >= (SELECT seq FROM messages WHERE id = $2 AND conversation_id = $1)
            )
          RETURNING id
        )
-       UPDATE conversations SET metadata = COALESCE(metadata, '{}'::jsonb) - 'contextSummary'
+       UPDATE conversations SET metadata = COALESCE(metadata, '{}'::jsonb) - 'contextSummary' -
+         CASE WHEN metadata->'mediaHold'->>'sourceMessageId'=$2::uuid::text THEN ARRAY['mediaHold'] ELSE ARRAY[]::text[] END
        WHERE id = $1 AND EXISTS (SELECT 1 FROM deleted)`,
       [conversationId, messageId]
     );
     if (rowCount) return true;
     const blocked = await this.pool.query(
-      `SELECT 1 FROM messages WHERE conversation_id = $1 AND metadata @> '{"chatGeneration":true}'
+      `SELECT 1 FROM messages WHERE conversation_id = $1 AND (metadata @> '{"kind":"generation"}' OR metadata @> '{"chatGeneration":true}')
          AND seq >= (SELECT seq FROM messages WHERE id = $2 AND conversation_id = $1) LIMIT 1`,
       [conversationId, messageId],
     );
-    return blocked.rowCount ? "paid_generation" : false;
+    if (blocked.rowCount) return "paid_generation";
+    const writes = await this.pool.query(`SELECT 1 FROM agent_runs r JOIN agent_steps s ON s.run_id=r.id
+      WHERE r.conversation_id=$1 AND r.source_message_id=$2 AND s.effect='write'
+        AND s.status IN ('running','succeeded','unknown_outcome') LIMIT 1`, [conversationId, messageId]);
+    return writes.rowCount ? "write_operation" : false;
   }
 
   async getRatingsForConversation(conversationId: string): Promise<Map<string, number>> {
@@ -1798,22 +1863,49 @@ export class DB {
 
   /** Keep the task and its visible receipt together under the current chat lease. */
   async createChatGeneration(input: {
+    approval?: { sourceMessageId: string; count: number };
     taskId: string; messageId: string; conversationId: string; userId: string; runId: string;
     agentId: string; type: string; model: string; job: Record<string, unknown>; metadata: Record<string, unknown>;
-  }): Promise<boolean> {
+  }): Promise<boolean | { taskId: string; status: string }> {
     const { rowCount } = await this.pool.query(
       `WITH alloc AS (
-         UPDATE conversations SET next_seq = next_seq + 1
-         WHERE id = $3 AND user_id = $4 AND active_run_id = $5 AND agent_id = $6 RETURNING next_seq
+         SELECT next_seq + 1 AS next_seq, COALESCE((metadata->'mediaHold'->>'acceptedCount')::int, 0) AS accepted
+         FROM conversations
+         WHERE id = $3 AND user_id = $4 AND active_run_id = $5 AND agent_id = $6
+           AND metadata->'mediaHold'->>'sourceMessageId' IS NOT DISTINCT FROM $11::text
+           AND ($11 IS NULL OR (
+             metadata->'mediaHold'->>($10::jsonb->>'mediaType')='true'
+             AND COALESCE((metadata->'mediaHold'->>(($10::jsonb->>'mediaType') || 'Count'))::int, 1)=$12::int
+             AND COALESCE((metadata->'mediaHold'->>'acceptedCount')::int, 0)<$12
+           )) FOR UPDATE
        ), receipt AS (
          INSERT INTO messages (id, conversation_id, role, content, model, metadata, status, seq)
-         SELECT $2::uuid, $3, 'assistant', '', $8, $10::jsonb, 'generating', next_seq FROM alloc RETURNING id
+         SELECT $2::uuid, $3, 'assistant', '', $8, $10::jsonb, 'generating', next_seq FROM alloc
+         ON CONFLICT (conversation_id, (metadata->>'chatSubmissionKey')) WHERE metadata ? 'chatSubmissionKey'
+           DO NOTHING RETURNING seq
+       ), advanced AS (
+         UPDATE conversations SET next_seq = receipt.seq,
+           metadata = CASE WHEN $11 IS NULL THEN metadata
+             WHEN alloc.accepted + 1 >= $12 THEN metadata - 'mediaHold'
+             ELSE jsonb_set(metadata, '{mediaHold,acceptedCount}', to_jsonb(alloc.accepted + 1)) END
+         FROM receipt, alloc WHERE conversations.id = $3 RETURNING conversations.id
        )
-       INSERT INTO tasks (id, type, user_id, input) SELECT $1::uuid, $7, $4, $9::jsonb FROM receipt`,
+       INSERT INTO tasks (id, type, user_id, input) SELECT $1::uuid, $7, $4, $9::jsonb FROM advanced`,
       [input.taskId, input.messageId, input.conversationId, input.userId, input.runId, input.agentId,
-        input.type, input.model, JSON.stringify(input.job), JSON.stringify(input.metadata)],
+        input.type, input.model, JSON.stringify(input.job), JSON.stringify(input.metadata),
+        input.approval?.sourceMessageId ?? null, input.approval?.count ?? null],
     );
-    return rowCount === 1;
+    if (rowCount === 1) return true;
+    const key = input.metadata.chatSubmissionKey;
+    if (!key) return false;
+    // A separate statement sees a concurrent winner after ON CONFLICT waited for its commit.
+    const { rows } = await this.pool.query(
+      `SELECT m.metadata->>'submissionTaskId' AS "taskId", m.status FROM messages m JOIN conversations c ON c.id=m.conversation_id
+       WHERE c.id=$1 AND c.user_id=$2 AND c.active_run_id=$3 AND c.agent_id=$4
+         AND m.metadata ? 'chatSubmissionKey' AND m.metadata->>'chatSubmissionKey'=$5`,
+      [input.conversationId, input.userId, input.runId, input.agentId, key],
+    );
+    return rows[0] ?? false;
   }
 
   /** If Redis delivery failed, fence off late delivery unless a worker already claimed the task. */
@@ -1968,6 +2060,20 @@ export class DB {
   async setPendingTaskDiagnostic(id: string, stage: string): Promise<void> {
     await this.pool.query(`UPDATE tasks SET stage=$2, updated_at=now()
       WHERE id=$1 AND status='pending' AND attempts=0`, [id, stage]);
+  }
+
+  /**
+   * A NULL vendor ID is unclaimed. The empty string records a committed intent
+   * until we receive a nonempty vendor ID. Never reset this on worker restart.
+   */
+  async claimChatVideoSubmission(id: string, userId: string): Promise<boolean> {
+    const { rowCount } = await this.pool.query(
+      `UPDATE tasks SET vendor_task_id = '', updated_at = now()
+       WHERE id = $1 AND user_id = $2 AND type = 'video.generate' AND status = 'running'
+         AND input @> '{"chatGeneration":true}' AND vendor_task_id IS NULL`,
+      [id, userId]
+    );
+    return rowCount === 1;
   }
 
   async setTaskVendorId(id: string, vendorTaskId: string): Promise<void> {

@@ -9,7 +9,7 @@ vi.mock("../api/client.js", () => ({
   ApiClientError: class extends Error {},
   api: {
     generate: vi.fn(), getImageSubmission: vi.fn(), cancelTask: vi.fn(), getTask: vi.fn(), uploadFile: vi.fn(),
-    getConversation: vi.fn(), sendMessage: vi.fn(),
+    getConversation: vi.fn(), sendMessage: vi.fn(), regenerate: vi.fn(),
   },
 }));
 vi.mock("../lib/notify.js", () => ({ showAlert: vi.fn(), notifyDesktop: vi.fn() }));
@@ -29,6 +29,16 @@ const response = {
   assistantMessage: { id: "assistant", role: "assistant" as const, status: "generating",
     metadata: { mediaType: "image" as const, status: "generating", supportsProgress: false } },
 };
+
+it.each(["image", "video"] as const)("submits the raw %s model ID and provider selection separately", async mediaType => {
+  vi.mocked(api.generate).mockResolvedValue(response);
+  vi.mocked(api.getTask).mockResolvedValue({ id: "task", status: "cancelled" } as Awaited<ReturnType<typeof api.getTask>>);
+  mount();
+  await act(async () => {
+    await chat.generateMedia("product", mediaType, {}, [], { modelId: "shared", providerId: "second" });
+  });
+  expect(vi.mocked(api.generate).mock.calls[0][1]).toMatchObject({ mediaType, model: "shared", providerId: "second" });
+});
 
 it("cancels a late accepted task and continues polling even when cancellation fails", async () => {
   let accept!: (value: typeof response) => void;
@@ -111,4 +121,124 @@ it("resumes both chat media cards and cancels one without interrupting the text 
   expect(controller?.signal.aborted).toBe(false);
   expect(chat.isStreaming).toBe(true);
   expect(chat.messages.find(message => message.id === "video-message")?.generation?.status).toBe("cancelled");
+});
+
+function transcript() {
+  return {
+    id: "chat", title: "chat", agent_id: "general", created_at: "", updated_at: "",
+    messages: ["u1", "a1"].map(id => ({
+      id, conversation_id: "chat", role: id === "u1" ? "user" : "assistant", content: id,
+      created_at: "", tool_calls: null, tool_call_id: null,
+    })),
+  };
+}
+
+it("never regenerates the previous question while the latest source ID is pending, or replaces a newer send", async () => {
+  let complete!: (data: ReturnType<typeof transcript>) => void;
+  vi.mocked(api.getConversation).mockResolvedValueOnce(transcript()).mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));
+  mount();
+  await act(async () => chat.loadMessages("chat"));
+  await act(async () => chat.send("u2"));
+  const push = vi.mocked(api.sendMessage).mock.calls[0][2];
+  await act(async () => {
+    await push({ type: "text", content: "a2" });
+    await push({ type: "done", status: "completed" });
+    await push({ type: "stream_end" });
+  });
+  await act(async () => chat.regenerate());
+  expect(api.regenerate).not.toHaveBeenCalled();
+  expect(api.sendMessage).toHaveBeenCalledTimes(1);
+  await act(async () => chat.send("u3"));
+  await act(async () => complete(transcript()));
+  expect(chat.messages.at(-1)?.content).toBe("u3");
+});
+
+it("submits regeneration as a single turn bound to the original conversation and source", async () => {
+  vi.mocked(api.getConversation).mockResolvedValue(transcript());
+  mount();
+  await act(async () => chat.loadMessages("chat"));
+  await act(async () => {
+    void chat.regenerate();
+    void chat.regenerate();
+    chat.clear();
+    root.render(createElement(Harness, { cid: "other" }));
+  });
+  expect(api.regenerate).not.toHaveBeenCalled();
+  expect(api.sendMessage).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(api.sendMessage).mock.calls[0]).toEqual([
+    "chat", "u1", expect.any(Function), [], expect.any(AbortController), { regenerateFrom: "u1" },
+  ]);
+  expect(chat.messages).toHaveLength(0);
+});
+
+it("preserves the previous answer and the local failure if regeneration fails before a saved reply", async () => {
+  vi.mocked(api.getConversation).mockResolvedValue({ ...transcript(), model: "shared", provider: "second" });
+  mount();
+  await act(async () => chat.loadMessages("chat"));
+  expect(chat.conversationProvider).toBe("second");
+  await act(async () => chat.regenerate());
+  const push = vi.mocked(api.sendMessage).mock.calls[0][2];
+  await act(async () => {
+    await push({ type: "error", message: "unavailable" });
+    await push({ type: "stream_end" });
+  });
+  expect(chat.messages.map(m => m.content)).toEqual(["u1", "a1", expect.stringContaining("unavailable")]);
+  expect(chat.isStreaming).toBe(false);
+});
+
+it("keeps a preparation error visible and immediately retries the saved user message", async () => {
+  mount();
+  await act(async () => chat.send("new question"));
+  const push = vi.mocked(api.sendMessage).mock.calls[0][2];
+  await act(async () => {
+    await push({ type: "error", message: "model unavailable" });
+    await push({ type: "stream_end", userMessageId: "saved" });
+  });
+  expect(chat.messages.map(m => m.content)).toEqual(["new question", expect.stringContaining("model unavailable")]);
+  expect(chat.messages[0]).toMatchObject({ dbId: "saved", conversationId: "chat" });
+  await act(async () => chat.regenerate());
+  expect(vi.mocked(api.sendMessage).mock.calls[1][5]).toEqual({ regenerateFrom: "saved" });
+});
+
+it("uses the stable source ID across consecutive replacements before snapshots arrive", async () => {
+  let complete!: (data: ReturnType<typeof transcript>) => void;
+  vi.mocked(api.getConversation).mockResolvedValueOnce(transcript())
+    .mockReturnValueOnce(new Promise(resolve => { complete = resolve; }))
+    .mockReturnValueOnce(new Promise(() => {}));
+  mount();
+  await act(async () => chat.loadMessages("chat"));
+  for (const [i, answer] of ["first", "second"].entries()) {
+    await act(async () => chat.regenerate());
+    const call = vi.mocked(api.sendMessage).mock.calls[i];
+    expect(call[5]).toEqual({ regenerateFrom: "u1" });
+    await act(async () => {
+      if (i === 1) complete(transcript());
+      await call[2]({ type: "text", content: answer });
+      await call[2]({ type: "done", status: "completed" });
+      await call[2]({ type: "stream_end", userMessageId: "u1" });
+    });
+    expect(chat.messages.map(m => m.content)).toEqual(["u1", answer]);
+    expect(chat.isStreaming).toBe(false);
+  }
+});
+
+it("keeps the previous answer and ignores a cancelled attempt's late events during the next retry", async () => {
+  vi.mocked(api.getConversation).mockResolvedValue(transcript());
+  mount();
+  await act(async () => chat.loadMessages("chat"));
+  await act(async () => chat.regenerate());
+  const first = vi.mocked(api.sendMessage).mock.calls[0];
+  await act(async () => first[2]({ type: "text", content: "partial" }));
+  await act(async () => chat.stop());
+  expect(first[4]?.signal.aborted).toBe(true);
+  expect(chat.messages.at(-1)).toMatchObject({ content: "partial", isStreaming: false, runStatus: "cancelled" });
+  await act(async () => chat.regenerate());
+  await act(async () => {
+    await first[2]({ type: "text", content: "late" });
+    await first[2]({ type: "done", status: "completed" });
+    await first[2]({ type: "stream_end", userMessageId: "u1" });
+  });
+  expect(chat.isStreaming).toBe(true);
+  expect(chat.messages.map(m => m.content)).toEqual(["u1", "a1", "partial"]);
+  expect(vi.mocked(api.sendMessage).mock.calls[1][5]).toEqual({ regenerateFrom: "u1" });
 });

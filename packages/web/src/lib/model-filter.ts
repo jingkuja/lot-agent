@@ -1,5 +1,7 @@
 export interface CatalogModel {
   id: string;
+  /** Picker entries keep the wire id separately from their provider-qualified selection key. */
+  modelId?: string;
   type: "llm" | "image" | "video";
   provider: string;
   label?: string;
@@ -62,14 +64,11 @@ const LEGACY_HIDDEN_IMAGE_PATTERN = /^(wanx-|qwen-image)/i;
  */
 export function visibleImageModels<T extends { id: string; label?: string }>(models: T[]): Array<T & { label: string }> {
   const labeled = (model: T, label: string): T & { label: string } => ({ ...model, label });
-  const flare = models.find((model) => isGptImage25Flare(model.id));
-  const sunburst = models.find((model) => isGptImage25Sunburst(model.id));
   const out: Array<T & { label: string }> = [];
-  if (flare) out.push(labeled(flare, IMAGE_DEFAULT_LABEL));
-  if (sunburst) out.push(labeled(sunburst, IMAGE_FLAGSHIP_LABEL));
+  for (const model of models) if (isGptImage25Flare(model.id)) out.push(labeled(model, IMAGE_DEFAULT_LABEL));
+  for (const model of models) if (isGptImage25Sunburst(model.id)) out.push(labeled(model, IMAGE_FLAGSHIP_LABEL));
   if (out.length === 0) {
-    const gpt2 = models.find((model) => isGptImage2(model.id));
-    if (gpt2) out.push(labeled(gpt2, IMAGE_DEFAULT_LABEL));
+    for (const model of models) if (isGptImage2(model.id)) out.push(labeled(model, IMAGE_DEFAULT_LABEL));
   }
   for (const model of models) {
     if (isGptImage25Flare(model.id) || isGptImage25Sunburst(model.id) || isGptImage2(model.id) || isLingquImage(model.id)) {
@@ -78,8 +77,7 @@ export function visibleImageModels<T extends { id: string; label?: string }>(mod
     if (LEGACY_HIDDEN_IMAGE_PATTERN.test(model.id.trim())) continue;
     out.push(labeled(model, model.label?.trim() || model.id));
   }
-  const lingqu = models.find((model) => isLingquImage(model.id));
-  if (lingqu) out.push(labeled(lingqu, "电商爆款"));
+  for (const model of models) if (isLingquImage(model.id)) out.push(labeled(model, "电商爆款"));
   return out;
 }
 

@@ -1,5 +1,5 @@
 /** Cancellation helpers also bound dependencies which do not cooperate with signals. */
-export interface Deadline { signal: AbortSignal; readonly timedOut: boolean; dispose(): void; }
+export interface Deadline { signal: AbortSignal; readonly expiresAt: number; readonly timedOut: boolean; dispose(): void; }
 
 export class RunTimeoutError extends Error {
   constructor(timeoutMs: number) {
@@ -26,7 +26,7 @@ export function createDeadline(timeoutMs: number, parent?: AbortSignal): Deadlin
     controller.abort(new RunTimeoutError(timeoutMs));
   }, timeoutMs);
   return {
-    signal: controller.signal,
+    signal: controller.signal, expiresAt: Date.now() + timeoutMs,
     get timedOut() { return timedOut; },
     dispose() {
       clearTimeout(timer);
@@ -53,6 +53,14 @@ export function withAbort<T>(work: PromiseLike<T>, signal?: AbortSignal): Promis
   });
 }
 
+/** Allow a transport to report its final known usage on cancellation, without waiting for a stuck iterator. */
+export async function drainOnAbort(pending: PromiseLike<unknown>): Promise<void> {
+  const grace = createDeadline(80);
+  try { await withAbort(pending, grace.signal); }
+  catch { /* The original cancellation remains authoritative. */ }
+  finally { grace.dispose(); }
+}
+
 export async function* abortableStream<T>(stream: AsyncIterable<T>, signal: AbortSignal): AsyncGenerator<T> {
   const iterator = stream[Symbol.asyncIterator]();
   let ended = false;
@@ -66,7 +74,8 @@ export async function* abortableStream<T>(stream: AsyncIterable<T>, signal: Abor
   } finally {
     if (!ended && iterator.return) {
       const closing = Promise.resolve(iterator.return()).catch(() => undefined);
-      if (!signal.aborted) await withAbort(closing, signal);
+      if (signal.aborted) await drainOnAbort(closing);
+      else await withAbort(closing, signal);
     }
   }
 }

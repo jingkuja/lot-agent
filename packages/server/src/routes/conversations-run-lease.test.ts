@@ -67,6 +67,26 @@ const regenerate = (a: { request: Hono["request"] }, afterMessageId = "m1") =>
   });
 
 describe("POST /conversations/:id/messages — run lease", () => {
+  it("forwards the bound model and regeneration source in one leased request", async () => {
+    const service = fakeService();
+    const regenerateFrom = "c65cfeca-410a-4498-9df0-2ec88636bf13";
+    const send = (body: object) => app(service).request("/conversations/C1/messages", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: "hello", ...body }),
+    });
+    for (const bad of [{ providerId: "a" }, { modelId: "shared", providerId: [] }, { regenerateFrom: "bad-id" }]) {
+      expect((await send(bad)).status).toBe(400);
+    }
+    expect(service.db.claimConversationRun).not.toHaveBeenCalled();
+    const binding = { modelId: "shared", providerId: "second", regenerateFrom };
+    const res = await send({ ...binding, regenerateFrom: regenerateFrom.toUpperCase() });
+    await res.text();
+    const runId = service.db.claimConversationRun.mock.calls[0][1];
+    expect(service.streamAgentResponse).toHaveBeenCalledWith("c1", "hello", "general", "u1", [], expect.any(AbortSignal),
+      expect.objectContaining({ ...binding, runId }));
+    expect(service.db.deleteMessagesFromAndAfter).not.toHaveBeenCalled();
+    expect(service.db.releaseConversationRun).toHaveBeenCalledWith("c1", runId);
+  });
+
   it("claims the lease, streams, and releases the SAME runId when the stream finishes", async () => {
     const service = fakeService();
     const res = await sendMessage(app(service));
@@ -152,6 +172,18 @@ describe("POST /conversations/:id/messages — run lease", () => {
     const [releaseConvId, releaseRunId] = service.db.releaseConversationRun.mock.calls[0];
     expect(releaseConvId).toBe(claimConvId);
     expect(releaseRunId).toBe(claimRunId);
+  });
+
+  it("returns the durable user ID even when preparation fails after the insert", async () => {
+    const service = fakeService();
+    service.streamAgentResponse = async function* (...args: Parameters<import("../services/agent-service.js").AgentService["streamAgentResponse"]>) {
+      args[6]?.onUserMessageSaved?.("stable-source");
+      throw new Error("preparation failed");
+    };
+    const body = await (await sendMessage(app(service))).text();
+    expect(body).toContain('"type":"error"');
+    expect(body).toContain('"type":"stream_end","userMessageId":"stable-source"');
+    expect(service.db.releaseConversationRun).toHaveBeenCalledTimes(1);
   });
 
   it("404s (not the lease path) for a conversation owned by another user, and never claims", async () => {

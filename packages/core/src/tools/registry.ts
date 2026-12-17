@@ -47,7 +47,16 @@ export class ToolRegistry {
     context: ToolContext,
     opts: { signal?: AbortSignal; allowedToolNames?: readonly string[] } = {}
   ): Promise<ToolResult> {
-    if (opts.allowedToolNames && !opts.allowedToolNames.includes(name)) {
+    const prepared = this.prepare(name, input, opts.allowedToolNames);
+    return "invoke" in prepared ? prepared.invoke(context, opts.signal) : prepared;
+  }
+
+  /** Validate once before recording intent, then invoke that exact tool with the normal timeout/retry policy. */
+  prepare(name: string, input: unknown, allowedToolNames?: readonly string[]): ToolResult | {
+    tool: Tool;
+    invoke(context: ToolContext, signal?: AbortSignal): Promise<ToolResult>;
+  } {
+    if (allowedToolNames && !allowedToolNames.includes(name)) {
       return { content: `Tool not permitted: ${name}`, isError: true, errorKind: "permission" };
     }
     const tool = this.tools.get(name);
@@ -68,15 +77,11 @@ export class ToolRegistry {
       };
     }
 
-    // Merge default config with per-tool overrides
     const config = this.mergeConfig(tool);
-
-    // Expose the run signal to the tool itself, so signal-aware tools can abort.
-    const execContext: ToolContext = opts.signal
-      ? { ...context, signal: opts.signal }
-      : context;
-
-    return this.executeWithRetry(tool, input, execContext, config, opts.signal ?? context.signal);
+    return {
+      tool,
+      invoke: (context, signal) => this.executeWithRetry(tool, input, context, config, signal ?? context.signal),
+    };
   }
 
   private mergeConfig(tool: Tool): ToolExecConfig {

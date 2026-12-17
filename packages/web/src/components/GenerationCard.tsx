@@ -698,7 +698,8 @@ export function GenerationCard({
   const failed = status === "failed" || status === "completed";
   const generating = !failed && !cancelled && !downloadFailed;
   // Local polling/submission failures do not establish the vendor's outcome.
-  const resultUnknown = generation.unknownResult || error === "IMAGE_RESULT_UNKNOWN" || error === "生成状态获取失败" || status === "completed";
+  const resultUnknown = generation.unknownResult || error === "IMAGE_RESULT_UNKNOWN" || error === "VIDEO_RESULT_UNKNOWN"
+    || error === "生成状态获取失败" || status === "completed";
   const videoFailed = mediaType === "video" && failed;
   // The server classifies the vendor rejection; raw patterns cover older messages.
   const realPersonRejected = /REAL_PERSON_REJECTED|\.PrivacyInformation\b|may contain (?:a )?real person/i.test(error ?? "");

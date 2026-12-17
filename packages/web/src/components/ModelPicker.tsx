@@ -80,7 +80,7 @@ export function ModelPicker({
 
   const isEmpty = models.length === 0;
   const currentModel = (!isEmpty && value && models.find((m) => m.id === value)) || models[0];
-  const current = currentModel ? modelName(currentModel.label ?? currentModel.id) : "暂无模型";
+  const current = value === "" && !isEmpty ? "选择模型" : currentModel ? modelName(currentModel.label ?? currentModel.id) : "暂无模型";
   const filtered = filterModels(models, query, enabled);
   const showSearch = models.length > 2;
 

@@ -1,5 +1,6 @@
-import { createHash } from "node:crypto";
-import { RunBudget, RunBudgetError } from "../runtime/run-budget.js";
+import { ToolExecutor } from "./tool-executor.js";
+import { RoundProgress, stableStringify } from "./progress.js";
+import { RunBudget, RunBudgetError, type AttemptUsage } from "../runtime/run-budget.js";
 import type { ExecutionJournal, RuntimeObservation, RunStatus } from "../runtime/run-state.js";
 import { toolEffect } from "../tools/errors.js";
 import type {
@@ -26,7 +27,7 @@ import { hasMemoryTools, MEMORY_POLICY_PROMPT } from "../memory/policy.js";
 import { hasAskUserTool, ASK_USER_POLICY_PROMPT } from "../tools/ask-user.js";
 import { isMalformedToolCallError } from "../llm/retry.js";
 import { formatLLMError, llmErrorCode } from "../llm/errors.js";
-import { createDeadline, withAbort, abortableStream, abortableDelay } from "../runtime/abort.js";
+import { createDeadline, withAbort, abortableStream, abortableDelay, drainOnAbort } from "../runtime/abort.js";
 import { estimateTokens } from "../context/tokenizer.js";
 
 /** Events emitted during agent execution */
@@ -55,6 +56,9 @@ export interface AgentConfig {
   maxNoProgressRounds: number;
   maxCost?: number;
   tokenPrices?: { input: number; output: number };
+  compressorPrices?: { input: number; output: number };
+  /** Resolve a separate model only when old messages actually need summarizing. */
+  resolveCompressor?: () => Promise<{ llm: LLMProvider; window: number; prices?: { input: number; output: number } } | undefined>;
   maxToolCalls: number;
   maxParallelTools: number;
   /** Wall-clock timeout for the entire agent run in ms. Defaults to DEFAULT_AGENT_RUN_TIMEOUT_MS. */
@@ -78,6 +82,8 @@ export interface AgentContext {
   llm: LLMProvider;
   journal?: ExecutionJournal;
   observe?: (event: RuntimeObservation) => void;
+  onUsage?: (event: AttemptUsage) => void;
+  recoveryContext?: string;
   toolRegistry: ToolRegistry;
   toolContext: ToolContext;
   memory?: AgentMemoryStore;
@@ -150,18 +156,6 @@ function validateStructuredOutput(text: string, schema: JSONSchema): string | nu
   return errors.length ? `Structured output failed schema validation: ${errors.join("; ")}` : null;
 }
 
-/** Order-independent JSON serialization, so {a,b} and {b,a} dedup the same. */
-function stableStringify(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) {
-    return `[${value.map(stableStringify).join(",")}]`;
-  }
-  const keys = Object.keys(value as Record<string, unknown>).sort();
-  return `{${keys
-    .map((k) => `${JSON.stringify(k)}:${stableStringify((value as Record<string, unknown>)[k])}`)
-    .join(",")}}`;
-}
-
 export class Agent {
   private config: AgentConfig;
   private contextManager: ContextManager;
@@ -201,13 +195,26 @@ export class Agent {
     // model for recovery (bounded by MAX_MALFORMED_RECOVERIES).
     let malformedRecoveries = 0;
 
-    const budget = new RunBudget(this.config, context.observe);
+    const budget = new RunBudget({ ...this.config, maxCompressionAttempts: this.config.contextConfig?.maxCompressionAttempts },
+      context.observe, context.onUsage);
     const llm = budget.wrap(context.llm);
-    const compressor = this.config.contextConfig?.compressor
-      ? budget.wrap(this.config.contextConfig.compressor) : llm;
-    let lastObservation = "";
-    let unchangedRounds = 0;
+    const loadCompressor = async () => {
+      if (this.config.resolveCompressor) {
+        const target = await this.config.resolveCompressor();
+        return target && { llm: budget.wrap(target.llm, target.prices), window: target.window };
+      }
+      const configured = this.config.contextConfig?.compressor;
+      return { llm: configured ? budget.wrap(configured, this.config.compressorPrices) : llm };
+    };
+    let resolved: ReturnType<typeof loadCompressor> | undefined;
+    const compressor = this.config.contextConfig?.disableCompression ? undefined : async () => {
+      if (!budget.remainingCompressionAttempts) return;
+      const target = await (resolved ??= loadCompressor());
+      return target && { ...target, attempts: budget.remainingCompressionAttempts };
+    };
+    const progress = new RoundProgress(this.config.maxNoProgressRounds);
     let hasDeliverableTool = false;
+    let hadToolFailure = false;
     let toolCount = 0;
     let uncertainOutcome = false;
     const abortReason = () => deadline.timedOut ? "timeout" : signal.aborted ? "cancelled" : null;
@@ -272,14 +279,7 @@ export class Agent {
         { role: "user", content: userMessage },
       ];
 
-      // Dedup successful tool calls within this run, but ONLY for tools marked
-      // `cacheable` (pure/idempotent reads). A model that re-issues an identical
-      // cacheable call reuses the prior result instead of re-executing — avoids
-      // wasteful repeats (e.g. the same web fetch). Failed calls are NOT cached,
-      // so the model can still retry after a transient failure.
-      const successfulCalls = new Map<string, ToolResult>();
-      const pendingCalls = new Map<string, Promise<ToolResult>>();
-
+      const executor = new ToolExecutor(context, allowedToolNames, signal);
       while (iterations < this.config.maxIterations) {
         const aborted = abortReason();
         if (aborted) {
@@ -306,14 +306,21 @@ export class Agent {
         let responseState: Message["responseState"];
 
         // Assemble messages with context management (budget + sliding window + summary)
-        const messages = await withAbort(this.contextManager.assemble(
+        const assembly = this.contextManager.assemble(
           systemParts,
           undefined, // memory — could be wired to a memory store
           workingHistory,
           undefined, // user message already lives in workingHistory
           compressor,
-          { signal, toolTokens, generationTokens: this.config.modelParams?.maxTokens }
-        ), signal);
+          {
+            signal, toolTokens, retrieval: context.recoveryContext,
+            generationTokens: llm.effectiveMaxTokens?.(this.config.modelParams) ?? this.config.modelParams?.maxTokens,
+          }
+        );
+        const messages = await withAbort(assembly, signal).catch(async error => {
+          if (signal.aborted) await drainOnAbort(assembly);
+          throw error;
+        });
 
         // Stream LLM response — surface any failure as an event so the run
         // always terminates cleanly with a `done` (for billing/trace closure)
@@ -408,8 +415,10 @@ export class Agent {
 
         // If no tool calls, agent is done
         if (!hasToolCalls) {
-          if (!assistantContent.trim() && !hasDeliverableTool) {
-            yield { type: "error", message: "Model completed without an answer or deliverable" };
+          if (!assistantContent.trim() && (!hasDeliverableTool || hadToolFailure)) {
+            yield { type: "error", message: hasDeliverableTool
+              ? "Some operations failed and the model did not explain the outcome. Existing deliveries are preserved."
+              : "Model completed without an answer or deliverable" };
             yield done("empty_response");
             return;
           }
@@ -448,53 +457,7 @@ export class Agent {
         };
         workingHistory.push(assistantMsg);
 
-        // Execute a single tool call, honoring the cacheable dedup cache.
-        const executeOne = async (tc: ToolCall): Promise<ToolResult> => {
-          signal.throwIfAborted();
-          if (!allowedToolNames.includes(tc.name)) {
-            return { content: `Tool not permitted: ${tc.name}`, isError: true, errorKind: "permission" };
-          }
-          const cacheable = context.toolRegistry.get(tc.name)?.cacheable ?? false;
-          const dedupKey = `${tc.name}:${stableStringify(tc.arguments)}`;
-          const cached = cacheable ? successfulCalls.get(dedupKey) : undefined;
-          if (cached) {
-            context.observe?.({ type: "cache_hit", toolName: tc.name });
-            // Identical cacheable call already succeeded this run — reuse it
-            // instead of re-running, and tell the model so it stops repeating.
-            return {
-              content: `[skipped duplicate call: an identical ${tc.name} call already succeeded earlier in this turn — reusing that result. Do not call it again.]\n\n${cached.content}`,
-              isError: false,
-            };
-          }
-          const pending = cacheable ? pendingCalls.get(dedupKey) : undefined;
-          if (pending) return pending;
-          const work = (async (): Promise<ToolResult> => {
-            const tool = context.toolRegistry.get(tc.name)!;
-            const entry = await context.journal?.start(tc, iterations, toolEffect(tool));
-            if (entry?.result) return entry.result;
-            const result = await context.toolRegistry.execute(
-              tc.name, tc.arguments,
-              { ...context.toolContext, operationId: entry?.operationId },
-              { signal, allowedToolNames }
-            );
-            if (entry) {
-              try { await context.journal!.finish(entry.operationId, result); }
-              catch (error) {
-                if (toolEffect(tool) !== "write") throw error;
-                return { content: `Operation ${entry.operationId} may have committed but its result could not be saved. Verify before repeating.`, isError: true, errorKind: "unknown_outcome" };
-              }
-            }
-            return result;
-          })();
-          if (cacheable) pendingCalls.set(dedupKey, work);
-          try {
-            const result = await work;
-            if (cacheable && !result.isError) successfulCalls.set(dedupKey, result);
-            return result;
-          } finally {
-            pendingCalls.delete(dedupKey);
-          }
-        };
+        const executeOne = (call: ToolCall) => executor.execute(call, iterations);
 
         // Record a completed call's result: emit the event, append to history,
         // and report whether it ends the turn. Order-preserving.
@@ -503,7 +466,8 @@ export class Agent {
           tc: ToolCall,
           result: ToolResult
         ): Generator<AgentEvent, boolean> {
-          if (!result.isError) hasDeliverableTool = true;
+          if (result.isError) hadToolFailure = true;
+          else if (result.delivery) hasDeliverableTool = true;
           observations.push(stableStringify({ name: tc.name, args: tc.arguments, error: result.errorKind,
             output: result.content.replace(/^\[skipped duplicate call:[^\n]*\]\n\n/, "") }));
           yield {
@@ -534,8 +498,10 @@ export class Agent {
         // calls with Promise.all. Events still yield in call order.
         let ci = 0;
         while (ci < toolCalls.length) {
-          const parallelSafe = (tc: ToolCall) =>
-            context.toolRegistry.get(tc.name)?.parallelSafe ?? false;
+          const parallelSafe = (tc: ToolCall) => {
+            const tool = context.toolRegistry.get(tc.name);
+            return tool?.parallelSafe && !tool.endsTurn && toolEffect(tool) === "read";
+          };
 
           if (parallelSafe(toolCalls[ci])) {
             // Gather the run of consecutive parallel-safe calls.
@@ -567,15 +533,13 @@ export class Agent {
             }
           }
         }
-        const fingerprint = createHash("sha256").update(observations.join("\n")).digest("hex");
-        unchangedRounds = fingerprint === lastObservation ? unchangedRounds + 1 : 1;
-        lastObservation = fingerprint;
-        if (unchangedRounds >= this.config.maxNoProgressRounds) {
+        const next = progress.observe(observations);
+        if (next === "stop") {
           yield { type: "error", message: "Stopped after repeated tool calls produced no new information. Existing results are preserved; change the approach before continuing." };
           yield done("stalled");
           return;
         }
-        if (unchangedRounds === this.config.maxNoProgressRounds - 1) {
+        if (next === "warn") {
           workingHistory.push({ role: "user", content: "[Runtime notice] These calls produced no new information. Replan using a different approach or answer with the results already obtained. Do not repeat identical operations." });
         }
       }

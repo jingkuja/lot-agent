@@ -546,3 +546,41 @@ describe("ContextManager incremental summary", () => {
     expect(compressor.calls).toBe(afterFirst);
   });
 });
+
+it.each([120_000, 8192])("bounds every rolling summary request including previous note and response reserve at %i", async compressorWindow => {
+  const cm = new ContextManager({ budget: { total: 120_000 }, compressorWindow });
+  const history: Message[] = Array.from({ length: 100 }, (_, i) => ({
+    role: i % 2 ? "assistant" : "user", content: "[" + i + "]" + "猫".repeat(2000),
+  }));
+  const sizes: number[] = [], inputs: string[] = [];
+  const compressor: LLMProvider = { async *chat(messages, _tools, opts) {
+    sizes.push(cm.countTotalTokens(messages) + (opts?.params?.maxTokens ?? 0));
+    inputs.push(String(messages.at(-1)?.content));
+    yield { type: "text", content: "note-" + sizes.length };
+    yield { type: "done" };
+  } };
+  const result = await cm.assemble(["sys"], undefined, history, undefined, compressor);
+  expect(sizes.length).toBeGreaterThan(1);
+  expect(Math.max(...sizes)).toBeLessThanOrEqual(compressorWindow);
+  for (const [i, input] of inputs.entries()) {
+    if (i > 0) expect(input).toContain("Existing note:\nnote-" + i);
+  }
+  const count = cm.getSummaryState()!.count;
+  expect(inputs.join("").match(/\[\d+\]/g)).toEqual(Array.from({ length: count }, (_, i) => "[" + i + "]"));
+  expect(cm.countTotalTokens(result)).toBeLessThanOrEqual(120_000);
+  await cm.assemble(["sys"], undefined, history, undefined, compressor);
+  expect(cm.getSummaryState()?.text).toBe("note-" + sizes.length);
+});
+
+it("does not cache a partially folded prefix when a later chunk is cancelled", async () => {
+  const cm = new ContextManager({ budget: { total: 5000 }, compressorWindow: 1500 });
+  const controller = new AbortController();
+  let calls = 0;
+  const compressor: LLMProvider = { async *chat() {
+    if (++calls === 2) { controller.abort(); controller.signal.throwIfAborted(); }
+    yield { type: "text", content: "first" }; yield { type: "done" };
+  } };
+  const history = Array.from({ length: 20 }, () => userMsg(1000));
+  await expect(cm.assemble([], undefined, history, undefined, compressor, { signal: controller.signal })).rejects.toThrow();
+  expect(cm.getSummaryState()).toBeUndefined();
+});

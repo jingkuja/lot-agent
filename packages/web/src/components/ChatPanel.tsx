@@ -4,6 +4,7 @@ import { useDesktopWorkspace } from "../hooks/useDesktopWorkspace.js";
 import { useI18n } from "../i18n/index.js";
 import { useCallback, useLayoutEffect, useRef } from "react";
 import type { ComposeLayout, ExportPreset, RedoRequest } from "../lib/image-settings.js";
+import { RunRecoveryCard } from "./RunRecoveryCard.js";
 import { MessageBubble } from "./MessageBubble.js";
 import { InputBox, type InputBoxHandle, type InputMode } from "./InputBox.js";
 import type { ImageSettings } from "./MediaSettings.js";
@@ -24,6 +25,7 @@ interface ChatPanelProps {
   onStop: (taskId?: string) => void;
   isStreaming: boolean;
   activeConversationId: string | null;
+  hasPendingOperations?: boolean;
   onRegenerate?: () => void;
   /** Called when an assistant reply is clicked, to open the preview. */
   onSelectForPreview?: (content: string) => void;
@@ -64,6 +66,7 @@ function timeGreeting(): string {
 export function ChatPanel({
   readOnly,
   activeConversationId,
+  hasPendingOperations,
   messages,
   onSend,
   imageDraftRevision,
@@ -120,15 +123,13 @@ export function ChatPanel({
     return onSend(...args);
   }, [onSend]);
 
-  const lastAssistantIdx = [...messages]
-    .reverse()
-    .findIndex((m) => m.role === "assistant" && !m.isStreaming);
-  const lastAssistantId =
-    lastAssistantIdx >= 0 ? [...messages].reverse()[lastAssistantIdx].id : null;
   const lastUserIndex = messages.map((message) => message.role).lastIndexOf("user");
-  const lastTurnHasMedia = messages.slice(lastUserIndex + 1).some((message) => message.generation?.background);
+  const replies = messages.slice(lastUserIndex + 1);
+  // An empty cancellation after a retry must not hide the previous answer's action.
+  const lastAssistantId = replies.reverse().find(m => m.role === "assistant" && !m.isStreaming && m.content && !m.toolCalls?.length)?.id;
+  const hasProtectedAction = replies.some(m => m.generation?.background || m.runStatus === "unknown_outcome");
 
-  const isEmpty = messages.length === 0;
+  const isEmpty = messages.length === 0 && !hasPendingOperations;
   const agentKind = agent?.type || agent?.id;
   const mode: InputMode =
     agentKind === "image"
@@ -281,7 +282,7 @@ export function ChatPanel({
                 key={msg.id}
                 message={msg}
                 onRegenerate={
-                  msg.id === lastAssistantId && !isStreaming && !lastTurnHasMedia ? onRegenerate : undefined
+                  msg.id === lastAssistantId && messages[lastUserIndex]?.dbId && !isStreaming && !hasProtectedAction ? onRegenerate : undefined
                 }
                 onSelectForPreview={onSelectForPreview}
                 onQuickReply={isStreaming || readOnly ? undefined : (text) => { void handleSend(text, []); }}
@@ -302,6 +303,13 @@ export function ChatPanel({
               />
             );
           })}
+          {hasPendingOperations && activeConversationId && (
+            <div className="message-wrapper message-assistant">
+              <div className="message-wrapper-inner">
+                <RunRecoveryCard key={activeConversationId} conversationId={activeConversationId} />
+              </div>
+            </div>
+          )}
           {awaitingResponse && (
             <div className="message-wrapper message-assistant">
               <div className="message-wrapper-inner">

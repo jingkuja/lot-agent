@@ -363,3 +363,11 @@ describe("generation settings", () => {
     expect(state.messages[1].generation?.settings).toEqual(settings);
   });
 });
+
+it("keeps pending operations reachable even with no visible source message, scoped to the current snapshot", () => {
+  const recovered = run([{ type: "snapshot_loaded", model: null, messages: [], isStreaming: false, hasPendingOperations: true }]);
+  expect(recovered.hasPendingOperations).toBe(true);
+  expect(chatReducer(recovered, { type: "cleared" }).hasPendingOperations).toBeFalsy();
+  expect(run([{ type: "snapshot_loaded", model: null, messages: [], isStreaming: false, hasPendingOperations: false }], recovered)
+    .hasPendingOperations).toBe(false);
+});

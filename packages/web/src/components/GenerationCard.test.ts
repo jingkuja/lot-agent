@@ -36,6 +36,7 @@ it("recognizes the extracted leaf message and provides a fallback for other fail
 it("does not claim no charge when the result is unknown, downloading, cancelled or successful", () => {
   for (const patch of [
     { error: "生成状态获取失败" },
+    { error: "VIDEO_RESULT_UNKNOWN" },
     { taskId: undefined, error: "生成请求失败：Failed to fetch" },
     { status: "download_failed" as const },
     { status: "cancelled" as const },
@@ -44,6 +45,7 @@ it("does not claim no charge when the result is unknown, downloading, cancelled 
     { status: "completed" as const, assets: [{ url: "/video.mp4", mime: "video/mp4" }] },
   ]) expect(visibleText(patch)).not.toContain("温馨提示：视频未成功生成");
   expect(visibleText({ error: "生成状态获取失败" })).toContain("暂时无法确认视频生成结果，请刷新会话查看，或联系客服。");
+  expect(visibleText({ error: "VIDEO_RESULT_UNKNOWN" })).toContain("暂时无法确认视频生成结果，请刷新会话查看，或联系客服。");
 });
 
 it("offers editing on generated images only when an edit handler is given", () => {

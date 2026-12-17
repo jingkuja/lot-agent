@@ -141,3 +141,42 @@ it("enforces both a tool-call budget and a parallel concurrency cap", async () =
   expect(execute).not.toHaveBeenCalled();
   expect(events.at(-1)).toMatchObject({ status: "budget_exhausted" });
 });
+
+it("never invokes a tool after the deadline, including a journal adapter that ignores cancellation", async () => {
+  const registry = new ToolRegistry();
+  const execute = vi.fn(async () => ({ content: "unexpected" }));
+  registry.register({ name: "write", description: "", parameters: {}, effect: "write", execute });
+  const llm: LLMProvider = { async *chat() {
+    yield { type: "tool_call", toolCall: { id: "a", name: "write", arguments: {} } };
+    yield done;
+  } };
+  let release!: (entry: { operationId: string }) => void;
+  const journal = { start: () => new Promise<{ operationId: string }>(resolve => { release = resolve; }), finish: vi.fn() };
+  const events = await collect(new Agent({ maxRunTimeMs: 30 }).run("go", { ...context(llm, registry), journal }));
+  expect(events.at(-1)).toMatchObject({ status: "timed_out" });
+  release({ operationId: "late" });
+  await Promise.resolve();
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it("bounds write confirmation after cancellation even when the journal ignores its signal", async () => {
+  vi.useFakeTimers();
+  try {
+    const registry = new ToolRegistry();
+    const execute = vi.fn(async () => ({ content: "accepted" }));
+    registry.register({ name: "write", description: "", parameters: {}, effect: "write", execute });
+    const llm: LLMProvider = { async *chat() {
+      yield { type: "tool_call", toolCall: { id: "a", name: "write", arguments: {} } };
+      yield done;
+    } };
+    const finish = vi.fn((_id: string, _result: unknown, _signal?: AbortSignal) => new Promise<void>(() => {}));
+    const journal = { start: async () => ({ operationId: "op" }), finish };
+    const events = collect(new Agent({ maxRunTimeMs: 30 }).run("go", { ...context(llm, registry), journal }));
+    await vi.advanceTimersByTimeAsync(50);
+    expect(finish.mock.calls[0][2]?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(finish.mock.calls[0][2]?.aborted).toBe(true);
+    expect((await events).at(-1)).toMatchObject({ status: "unknown_outcome" });
+    expect(execute).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});

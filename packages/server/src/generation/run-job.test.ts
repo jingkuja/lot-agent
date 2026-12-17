@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { HttpVideoGenerationProvider, OpenaiVideoAdapter } from "@lot-agent/core";
+import { HttpVideoGenerationProvider, OpenaiVideoAdapter, ProviderError } from "@lot-agent/core";
 import sharp from "sharp";
 import {
   applyImageRedo,
@@ -22,6 +22,7 @@ function fakeDeps(provider: JobGenerationProvider, over: Partial<RunJobDeps> = {
       createAsset: vi.fn(async (a) => { calls.asset = a; }),
       updateMessageGeneration: vi.fn(async (id, patch) => { calls.message.push({ id, ...patch }); }),
       getTaskVendorId: vi.fn(async () => null),
+      claimChatVideoSubmission: vi.fn(async () => true),
       setTaskVendorId: vi.fn(async (_id, v) => { calls.vendorIdSet = v; }),
       getTaskStatus: vi.fn(async () => "running"),
       getAsset: vi.fn(async () => ({ user_id: "u1" })),
@@ -41,6 +42,70 @@ function fakeDeps(provider: JobGenerationProvider, over: Partial<RunJobDeps> = {
 }
 
 const job = { id: "job1", userId: "u1", input: { prompt: "菊花", conversationId: "c1", assistantMessageId: "m1", size: "1024x1024" } };
+
+describe("chat video submission", () => {
+  const chat = { ...job, input: { ...job.input, chatGeneration: true } };
+  function setup() {
+    let sent = 0;
+    const provider = {
+      create: vi.fn(async () => ({ taskId: "video-" + ++sent, status: "queued", progress: 0 })),
+      poll: vi.fn(async (id: string) => ({ status: "completed", progress: 100, url: "https://video.example/" + id })),
+    };
+    const { deps, calls } = fakeDeps(provider);
+    const stored = new Map<string, string>();
+    vi.mocked(deps.db.getTaskVendorId).mockImplementation(async id => stored.get(id) ?? null);
+    vi.mocked(deps.db.claimChatVideoSubmission).mockImplementation(async id => {
+      if (stored.has(id)) return false;
+      stored.set(id, "");
+      return true;
+    });
+    vi.mocked(deps.db.setTaskVendorId).mockImplementation(async (id, vendor) => { stored.set(id, vendor); });
+    return { provider, deps, calls, stored };
+  }
+
+  it("creates independent copies and resumes the same task without a second POST", async () => {
+    const { deps, provider } = setup();
+    await runGenerationJob(deps, chat, "video");
+    await runGenerationJob(deps, { ...chat, id: "job2" }, "video");
+    await runGenerationJob(deps, chat, "video");
+    expect(deps.cache.get).not.toHaveBeenCalled();
+    expect(deps.cache.set).not.toHaveBeenCalled();
+    expect(deps.db.claimChatVideoSubmission).toHaveBeenCalledWith("job1", "u1");
+    expect(provider.create).toHaveBeenCalledTimes(2);
+    expect(provider.poll.mock.calls).toEqual([["video-1"], ["video-2"], ["video-1"]]);
+  });
+
+  it.each(["transport", "receipt"])("never re-submits after losing the %s result", async phase => {
+    const { deps, provider, calls, stored } = setup();
+    if (phase === "transport") provider.create.mockRejectedValueOnce(new ProviderError("generation", "create", "TRANSPORT_ERROR"));
+    else vi.mocked(deps.db.setTaskVendorId).mockRejectedValueOnce(new Error("connection lost"));
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(runGenerationJob(deps, chat, "video")).rejects.toMatchObject({ name: "UnrecoverableError", errorCode: "VIDEO_RESULT_UNKNOWN" });
+      expect(stored.get("job1")).toBe("");
+      expect(calls.message.at(-1)).toMatchObject({ status: "failed", metadata: { unknownResult: true, errorCode: "VIDEO_RESULT_UNKNOWN" } });
+    }
+    expect(provider.create).toHaveBeenCalledOnce();
+    expect(provider.poll).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes confirmed rejection from an uncertain submission", async () => {
+    const { deps, provider, calls } = setup();
+    const denied = new ProviderError("generation", "create", "REAL_PERSON_REJECTED", { httpStatus: 400 });
+    provider.create.mockRejectedValueOnce(denied);
+    await expect(runGenerationJob(deps, chat, "video")).rejects.toBe(denied);
+    expect(calls.message.at(-1).metadata.unknownResult).toBeUndefined();
+  });
+
+  it("checks cancellation again after the durable claim and before spending", async () => {
+    const { deps, provider } = setup();
+    vi.mocked(deps.db.claimChatVideoSubmission).mockImplementationOnce(async () => {
+      vi.mocked(deps.db.getTaskStatus).mockResolvedValue("cancelled");
+      return true;
+    });
+    await expect(runGenerationJob(deps, chat, "video")).rejects.toBeInstanceOf(JobCancelledError);
+    expect(provider.create).not.toHaveBeenCalled();
+  });
+});
 
 describe("runGenerationJob", () => {
   it.each(["create", "poll", "resume", "download"])("does not persist or display upstream secrets from %s failures", async phase => {

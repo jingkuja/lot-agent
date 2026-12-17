@@ -263,6 +263,7 @@ export function createPptTool(deps: PptToolDeps): Tool {
       const artifact = { version: 1, deck, warnings, previewUrls, previewStatus: previewUrls.length ? "ready" : "unavailable" };
 
       return {
+        delivery: "artifact",
         content:
           `已生成演示文稿「${title || key}」（${slides!.length} 页）。\n` +
           `下载链接：${url}\nasset_id: ${id}${themeNote}\n` +

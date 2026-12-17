@@ -210,6 +210,11 @@ export class ModelSettingsService {
     return map;
   }
 
+  async hasUtilityBinding(): Promise<boolean> {
+    const { providerId, modelId } = (await this.buildDefaultsMap()).llm_utility;
+    return !!providerId && !!modelId;
+  }
+
   async getSettings(): Promise<ModelSettingsSnapshot> {
     const [records, defaults] = await Promise.all([this.repo.listProviders(), this.buildDefaultsMap()]);
     return {
@@ -423,15 +428,12 @@ export class ModelSettingsService {
   async getCatalog(): Promise<DynamicModelCatalog> {
     const [active, defaults] = await Promise.all([this.activeProviders(), this.buildDefaultsMap()]);
     const buckets: Record<ModelCategory, ModelCatalogItem[]> = { llm: [], image: [], video: [] };
-    const seenIds: Record<ModelCategory, Set<string>> = {
-      llm: new Set(), image: new Set(), video: new Set(),
-    };
-
     for (const { record } of active) {
+      const seen = new Set<string>();
       for (const m of record.models) {
-        if (!m.enabled || seenIds[record.category].has(m.id)) continue;
+        if (!m.enabled || seen.has(m.id)) continue;
         if (record.category === "video" && isHiddenVideoModel(m.id)) continue;
-        seenIds[record.category].add(m.id);
+        seen.add(m.id);
         buckets[record.category].push({
           id: m.id,
           type: record.category,
@@ -443,20 +445,18 @@ export class ModelSettingsService {
       }
     }
 
-    const promote = (list: ModelCatalogItem[], preferredId?: string) => {
-      if (!preferredId) return list;
-      const idx = list.findIndex((item) => item.id === preferredId);
-      if (idx <= 0) return list;
-      const copy = [...list];
-      const [item] = copy.splice(idx, 1);
-      copy.unshift(item);
-      return copy;
+    const promote = (category: ModelCategory, scene: ModelDefaultScene) => {
+      const { providerId, modelId } = defaults[scene];
+      const items = buckets[category];
+      const idx = items.findIndex(item => item.provider === providerId && item.id === modelId);
+      if (idx > 0) items.unshift(...items.splice(idx, 1));
+      return items;
     };
 
     return {
-      llm: promote(buckets.llm, defaults.llm_default.modelId),
-      image: promote(buckets.image, defaults.image_default.modelId),
-      video: promote(buckets.video, defaults.video_default.modelId),
+      llm: promote("llm", "llm_default"),
+      image: promote("image", "image_default"),
+      video: promote("video", "video_default"),
       defaults,
     };
   }
@@ -484,19 +484,37 @@ export class ModelSettingsService {
     modelId?: string | null,
     scene?: ModelDefaultScene,
     allowSceneFallback = true,
+    providerId?: string | null,
+    requireUnambiguous = false,
   ): Promise<ResolvedModelTarget | null> {
     const active = await this.activeProviders(category);
-    if (!active.length) return null;
+    if (providerId) {
+      const entry = active.find(item => item.record.id === providerId);
+      const match = entry?.record.models.find(m => m.enabled && m.id === modelId);
+      if (!entry || !match) throw new ModelSettingsError("所选供应商或模型已不可用，请重新选择模型。", 409, "MODEL_UNAVAILABLE");
+      return this.toResolved(entry, match);
+    }
+    // A model name alone must never silently redirect a disabled scene binding to a namesake.
+    const defaults = await this.buildDefaultsMap();
+    const unavailable = () => new ModelSettingsError("默认供应商或模型已不可用，请在模型设置中重新选择。", 409, "MODEL_UNAVAILABLE");
+    const ambiguous = () => new ModelSettingsError("多个供应商提供同名模型，请重新选择供应商和模型。", 409, "AMBIGUOUS_MODEL");
 
     if (modelId) {
-      for (const entry of active) {
-        const match = entry.record.models.find((m) => m.enabled && m.id === modelId);
-        if (match) return this.toResolved(entry, match);
+      const matches = active.flatMap(entry => {
+        const model = entry.record.models.find(m => m.enabled && m.id === modelId);
+        return model ? [this.toResolved(entry, model)] : [];
+      });
+      const binding = scene && defaults[scene];
+      if (binding?.providerId && binding.modelId === modelId) {
+        const selected = matches.find(item => item.providerId === binding.providerId);
+        if (!selected) throw unavailable();
+        if (!requireUnambiguous) return selected;
       }
-      if (!allowSceneFallback) return null;
+      if (matches.length === 1) return matches[0];
+      if (matches.length > 1) throw ambiguous();
+      if (!allowSceneFallback || !active.length) return null;
     }
 
-    const defaults = await this.buildDefaultsMap();
     const candidateScenes: ModelDefaultScene[] = [];
     if (scene) candidateScenes.push(scene);
     if (category === "llm" && scene !== "llm_default") candidateScenes.push("llm_default");
@@ -507,21 +525,31 @@ export class ModelSettingsService {
       const entry = active.find((item) => item.record.id === binding.providerId);
       const match = entry?.record.models.find((m) => m.enabled && m.id === binding.modelId);
       if (entry && match) return this.toResolved(entry, match);
+      throw unavailable();
     }
 
     for (const entry of active) {
       const match = entry.record.models.find((m) => m.enabled);
-      if (match) return this.toResolved(entry, match);
+      if (!match) continue;
+      // Unbound chat media tools have no provider picker. Don't let catalog order choose a namesake for a paid job.
+      if (category !== "llm" && active.some(other => other !== entry && other.record.models.some(m => m.enabled && m.id === match.id))) {
+        throw ambiguous();
+      }
+      return this.toResolved(entry, match);
     }
     return null;
   }
 
   async resolveLlmProvider(opts: {
+    providerId?: string | null;
+    requireUnambiguous?: boolean;
     modelId?: string | null;
     scene?: ModelDefaultScene;
     allowSceneFallback?: boolean;
   } = {}, llmFetch?: typeof fetch): Promise<{ target: ResolvedModelTarget; llm: LLMProvider } | null> {
-    const target = await this.resolveModel("llm", opts.modelId, opts.scene ?? "llm_default", opts.allowSceneFallback ?? true);
+    const target = await this.resolveModel(
+      "llm", opts.modelId, opts.scene ?? "llm_default", opts.allowSceneFallback ?? true, opts.providerId, opts.requireUnambiguous,
+    );
     if (!target) return null;
     return { target, llm: buildLlmProvider(target, llmFetch) };
   }
@@ -529,8 +557,9 @@ export class ModelSettingsService {
   async resolveImageProvider(
     modelId?: string | null,
     allowFallback = true,
+    providerId?: string,
   ): Promise<{ target: ResolvedModelTarget; provider: ImageGenerationProvider } | null> {
-    const target = await this.resolveModel("image", modelId, "image_default", allowFallback);
+    const target = await this.resolveModel("image", modelId, "image_default", allowFallback, providerId);
     if (!target) return null;
     return { target, provider: buildImageProvider(target) };
   }
@@ -539,8 +568,9 @@ export class ModelSettingsService {
     modelId?: string | null,
     scene: ModelDefaultScene = "video_default",
     allowFallback = true,
+    providerId?: string,
   ): Promise<{ target: ResolvedModelTarget; provider: VideoGenerationProvider } | null> {
-    const target = await this.resolveModel("video", modelId, scene, allowFallback);
+    const target = await this.resolveModel("video", modelId, scene, allowFallback, providerId);
     if (!target) return null;
     return { target, provider: buildVideoProvider(target) };
   }

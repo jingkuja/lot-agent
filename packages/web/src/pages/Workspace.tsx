@@ -13,8 +13,10 @@ import type { ModelCatalog } from "../hooks/useModels.js";
 import { useDesktopShortcuts } from "../hooks/useDesktopShortcuts.js";
 import { ModelSettingsModal, type ModelSettingsCategory } from "../components/ModelSettingsModal.js";
 import { api, type Conversation, type PickedFile } from "../api/client.js";
+import { showAlert } from "../lib/notify.js";
 import { GENERAL_ID } from "../lib/agent-order.js";
-import { EMPTY_SELECTED, fillModelDefaults, groupForKind, resolveImageSelection, resolveLlmSelection } from "../lib/model-defaults.js";
+import { EMPTY_SELECTED, groupForKind, pickerModels, pickerSelection, selectedOption } from "../lib/model-defaults.js";
+import { visibleImageModels, visibleVideoModels } from "../lib/model-filter.js";
 
 /** Below this width the sidebar overlays the main area instead of sitting beside it. */
 const NARROW_SCREEN = "(max-width: 760px)";
@@ -171,21 +173,32 @@ export function Workspace({
   );
 
   const {
-    channel, messages, conversationModel, send, stop, isStreaming, loadMessages, clear,
+    channel, messages, conversationModel, conversationProvider, hasPendingOperations, send, stop, isStreaming, loadMessages, clear,
     regenerate, generateMedia, redownloadGeneration, composeGeneration, redoGenerationImages, exportGeneration,
     editPoster, previewPoster, restorePoster, exportPoster, whiteBackground,
   } = useChat(activeId, handleStreamEnd, activeIdRef, handleTitle);
 
   const [selectedModels, setSelectedModels] = useState(EMPTY_SELECTED);
-  useEffect(() => {
-    setSelectedModels((prev) => fillModelDefaults(prev, modelCatalog));
-  }, [modelCatalog]);
-  useEffect(() => {
-    setSelectedModels((prev) => ({
-      ...prev,
-      llm: resolveLlmSelection(conversationModel, modelCatalog.llm),
-    }));
-  }, [conversationModel, modelCatalog]);
+  const pickerCatalog = useMemo(() => ({
+    llm: pickerModels(modelCatalog.llm),
+    image: pickerModels(visibleImageModels(modelCatalog.image), t),
+    video: pickerModels(visibleVideoModels(modelCatalog.video)),
+  }), [modelCatalog, t]);
+  const selectedMedia = useMemo(() => ({
+    image: selectedOption(pickerCatalog.image, selectedModels.image, modelCatalog.defaults?.image_default),
+    video: selectedOption(pickerCatalog.video, selectedModels.video, modelCatalog.defaults?.video_default),
+  }), [pickerCatalog, selectedModels, modelCatalog.defaults]);
+  const defaultLlm = modelCatalog.defaults?.llm_default;
+  const boundModel = newAgentId ? defaultLlm?.modelId : conversationModel ?? openConversation?.model;
+  const boundProvider = newAgentId ? defaultLlm?.providerId : conversationProvider ?? openConversation?.provider;
+  const [llmPick, setLlmPick] = useState<{ conversationId: string | null; key: string }>();
+  const llmKey = llmPick && llmPick.conversationId === activeId
+    ? llmPick.key
+    : pickerSelection(pickerCatalog.llm, boundModel, modelCatalog.defaults ? boundProvider : null);
+  const selectedLlm = pickerCatalog.llm.find(m => m.id === llmKey);
+  const choice = useMemo(() => selectedLlm && ({
+    modelId: selectedLlm.modelId, providerId: modelCatalog.defaults ? selectedLlm.provider : undefined,
+  }), [selectedLlm, modelCatalog.defaults]);
 
   const prevActiveId = useRef<string | null>(null);
   useEffect(() => {
@@ -217,6 +230,7 @@ export function Workspace({
       setImageDraftRevision((value) => value + 1);
       setNewProjectId(null);
       setNewAgentId(agentId);
+      setLlmPick(undefined);
       activeIdRef.current = null;
       setActiveId(null);
       clear();
@@ -251,6 +265,7 @@ export function Workspace({
       if (conv) setActiveAgentId(conv.agent_id || defaultAgentId);
       setNewAgentId(null);
       activeIdRef.current = id;
+      setLlmPick(undefined);
       setActiveId(id);
       setImageDraftRevision((value) => value + 1);
       clear();
@@ -283,18 +298,23 @@ export function Workspace({
     setIsCreatingConversation(true);
     let conv;
     try {
-      conv = await api.createConversation(undefined, newAgentId, featureScope, newProjectId ?? undefined);
+      const llm = newAgentId !== "image" && newAgentId !== "video" && choice?.providerId ? choice : undefined;
+      conv = await api.createConversation(undefined, newAgentId, featureScope, newProjectId ?? undefined, llm);
       if (newAgentId === GENERAL_ID) await window.lotDesktop?.bindLocalPermission(conv.id);
+    } catch (error) {
+      showAlert(error instanceof Error ? t(error.message) : String(error));
+      return null;
     } finally {
       creatingConversation.current = false;
       setIsCreatingConversation(false);
     }
     activeIdRef.current = conv.id;
+    setLlmPick(prev => prev && { ...prev, conversationId: conv.id });
     setActiveId(conv.id);
     setNewAgentId(null);
     addLocal(conv);
     return conv.id;
-  }, [newAgentId, newProjectId, lockedAgentId, newConversationScope, setActiveId, addLocal]);
+  }, [newAgentId, newProjectId, lockedAgentId, newConversationScope, setActiveId, addLocal, choice, t]);
 
   const doSend = useCallback(
     async (
@@ -302,26 +322,30 @@ export function Workspace({
       files: PickedFile[] = [],
       settings?: unknown,
       requestId?: string,
-      modelOverride?: string,
     ) => {
+      if (!newAgentId && activeIdRef.current !== activeId) return "rejected" as const;
       const kind = openAgent?.type || openAgent?.id;
       if (kind !== "image" && kind !== "video" && modelCatalog.llm.length === 0) {
         setLlmRequiredOpen(true);
         return "rejected" as const;
       }
+      if (!(kind === "image" || kind === "video" ? selectedMedia[kind] : choice)) {
+        showAlert(t("所选模型已失效或存在同名模型，请重新选择。"));
+        return "rejected" as const;
+      }
       const dispatch = () => {
         if (kind === "image" || kind === "video") {
-          const modelId = modelOverride
-            ?? (kind === "image" ? resolveImageSelection(selectedModels.image, modelCatalog.image) : selectedModels.video);
-          return generateMedia(content, kind === "image" ? "image" : "video", settings, files, modelId ?? undefined, [], requestId);
+          const target = selectedMedia[kind]!;
+          const model = { modelId: target.modelId, providerId: modelCatalog.defaults ? target.provider : undefined };
+          return generateMedia(content, kind, settings, files, model, [], requestId);
         }
-        send(content, files, undefined, selectedModels.llm ?? undefined);
+        send(content, files, choice);
       };
       if (newAgentId) {
         if (creatingConversation.current) return;
         onSendStart?.();
         const id = await createNewConversation();
-        if (!id) return;
+        if (!id) return "rejected" as const;
         await beforeDispatch?.(id);
         if (activeIdRef.current !== id) return;
         return dispatch();
@@ -332,15 +356,17 @@ export function Workspace({
       if (activeIdRef.current !== id) return;
       return dispatch();
     },
-    [newAgentId, send, generateMedia, openAgent, selectedModels, modelCatalog, onSendStart, beforeDispatch, createNewConversation]
+    [activeId, newAgentId, send, generateMedia, openAgent, selectedMedia, choice, t, modelCatalog, onSendStart, beforeDispatch, createNewConversation]
   );
 
   const handleEditImage = useCallback(
     (prompt: string, imageUrl: string, settings?: unknown) => {
-      const modelId = resolveImageSelection(selectedModels.image, modelCatalog.image);
-      generateMedia(prompt, "image", settings, [], modelId ?? undefined, [imageUrl]);
+      const target = selectedMedia.image;
+      if (!target) return showAlert(t("所选模型已失效或存在同名模型，请重新选择。"));
+      const model = { modelId: target.modelId, providerId: modelCatalog.defaults ? target.provider : undefined };
+      generateMedia(prompt, "image", settings, [], model, [imageUrl]);
     },
-    [generateMedia, selectedModels.image, modelCatalog.image]
+    [generateMedia, selectedMedia.image, modelCatalog.defaults, t]
   );
 
   const handleDelete = useCallback(
@@ -358,8 +384,11 @@ export function Workspace({
 
   const modelGroup = groupForKind(openAgent?.type || openAgent?.id);
   const handleModelChange = useCallback(
-    (id: string) => setSelectedModels((prev) => ({ ...prev, [modelGroup]: id })),
-    [modelGroup]
+    (id: string) => {
+      if (modelGroup === "llm") setLlmPick({ conversationId: activeId, key: id });
+      else setSelectedModels(prev => ({ ...prev, [modelGroup]: id }));
+    },
+    [activeId, modelGroup]
   );
 
   const context: WorkspaceContext = {
@@ -375,7 +404,7 @@ export function Workspace({
     deleteConversation: handleDelete,
     refreshConversations: () => void refresh(),
     send: (prompt) => void doSend(prompt),
-    llmModelId: selectedModels.llm ?? null,
+    llmModelId: selectedLlm?.modelId ?? null,
   };
 
   return (
@@ -469,8 +498,9 @@ export function Workspace({
             onStop={stop}
             isStreaming={isStreaming}
             activeConversationId={activeId}
+            hasPendingOperations={hasPendingOperations}
             readOnly={channel === "feishu"}
-            onRegenerate={channel === "feishu" ? undefined : regenerate}
+            onRegenerate={channel === "feishu" || !choice ? undefined : () => regenerate(choice)}
             onRedownloadGeneration={redownloadGeneration}
             onComposeGeneration={composeGeneration}
             onRedoGeneration={redoGenerationImages}
@@ -490,8 +520,8 @@ export function Workspace({
             inputAbove={inputAbove?.(context)}
             userName={t("本地用户")}
             userId="local"
-            modelCatalog={modelCatalog}
-            selectedModel={selectedModels[modelGroup]}
+            modelCatalog={pickerCatalog}
+            selectedModel={modelGroup === "llm" ? selectedLlm?.id ?? "" : selectedMedia[modelGroup]?.id ?? ""}
             onModelChange={handleModelChange}
             onSwitchMode={(mode) => handleStartNewChat(mode)}
             onExitMediaMode={() => handleStartNewChat(GENERAL_ID)}

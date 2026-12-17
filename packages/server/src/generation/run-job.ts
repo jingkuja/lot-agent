@@ -59,6 +59,7 @@ export interface RunJobDeps {
     ): Promise<void>;
     /** The vendor's own task id, persisted so a restarted worker can resume polling. */
     getTaskVendorId(id: string): Promise<string | null | undefined>;
+    claimChatVideoSubmission(id: string, userId: string): Promise<boolean>;
     setTaskVendorId(id: string, vendorTaskId: string): Promise<void>;
     /** Task-row status — the cross-process cancellation channel (server writes
      * 'cancelled', this worker observes it between polls). */
@@ -100,6 +101,37 @@ export class JobCancelledError extends Error {
 }
 
 interface JobLike { id: string; userId: string; input: Record<string, unknown> }
+
+class VideoResultUnknown extends Error {
+  readonly errorCode = "VIDEO_RESULT_UNKNOWN";
+  constructor() { super("VIDEO_RESULT_UNKNOWN"); this.name = "UnrecoverableError"; }
+}
+
+/** A lost POST response or failed receipt write must not lead to a second paid POST. */
+async function submitChatVideo(
+  deps: RunJobDeps, job: JobLike, request: Parameters<JobGenerationProvider["create"]>[0], assertNotCancelled: () => Promise<void>
+): Promise<CreateResult> {
+  if (!await deps.db.claimChatVideoSubmission(job.id, job.userId)) {
+    await assertNotCancelled();
+    const taskId = await deps.db.getTaskVendorId(job.id);
+    if (!taskId) throw new VideoResultUnknown();
+    return { taskId, status: "submitted", progress: 0 };
+  }
+  await assertNotCancelled();
+  try {
+    const created = await deps.provider.create(request, { signal: deps.signal });
+    if (!created.taskId) throw new VideoResultUnknown();
+    await deps.db.setTaskVendorId(job.id, created.taskId);
+    return created;
+  } catch (error) {
+    if (error instanceof ProviderError && (
+      ["CONNECT_ERROR", "REAL_PERSON_REJECTED", "CONTENT_BLOCKED"].includes(error.code) ||
+      (error.httpStatus && error.httpStatus >= 400 && error.httpStatus < 500 && ![408, 409, 425].includes(error.httpStatus))
+    )) throw error;
+    throw new VideoResultUnknown();
+  }
+}
+
 type GenAssets = { url: string; mime: string; durationSec?: number }[];
 /**
  * `downloadFailed` marks the case where the vendor DID produce the media (poll
@@ -399,8 +431,9 @@ export async function runGenerationJob(deps: RunJobDeps, job: JobLike, mediaType
 
   try {
     await assertNotCancelled();
-    // A new image task is a new creation. Recovery uses its own durable receipts, never another task's result.
-    const cacheKey = mediaType === "image" ? null : genCacheKey(`${mediaType}.generate`, {
+    // Each authorized chat output is a separate creation, even when two prompts are identical.
+    const chatVideo = mediaType === "video" && input.chatGeneration === true;
+    const cacheKey = mediaType === "image" || chatVideo ? null : genCacheKey(`${mediaType}.generate`, {
       userId: job.userId,
       prompt, ...(setPrompts ? { prompts: setPrompts } : {}),
       size: input.size, n: input.n, quality: input.quality, durationSec: input.durationSec, ratio: input.ratio,
@@ -478,12 +511,12 @@ export async function runGenerationJob(deps: RunJobDeps, job: JobLike, mediaType
       }
       const imageOptions = mediaType === "image" && (deps.signal || deps.hasImageReceipt || deps.hasImageReceipts)
         ? { signal: deps.signal, slot: 0 } : undefined;
-      const created = mediaType === "image" && imageOptions
-        ? await deps.provider.create(createRequest, imageOptions)
-        : await deps.provider.create(createRequest);
+      const created = chatVideo
+        ? await submitChatVideo(deps, job, createRequest, assertNotCancelled)
+        : imageOptions ? await deps.provider.create(createRequest, imageOptions) : await deps.provider.create(createRequest);
       immediate = created.result;
       vendorTaskId = created.taskId;
-      await deps.db.setTaskVendorId(job.id, vendorTaskId);
+      if (!chatVideo) await deps.db.setTaskVendorId(job.id, vendorTaskId);
     }
 
     const start = Date.now();
@@ -509,6 +542,7 @@ export async function runGenerationJob(deps: RunJobDeps, job: JobLike, mediaType
       throw new JobCancelledError();
     } else {
       await setMsg("failed", { error: err instanceof Error ? err.message : String(err),
+        ...(err instanceof VideoResultUnknown ? { errorCode: err.errorCode, unknownResult: true } : {}),
         ...(err instanceof ImageResultUnknown ? { errorCode: err.errorCode } : {}) });
     }
     throw err;

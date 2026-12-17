@@ -129,6 +129,7 @@ export function createDocTool(deps: DocToolDeps): Tool {
           : "";
 
       return {
+        delivery: "artifact",
         content:
           `已生成文档「${title || key}」(${actualFmt})。\n` +
           `下载链接：${url}\nasset_id: ${id}${degradeNote}\n` +

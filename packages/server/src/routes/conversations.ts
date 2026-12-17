@@ -1,4 +1,6 @@
 import { Hono } from "hono";
+import { PROVIDER_ID_REGEX } from "../model-settings/types.js";
+import { ModelSettingsError } from "../model-settings/service.js";
 import { randomUUID } from "node:crypto";
 import { MAX_IMAGE_EDIT_REFERENCES, type ObjectStorage } from "@lot-agent/core";
 import type { AgentService } from "../services/agent-service.js";
@@ -63,6 +65,11 @@ const RUN_CONFLICT_MESSAGE = "对话正在处理另一条消息，请稍候再�
 
 /** Attachment slots accepted from the client; anything else is dropped. */
 const VALID_SLOTS = new Set(["ppt_template", "ppt_background", "content", "contract_old", "contract_new"]);
+
+function validModelChoice(model: unknown, provider: unknown): boolean {
+  if (model !== undefined && (typeof model !== "string" || !model.trim() || model.length > 160)) return false;
+  return provider === undefined || (!!model && typeof provider === "string" && PROVIDER_ID_REGEX.test(provider));
+}
 
 function miniprogramCfg(service: AgentService): MiniprogramConfig {
   return service.miniprogram ?? DEFAULT_MINIPROGRAM_CONFIG;
@@ -150,8 +157,12 @@ export function createConversationRoutes(service: AgentService) {
   // Create conversation — owned by current user
   app.post("/", async (c) => {
     const userId = c.get("userId");
-    type CreateBody = { title?: string; agentId?: string; featureScope?: string; projectId?: string; videoPublication?: unknown };
+    type CreateBody = {
+      title?: string; agentId?: string; featureScope?: string; projectId?: string; videoPublication?: unknown;
+      modelId?: string; providerId?: string;
+    };
     const body = await c.req.json<CreateBody>().catch((): CreateBody => ({}));
+    if (!body || !validModelChoice(body.modelId, body.providerId)) return c.json({ error: "Invalid model or provider" }, 400);
     if (body.projectId !== undefined && (typeof body.projectId !== "string" || !await service.db.ownsConversationProject(body.projectId, userId))) {
       return c.json({ error: "Not found" }, 404);
     }
@@ -160,10 +171,20 @@ export function createConversationRoutes(service: AgentService) {
     const agentId = body.agentId ?? "general";
     const extension = agentExtension(agentId);
     const isMiniprogram = isMiniprogramClient(c.req.header("x-lot-client"));
-    const dynamicDefault = !extension?.ownerKeyOnly && !isMiniprogram
-      ? await service.modelSettings?.resolveModel("llm", undefined, "llm_default", true)
-      : null;
-    const model = extension?.ownerKeyOnly
+    const skipLlm = extension?.ownerKeyOnly || (!isMiniprogram && (agentId === "image" || agentId === "video"));
+    let dynamicDefault;
+    if (!skipLlm && !isMiniprogram) {
+      try {
+        dynamicDefault = await service.modelSettings?.resolveModel("llm", body.modelId, "llm_default", !body.modelId, body.providerId, !!body.modelId);
+        if (body.modelId && !dynamicDefault) {
+          return c.json({ error: "所选供应商或模型已不可用，请重新选择模型。", code: "MODEL_UNAVAILABLE" }, 409);
+        }
+      } catch (error) {
+        if (error instanceof ModelSettingsError) return c.json({ error: error.message, code: error.code }, error.status);
+        throw error;
+      }
+    }
+    const model = skipLlm
       ? undefined
       : isMiniprogram
         ? miniprogramCfg(service).llm
@@ -171,9 +192,9 @@ export function createConversationRoutes(service: AgentService) {
           ?? (service["llmConfig"].default === "openai"
             ? service["llmConfig"].openai.model
             : service["llmConfig"].anthropic.model);
-    const provider = extension?.ownerKeyOnly
+    const provider = skipLlm
       ? undefined
-      : dynamicDefault?.providerId ?? service["llmConfig"].default;
+      : dynamicDefault?.providerId ?? (service.modelSettings ? undefined : service["llmConfig"].default);
     let metadata: Record<string, unknown> | undefined;
     if (body.videoPublication !== undefined) {
       if (agentId !== "video" || !validVideoPublication(body.videoPublication)) {
@@ -262,7 +283,8 @@ export function createConversationRoutes(service: AgentService) {
         tool_name: toolName ?? null,
       };
     });
-    return c.json({ ...conversation, messages: enriched });
+    const hasPendingOperations = await service.runRepository?.hasPendingOperations(id, userId);
+    return c.json({ ...conversation, messages: enriched, hasPendingOperations });
   });
 
   // Delete conversation (soft delete) — ownership check
@@ -310,6 +332,7 @@ export function createConversationRoutes(service: AgentService) {
     }
     try {
       const deleted = await service.db.deleteMessagesFromAndAfter(id, body.afterMessageId);
+      if (deleted === "write_operation") return c.json({ error: "此消息涉及已提交或待核实的操作，请检查结果后发送新消息。" }, 409);
       if (deleted === "paid_generation") return c.json({ error: "此消息已提交生成任务。如需再次生成，请发送新消息。" }, 409);
       if (!deleted) return c.json({ error: "Not found" }, 404);
       return c.json({ ok: true });
@@ -321,11 +344,12 @@ export function createConversationRoutes(service: AgentService) {
   // Send message — returns SSE stream, ownership check
   app.post("/:id/messages", async (c) => {
     const userId = c.get("userId");
-    const id = c.req.param("id");
-    const conversation = await service.db.getConversation(id);
+    const conversation = await service.db.getConversation(c.req.param("id"));
     if (!conversation || conversation.user_id !== userId) {
       return c.json({ error: "Not found" }, 404);
     }
+    // PostgreSQL accepts multiple spellings of a UUID. Use the stored identity in hashes, leases and history comparisons.
+    const id = conversation.id;
     if (conversation.channel === "feishu") return c.json({ error: "请在飞书中发送或取消任务，此处保留完整记录" },409);
     try {
       agentExtension(conversation.agent_id)?.assertConversation?.(conversation.metadata);
@@ -338,7 +362,18 @@ export function createConversationRoutes(service: AgentService) {
       content: string;
       attachments?: AttachmentRef[];
       modelId?: string;
+      providerId?: string;
+      regenerateFrom?: string;
     }>();
+    if (body.modelId !== undefined && (typeof body.modelId !== "string" || !body.modelId.trim() || body.modelId.length > 160)) {
+      return c.json({ error: "Invalid modelId" }, 400);
+    }
+    if (body.providerId !== undefined && (!body.modelId || typeof body.providerId !== "string" || !PROVIDER_ID_REGEX.test(body.providerId))) {
+      return c.json({ error: "Invalid providerId" }, 400);
+    }
+    if (body.regenerateFrom !== undefined && (
+      typeof body.regenerateFrom !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(body.regenerateFrom)
+    )) return c.json({ error: "Invalid regenerateFrom" }, 400);
     if (!body.content && !(body.attachments && body.attachments.length)) {
       return c.json({ error: "content or attachments required" }, 400);
     }
@@ -403,6 +438,7 @@ export function createConversationRoutes(service: AgentService) {
         // spurious 409. Title generation is only best-effort tail work and does
         // not need to hold the message-writing lease.
         let leaseReleased = false;
+        let userMessageId: string | undefined;
         const execution = new AbortController();
         const signal = AbortSignal.any([c.req.raw.signal, execution.signal]);
         let renewing = false;
@@ -434,7 +470,11 @@ export function createConversationRoutes(service: AgentService) {
             userId,
             attachments,
             signal,
-            { modelId: body.modelId, runId, ...(desktopTools ? { desktopTools } : {}) }
+            {
+              modelId: body.modelId, providerId: body.providerId, regenerateFrom: body.regenerateFrom?.toLowerCase(),
+              onUserMessageSaved: id => { userMessageId = id; },
+              runId, ...(desktopTools ? { desktopTools } : {}),
+            }
           )) {
             send(agentEventToSse(event));
           }
@@ -443,7 +483,7 @@ export function createConversationRoutes(service: AgentService) {
           // runs after both sides agree that the conversation turn has ended.
           if (desktopCapability) service.desktopTools.close(desktopCapability);
           await releaseLease();
-          send({ type: "stream_end" });
+          send({ type: "stream_end", userMessageId });
           // Summarize + persist the conversation title (first message only) and
           // push it to the client so the sidebar updates live, no refresh. The
           // client reads the SSE connection until it closes, so a title event
@@ -468,7 +508,7 @@ export function createConversationRoutes(service: AgentService) {
             type: "error",
             message: error instanceof Error ? error.message : String(error),
           });
-          send({ type: "stream_end" });
+          send({ type: "stream_end", userMessageId });
         } finally {
           // Covers exits before the normal pre-stream_end release: an agent
           // error, a failed release attempt, or a client disconnect (the
@@ -558,6 +598,7 @@ export function createGenerationRoutes(service: AgentService, deps: { assets?: O
       first_frame?: unknown;
       last_frame?: unknown;
       model?: string;
+      providerId?: string;
       /** Image scene: 自由创作 by default; the e-commerce scenes are checked and rewritten first. */
       scene?: unknown;
       posterReference?: unknown;
@@ -574,6 +615,7 @@ export function createGenerationRoutes(service: AgentService, deps: { assets?: O
       return c.json({ error: "Invalid JSON body" }, 400);
     }
     if (!body) return c.json({ error: "Invalid JSON body" }, 400);
+    if (!validModelChoice(body.model, body.providerId)) return c.json({ error: "Invalid model or provider" }, 400);
     const mediaType = body.mediaType;
     if (mediaType !== "image" && mediaType !== "video") {
       return c.json({ error: "mediaType (image|video) is required" }, 400);
@@ -653,21 +695,30 @@ export function createGenerationRoutes(service: AgentService, deps: { assets?: O
       // Client settings pass a per-media whitelist so identity fields
       // (conversationId/assistantMessageId/userId) can never ride along.
       const selectedModel = typeof model === "string" && model ? model : undefined;
+      const selectedProvider = frozen ? (typeof frozen.providerId === "string" ? frozen.providerId : undefined) : body.providerId;
       let settings = pickGenerationSettings(mediaType, frozen ? { ...frozen, n: 1 } : body.settings);
       // Mini program quality tiers shift the requested resolution before
       // validation: 快速 drops every ratio one step, 自动/标准 only the wide
       // ones. Applied while `selectedModel` is still the slot id.
-      if (mediaType === "image" && typeof settings.size === "string") {
+      if (!selectedProvider && mediaType === "image" && typeof settings.size === "string") {
         const cfg = miniprogramCfg(service);
         if (isMiniprogramImageSlot(selectedModel, cfg)) {
           settings = { ...settings, size: downshiftMiniprogramImageSize(selectedModel, settings.size as string) };
         }
       }
-      const resolvedModel = mediaType === "image"
+      const resolvedModel = mediaType === "image" && !selectedProvider
         ? await resolveImageModelId(service, userId, selectedModel)
         : selectedModel;
+      const dynamicDefault = await service.modelSettings?.resolveModel(
+        mediaType, resolvedModel, mediaType === "image" ? "image_default" : "video_default", !resolvedModel, selectedProvider,
+      );
+      if (!dynamicDefault && (selectedProvider || (service.modelSettings && resolvedModel && !service.debug))) {
+        return c.json({ error: "所选供应商或模型已不可用，请重新选择模型。", code: "MODEL_UNAVAILABLE" }, 409);
+      }
+      const modelId = dynamicDefault?.modelId ?? resolvedModel ?? (mediaType === "image" ? "gpt-image-1.5" : "doubao-seedance-2-0");
+      const binding = dynamicDefault ? { providerId: dynamicDefault.providerId, modelId } : {};
       if (mediaType === "image") {
-        const finalized = finalizeImageSettings(settings, resolvedModel);
+        const finalized = finalizeImageSettings(settings, modelId);
         if (finalized.error) return c.json({ error: finalized.error }, 400);
         settings = finalized.settings;
       }
@@ -813,24 +864,15 @@ export function createGenerationRoutes(service: AgentService, deps: { assets?: O
       // status column would otherwise default to 'completed'). Setting it at
       // insert time closes the race where a cache-hit worker completes the
       // message before a follow-up status write could land.
-      const dynamicDefault = await service.modelSettings?.resolveModel(
-        mediaType,
-        resolvedModel,
-        mediaType === "image" ? "image_default" : "video_default",
-        true,
-      );
-      const modelId = resolvedModel
-        ?? dynamicDefault?.modelId
-        ?? (mediaType === "image" ? "gpt-image-1.5" : "doubao-seedance-2-0");
       const assistantMessageId = randomUUID();
       const supportsProgress = service.generationSupportsProgress[mediaType];
       const baseMeta = {
-        kind: "generation", mediaType, prompt, settings, supportsProgress, ...(scene !== "free" ? { scene } : {}), ...(poster ? { poster } : {}),
+        ...binding, kind: "generation", mediaType, prompt, settings, supportsProgress, ...(scene !== "free" ? { scene } : {}), ...(poster ? { poster } : {}),
         ...(requestId ? { requestId, userMessageId, imageInput } : {}),
       };
       await service.db.addMessage(assistantMessageId, conversationId, "assistant", "", {
         metadata: { ...baseMeta, status: "generating" },
-        model: resolvedModel ?? modelId,
+        model: modelId,
         status: "generating",
       });
 
@@ -844,7 +886,7 @@ export function createGenerationRoutes(service: AgentService, deps: { assets?: O
           ...settings,
           ...videoReferences,
           ...(media ? { media } : {}),
-          ...(resolvedModel ? { modelId: resolvedModel } : {}),
+          ...(resolvedModel ? { modelId: resolvedModel } : {}), ...binding,
           prompt: modelPrompts[0],
           // Set scenes: one image per prompt, each its own model request. The card keeps showing the user's text.
           ...(modelPrompts.length > 1 ? { prompts: modelPrompts } : {}),
@@ -893,6 +935,9 @@ export function createGenerationRoutes(service: AgentService, deps: { assets?: O
         },
         202
       );
+    } catch (error) {
+      if (error instanceof ModelSettingsError) return c.json({ error: error.message, code: error.code }, error.status);
+      throw error;
     } finally {
       if (submissionLease) await service.db.releaseConversationRun(conversationId, submissionLease);
     }
@@ -946,6 +991,7 @@ export function createGenerationRoutes(service: AgentService, deps: { assets?: O
       "generation.redownload",
       {
         ...settings, mediaType, sourceUrl, ...sourceUrls, prompt, ...scene, ...originalContext, conversationId, assistantMessageId: messageId,
+        ...(typeof meta.providerId === "string" && msg.model ? { modelId: msg.model, providerId: meta.providerId } : {}),
         ...(meta.chatGeneration === true && msg.model ? { modelId: msg.model, requireUserModelKey: true } : {}),
       },
       userId
@@ -1494,7 +1540,7 @@ export function createGenerationRoutes(service: AgentService, deps: { assets?: O
     try {
       // Identity fields spread LAST: only the server writes them.
       taskId = await service.jobQueue.enqueue(IMAGE_REDO_TASK, {
-        ...Object.fromEntries(["size", "quality", "ratio", "resolution", "modelId", "requireUserModelKey"].map((key) => [key, input[key]])),
+        ...Object.fromEntries(["size", "quality", "ratio", "resolution", "modelId", "providerId", "requireUserModelKey"].map((key) => [key, input[key]])),
         n: 1,
         ...(media.length ? { media } : {}),
         ...(setReference ? { setReference } : {}),

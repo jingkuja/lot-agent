@@ -22,6 +22,14 @@ describe("AppConfigSchema", () => {
     server: { port: 3000, host: "0.0.0.0" },
   };
 
+  it("accepts disabling compression calls but rejects negative or fractional limits", () => {
+    const config = (maxCompressionAttempts: number) => ({
+      ...baseCfg, agent: { ...baseCfg.agent, context: { maxCompressionAttempts, maxRawRounds: 3 } },
+    });
+    expect(AppConfigSchema.parse(config(0)).agent.context).toEqual({ maxCompressionAttempts: 0, maxRawRounds: 3 });
+    for (const limit of [-1, 0.5]) expect(AppConfigSchema.safeParse(config(limit)).success).toBe(false);
+  });
+
   it("parses optional model capabilities", () => {
     const cfg = AppConfigSchema.parse({
       ...baseCfg,

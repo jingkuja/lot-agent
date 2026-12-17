@@ -118,6 +118,10 @@ export class AnthropicProvider implements LLMProvider {
     this.retryPolicy = config.retryPolicy;
   }
 
+  effectiveMaxTokens(params?: ChatParams): number {
+    return generationOptions(this.model, params).maxTokens;
+  }
+
   async *chat(
     messages: Message[],
     tools?: LLMTool[],

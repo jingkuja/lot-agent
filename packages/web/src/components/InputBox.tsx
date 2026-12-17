@@ -128,7 +128,7 @@ export const InputBox = forwardRef<InputBoxHandle, InputBoxProps>(function Input
   const setPromptValue = onChange ?? setInternalValue;
 
   const pickerModels = useMemo(
-    () => (mode === "image" ? visibleImageModels(models) : mode === "video" ? visibleVideoModels(models) : models),
+    () => models[0]?.modelId ? models : (mode === "image" ? visibleImageModels(models) : mode === "video" ? visibleVideoModels(models) : models),
     [mode, models]
   );
   const noModels = !!onModelChange && pickerModels.length === 0;
@@ -143,7 +143,7 @@ export const InputBox = forwardRef<InputBoxHandle, InputBoxProps>(function Input
   const mediaMode = mode === "image" || mode === "video";
   const videoMode = mode === "video";
   const imageMode = mode === "image";
-  const effectiveVideoModel = selectedModel ?? models[0]?.id ?? "";
+  const effectiveVideoModel = pickerModels.find(m => m.id === selectedModel)?.modelId ?? selectedModel ?? models[0]?.id ?? "";
   const seedanceVideo = videoMode && isSeedanceModel(effectiveVideoModel);
   const seedance25Video = videoMode && isSeedance25Model(effectiveVideoModel);
   const klingVideo = videoMode && isKlingModel(effectiveVideoModel);
@@ -213,10 +213,10 @@ export const InputBox = forwardRef<InputBoxHandle, InputBoxProps>(function Input
     settingsRef.current = s;
   }, []);
 
-  const pickerSelected = pickerModels.some((m) => m.id === selectedModel)
+  const pickerSelected = selectedModel === "" || pickerModels.some((m) => m.id === selectedModel)
     ? selectedModel
     : pickerModels[0]?.id ?? (!onModelChange ? selectedModel : null) ?? null;
-  const effectiveImageModel = imageMode ? pickerSelected : (selectedModel ?? models[0]?.id ?? null);
+  const effectiveImageModel = imageMode ? pickerModels.find(m => m.id === pickerSelected)?.modelId ?? pickerSelected : (selectedModel ?? models[0]?.id ?? null);
 
   useEffect(() => {
     if (!imageMode || !onModelChange) return;
@@ -933,7 +933,7 @@ export const InputBox = forwardRef<InputBoxHandle, InputBoxProps>(function Input
             <ImageSettingsPicker
               disabled={draftLocked}
               models={pickerModels}
-              selectedModel={effectiveImageModel}
+              selectedModel={pickerSelected}
               onModelChange={onModelChange}
               allowCount={imageCount}
               showSummary
