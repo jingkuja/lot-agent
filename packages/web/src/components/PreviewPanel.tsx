@@ -51,8 +51,6 @@ export function PreviewPanel({ content, onClose }: PreviewPanelProps) {
       </div>
 
       <div className="preview-actions">
-        <button className="preview-action-btn" title={t("编辑")} disabled>
-          {t("编辑")}</button>
         <button
           className="preview-action-btn"
           title={t("换平台")}
@@ -61,9 +59,6 @@ export function PreviewPanel({ content, onClose }: PreviewPanelProps) {
           }
         >
           {t("换平台")}</button>
-        {/* TODO: wire real publish */}
-        <button className="preview-action-btn preview-action-btn--primary" title={t("发布")} disabled>
-          {t("发布")}</button>
       </div>
     </div>
   );

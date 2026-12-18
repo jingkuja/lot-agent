@@ -1,12 +1,8 @@
-/** 新用户默认安装的子 Agent。通用是基础能力,对每个登录用户始终可用,
- *  由路由强制标记为已安装,不入库绑定,因此不在此列表中。 */
+/** 初次读取排序时写入内置图片和视频入口。 */
 export const DEFAULT_INSTALLED_AGENT_IDS = ["image", "video"] as const;
 
-/** 永远已安装、不可卸载、恒排第一的通用 Agent id(不入库、不进 Agent 中心)。 */
+/** 通用助手固定排在其他入口之前，不参与子 Agent 排序。 */
 export const GENERAL_AGENT_ID = "general";
-
-/** Product-level built-ins are always available and cannot be uninstalled. */
-export const FIXED_AGENT_IDS = new Set([GENERAL_AGENT_ID]);
 
 /** 追加安装时的 sort_order:排到当前最大之后。 */
 export function nextSortOrder(existing: number[]): number {

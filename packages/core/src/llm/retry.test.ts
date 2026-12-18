@@ -112,7 +112,7 @@ describe("isMalformedToolCallError", () => {
   });
 
   it("matches the gateway's Python JSON-decoder rejection of tool-call args", () => {
-    // DeepSeek/tokenhub (Python backend) forwards json.loads' error verbatim when
+    // DeepSeek (Python backend) forwards json.loads' error verbatim when
     // the model emits invalid JSON for a tool call — no "tool_call"/"malformed"
     // keyword, just the decoder's position signature. Still a sampling artifact.
     expect(

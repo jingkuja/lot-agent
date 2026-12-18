@@ -21,7 +21,7 @@ describe("parseSize", () => {
   });
 });
 
-// Shape reported by tokenhub, with the vendor error code prefix masked.
+// Shape reported by a proxy, with the vendor error code prefix masked.
 const REAL_PERSON_BODY = `status_code=400, ${JSON.stringify({
   code: "fail_to_fetch_task",
   message: JSON.stringify({ error: { code: "***.PrivacyInformation", message: "The request failed because the input image 'content[0]' may contain real person. Request id: 0217", param: "content[0]", type: "BadRequest" } }),
@@ -76,7 +76,7 @@ describe("HttpGenerationClient.create", () => {
     isTerminal: () => null,
   };
   it("returns a safe invalid-response error when a 200 create has no task id", async () => {
-    // tokenhub can return a create failure as HTTP 200 with an error envelope and
+    // a proxy can return a create failure as HTTP 200 with an error envelope and
     // no task_id. Without a task id there is nothing to poll, so it must surface
     // as a failure carrying the vendor message — not a queued task with an empty id.
     const fetchMock = vi.fn(async () => ({

@@ -6,7 +6,7 @@ import {
 
 /**
  * Build the worker's env-configured fallback LLM only when the selected
- * provider has a key. Per-user tokenhub providers do not need this fallback,
+ * provider has a key. Configured providers do not need this fallback,
  * so a missing env key must not prevent the generation worker from starting.
  */
 export function createOptionalFallbackLLM(config: LLMConfig): LLMProvider | null {

@@ -15,7 +15,7 @@ export function resolveLocale(globle: unknown, saved: string | null): Locale {
 
 // Some existing services return already-formatted interface status/error strings.
 // Match only complete catalog templates at explicit UI call sites; never scan chat content.
-// The template with the most fixed text wins, so "声音样例时长需为 {0}–{1} 秒" is tried before "{0} 秒".
+// The template with the most fixed text wins, so "参考图最多 {0} 张" is tried before "{0} 张".
 const templates = Object.entries(messages).filter(([key]) => /\{\d+\}/.test(key)).map(([key, entry]) => {
   const slots: number[] = [];
   const parts = key.split(/(\{\d+\})/).map((part) => {

@@ -70,7 +70,6 @@ export function generationSettings(raw: unknown): GenerationSettings | undefined
 }
 
 export interface DisplayMessage {
-  feishuStatus?: string;
   conversationId?: string;
   runStatus?: import("@lot-agent/core").RunStatus;
   id: string;

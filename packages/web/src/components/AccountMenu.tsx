@@ -3,9 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, type ManagedUpload } from "../api/client.js";
 import { LegalModal } from "./LegalModal.js";
-import { FeishuSettings } from "./FeishuSettings.js";
 
-type Dialog = "files" | "privacy" | "terms" | "feishu" | null;
+type Dialog = "files" | "privacy" | "terms" | null;
 
 export function AccountMenu() {
   const { t, enabled: international } = useI18n();
@@ -58,8 +57,6 @@ export function AccountMenu() {
         {open && (
           <div className="account-popover" role="menu">
             <div className="account-popover-actions">
-              <button type="button" role="menuitem" onClick={() => openDialog("feishu")}>
-                <span aria-hidden>↗</span>{t("飞书接入")}</button>
               <button type="button" role="menuitem" onClick={() => openDialog("files")}>
                 <span aria-hidden>▤</span>{t("文件管理")}</button>
               {international && (
@@ -81,7 +78,6 @@ export function AccountMenu() {
 
       {dialog && createPortal(
         <>
-          {dialog === "feishu" && <FeishuSettings key="feishu" onClose={() => setDialog(null)} />}
           {dialog === "files" && <FileManagerModal onClose={() => setDialog(null)} />}
           {dialog === "privacy" && <LegalModal kind="privacy" onClose={() => setDialog(null)} />}
           {dialog === "terms" && <LegalModal kind="terms" onClose={() => setDialog(null)} />}

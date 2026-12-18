@@ -711,7 +711,7 @@ export function GenerationCard({
       ? "出图模型的安全审核拒绝了这次请求，请调整参考图和描述后重试。"
     : resultUnknown
        ? mediaType === "image" ? "图片结果待核实，请联系客服" : "暂时无法确认视频生成结果，请刷新会话查看，或联系客服。"
-       : cancelled ? "已停止后续处理，上游已受理请求的费用以网关为准"
+       : cancelled ? "已停止后续处理，已受理请求的费用以模型服务商为准"
        : downloadFailed ? "图片已生成，可重新下载，无需再次生成"
        : "请稍后再试，或联系客服。";
   const showNoCharge = videoFailed && status === "failed" && !!taskId && !resultUnknown;

@@ -79,7 +79,7 @@ export function createUploadRoutes(service: AgentService) {
     const ext = extname(name) || "";
     const id = randomUUID();
     const key = `${id}${ext}`;
-    // Images and media stay reachable by URL: model vendors and the miniprogram fetch them that way.
+    // Images and media stay reachable by URL: model vendors fetch them that way.
     const isPrivate = (composeMaterial || (kind === "doc" && !isMedia)) && privateFilesEnabled();
     // Fail before writing material when the temporary-link key is unavailable.
     const privateAsset = { id, user_id: userId, type: "upload", storage_key: key, url: service.uploadStorage.getUrl(key), is_private: isPrivate };

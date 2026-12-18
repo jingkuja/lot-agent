@@ -1,5 +1,3 @@
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
 import {
   arkApiV3Base,
   HttpVideoGenerationProvider,
@@ -11,6 +9,7 @@ import {
   type ImageGenerationProvider,
   type VideoGenerationProvider,
 } from "@lot-agent/core";
+import { findPreset, resolvePresetBaseUrl, resolvePresetEnvKey } from "../model-settings/presets.js";
 
 export interface MediaGenerationConfig {
   baseUrl: string;
@@ -26,44 +25,22 @@ export interface GenerationConfig {
   video: MediaGenerationConfig;
 }
 
-interface RawMedia {
-  model?: string;
-  modelId?: string;
-  baseUrl?: string;
-  adapter?: string;
-  mock?: boolean;
-}
-interface RawGeneration {
-  baseUrl?: string;
-  adapter?: string;
-  mock?: boolean;
-  image?: RawMedia;
-  video?: RawMedia;
-}
-
-export async function loadGenerationConfig(rootDir: string): Promise<GenerationConfig> {
-  const raw = JSON.parse(await readFile(resolve(rootDir, "config/default.json"), "utf-8")) as {
-    generation?: RawGeneration;
-  };
-  const g = raw.generation ?? {};
-  const sharedBaseUrl = process.env.OPENAI_BASE_URL || "https://api.openai.com/v1";
-  const sharedAdapter = g.adapter ?? "volcengine-seedance";
-  const sharedMock = g.mock ?? true;
-  const sharedKey = process.env.OPENAI_API_KEY ?? "";
-
-  const merge = (m: RawMedia | undefined, defaultModelId: string, keyEnv: string, fallbackAdapter: string): MediaGenerationConfig => ({
-    baseUrl: sharedBaseUrl,
-    adapter: m?.adapter ?? fallbackAdapter,
-    mock: m?.mock ?? sharedMock,
-    apiKey: process.env[keyEnv] || sharedKey,
-    model: m?.model ?? "",
-    modelId: m?.modelId ?? defaultModelId,
-  });
-
+function mediaDefaults(id: "openai-image" | "volcengine-seedance"): MediaGenerationConfig {
+  const preset = findPreset(id);
+  const model = preset?.defaultModels.find(entry => entry.enabled)?.id;
+  if (!preset || !model) throw new Error(`Missing default model for ${id}`);
   return {
-    image: merge(g.image, "gpt-image-1.5", "IMAGE_GEN_API_KEY", "openai-images"),
-    video: merge(g.video, "doubao-seedance-2-0", "VIDEO_GEN_API_KEY", sharedAdapter),
+    baseUrl: resolvePresetBaseUrl(preset),
+    apiKey: resolvePresetEnvKey(preset),
+    adapter: preset.protocol,
+    model,
+    modelId: model,
+    mock: false,
   };
+}
+
+export function loadGenerationConfig(): GenerationConfig {
+  return { image: mediaDefaults("openai-image"), video: mediaDefaults("volcengine-seedance") };
 }
 
 export function makeImageProvider(cfg: MediaGenerationConfig): ImageGenerationProvider {

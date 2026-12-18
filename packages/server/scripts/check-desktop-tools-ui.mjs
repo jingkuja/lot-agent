@@ -18,7 +18,15 @@ try {
     import {LanguageProvider} from ${JSON.stringify(resolve(root, "packages/web/src/i18n/index.tsx"))};
     import ${JSON.stringify(resolve(root, "packages/web/src/App.css"))};
     function Fixture() { const [empty, setEmpty] = React.useState(false); window.setEmptyChat = setEmpty; return <LanguageProvider><main style={{maxWidth:1000,margin:'40px auto'}}><ChatPanel messages={empty ? [] : [{id:'user-1',role:'user',content:'请帮我整理工作目录。'}]} onSend={()=>{}} onStop={()=>{}} isStreaming={false} activeConversationId={'chat'} agent={{id:'general',name:'通用助手',type:'general'}} /></main></LanguageProvider>; } createRoot(document.getElementById('root')).render(<Fixture />);`);
-  vite = await createServer({ configFile: false, root: temp, esbuild: { jsx: "automatic" }, resolve: { alias: { react: resolve(root, "packages/web/node_modules/react"), "react-dom": resolve(root, "packages/web/node_modules/react-dom"), "react-markdown": resolve(root, "packages/web/node_modules/react-markdown"), "remark-gfm": resolve(root, "packages/web/node_modules/remark-gfm") } }, server: { host: "127.0.0.1", port: 0, fs: { allow: [root, temp] } } });
+  const dependencies = ["react", "react-dom", "react-markdown", "remark-gfm"];
+  vite = await createServer({
+    configFile: false,
+    root: temp,
+    esbuild: { jsx: "automatic" },
+    optimizeDeps: { include: [...dependencies, "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime"] },
+    resolve: { alias: Object.fromEntries(dependencies.map(name => [name, resolve(root, "packages/web/node_modules", name)])) },
+    server: { host: "127.0.0.1", port: 0, fs: { allow: [root, temp] } },
+  });
   await vite.listen();
   browser = await chromium.launch({ headless: true, channel: "chrome" });
   for (const [desktop, locale, theme, platform] of [[true, "zh", "light", "darwin"], [true, "en", "dark", "darwin"], [true, "zh", "dark", "win32"], [true, "en", "light", "win32"], [false, "en", "light", null]]) {
@@ -35,7 +43,7 @@ try {
       window.chooseCount = 0;
       window.setLocalRuns = activeRuns => { state = { ...state, activeRuns }; };
       window.lotDesktop = {
-        platform, appVersion: "fixture", getToken: () => null,
+        platform, appVersion: "fixture",
         getLocalWorkspace: async () => state,
         setLocalPermission: async (_id, permissionMode) => { state = { ...state, permissionMode }; },
         respondLocalApproval: async (id, approvalId, decision) => { window.approvalDecisions.push({ id, approvalId, decision }); state = { ...state, approvals: [] }; },

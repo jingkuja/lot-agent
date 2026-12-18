@@ -85,13 +85,8 @@ export function Sidebar({
     return conversations.filter((conv) => (conv.title || t("新对话")).toLowerCase().includes(normalizedQuery));
   }, [conversations, normalizedQuery, t]);
 
-  const pinnedConversations = useMemo(
-    () => filteredConversations.filter((conv) => conv.channel === "feishu"),
-    [filteredConversations]
-  );
-
   const regularConversations = useMemo(
-    () => filteredConversations.filter((conv) => conv.channel !== "feishu" && !conv.project_id),
+    () => filteredConversations.filter((conv) => !conv.project_id),
     [filteredConversations]
   );
 
@@ -108,36 +103,24 @@ export function Sidebar({
           {conv.title || t("新对话")}
         </button>
         {badge && <span className="sidebar-item-badge">{badge}</span>}
-        {conv.channel === "feishu" && (
-          <span className="sidebar-channel-pin" title={t("置顶")}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden>
-              <path d="m16 3 5 5-4 1-3 5v4l-8-8h4l5-3 1-4Z" />
-              <path d="m10 14-7 7" />
-            </svg>
-          </span>
-        )}
-        {conv.channel !== "feishu" && (
-          <>
-            <select
-              className="sidebar-project-move"
-              aria-label={t("移动“{0}”到项目", [conv.title])}
-              title={t("移入项目")}
-              value={conv.project_id ?? ""}
-              onChange={(e) => {
-                setError("");
-                void onMove(conv.id, e.target.value || null).catch(() => setError("移动失败，请重试"));
-              }}
-            >
-              <option value="">{t("最近（无项目）")}</option>
-              {projects.map((project) => (
-                <option key={project.id} value={project.id}>{project.name}</option>
-              ))}
-            </select>
-            <button type="button" className="btn-delete" aria-label={t("删除对话")} onClick={() => onDelete(conv.id)}>
-              ×
-            </button>
-          </>
-        )}
+        <select
+          className="sidebar-project-move"
+          aria-label={t("移动“{0}”到项目", [conv.title])}
+          title={t("移入项目")}
+          value={conv.project_id ?? ""}
+          onChange={(e) => {
+            setError("");
+            void onMove(conv.id, e.target.value || null).catch(() => setError("移动失败，请重试"));
+          }}
+        >
+          <option value="">{t("最近（无项目）")}</option>
+          {projects.map((project) => (
+            <option key={project.id} value={project.id}>{project.name}</option>
+          ))}
+        </select>
+        <button type="button" className="btn-delete" aria-label={t("删除对话")} onClick={() => onDelete(conv.id)}>
+          ×
+        </button>
       </div>
     );
   };
@@ -284,13 +267,6 @@ export function Sidebar({
       {error && <div className="sidebar-project-error" role="alert">{t(error)}</div>}
 
       <div className="sidebar-list" ref={listRef} onScroll={handleScroll}>
-        {pinnedConversations.length > 0 && (
-          <section aria-label={t("置顶")}>
-            <div className="sidebar-section-label project-section-label">{t("置顶")}</div>
-            {pinnedConversations.map(renderConversation)}
-          </section>
-        )}
-
         <div className="sidebar-section-label project-section-label">{t("项目")}</div>
         <button
           type="button"
@@ -308,7 +284,7 @@ export function Sidebar({
 
         {projects.map((project) => {
           const items = filteredConversations.filter(
-            (conv) => conv.channel !== "feishu" && conv.project_id === project.id
+            (conv) => conv.project_id === project.id
           );
           if (normalizedQuery && items.length === 0) return null;
           const expanded = !collapsed.has(project.id);

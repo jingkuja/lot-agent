@@ -34,7 +34,7 @@ describe("structured PPT confirmation in the chat flow", () => {
     Object.assign(service, { runRepository: runs });
     const events = [];
     for await (const e of service.streamAgentResponse("chat", encodePptApproval(deck), "ppt", "owner", [], undefined, { runId: "run" })) events.push(e);
-    expect(forRun).toHaveBeenCalledWith("run", undefined);
+    expect(forRun).toHaveBeenCalledWith("run", false);
     expect(runs.begin).toHaveBeenCalledWith("run", "chat", "owner", "user-message", encodePptApproval(deck), expect.any(Number), expect.any(AbortSignal));
     expect(journal.start.mock.invocationCallOrder[0]).toBeLessThan(execute.mock.invocationCallOrder[0]);
     expect(journal.finish.mock.invocationCallOrder[0]).toBeLessThan(messageRepo.saveToolResult.mock.invocationCallOrder[0]);

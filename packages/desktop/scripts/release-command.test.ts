@@ -18,7 +18,10 @@ async function fixture() {
   await mkdir(keyDir);
   await writeFile(path.join(keyDir, "update-private.pem"), privateKey.export({ type: "pkcs8", format: "pem" }));
   await writeFile(path.join(keyDir, "update-public.pem"), publicKey.export({ type: "spki", format: "pem" }));
-  for (const file of ["packages/desktop/package.json", "deploy/desktop-release.mjs", "deploy/nginx-desktop-updates.conf", "deploy/nginx-desktop-downloads.conf", "docs/desktop-updates.md"]) {
+  for (const file of [
+    "packages/desktop/package.json", "deploy/desktop-release.mjs", "deploy/nginx-desktop-updates.conf",
+    "deploy/nginx-desktop-downloads.conf", "deploy/desktop-updates.md",
+  ]) {
     await mkdir(path.dirname(path.join(root, file)), { recursive: true });
     await copyFile(path.resolve(file), path.join(root, file));
   }

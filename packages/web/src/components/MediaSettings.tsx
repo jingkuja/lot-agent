@@ -190,7 +190,7 @@ export function ImageSettingsPicker({
   models?: ImageModelOption[];
   selectedModel?: string | null;
   onModelChange?: (id: string) => void;
-  /** Hide the image count where only one image is kept (获客宝 posters). */
+  /** Hide the image count when the caller only accepts one image. */
   allowCount?: boolean;
   /** Image type the count belongs to; switching types switches to that type's remembered or default count. */
   countKey?: string;
@@ -441,7 +441,7 @@ export function VideoSettingsPicker({
   /** 当前视频模型；Kling / MiniMax H3 / H3 Max / Grok 使用各自的分辨率档位。 */
   selectedModel?: string | null;
   onChange?: (s: VideoSettings) => void;
-  /** 时长选项，默认 4～15秒；获客宝使用 10秒 / 15秒。 */
+  /** 由调用方指定的可选视频时长。 */
   durations?: readonly string[];
 }) {
   const { t } = useI18n();

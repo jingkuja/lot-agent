@@ -354,64 +354,7 @@ describe("POST /conversations/:id/generations", () => {
     expect(service.jobQueue.enqueue).not.toHaveBeenCalled();
   });
 
-  it("maps mini program slots to their per-tier vendor models", async () => {
-    const service = fakeService();
-    const fast = await app(service).request("/conversations/c1/generations", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Lot-Client": "miniprogram" },
-      body: JSON.stringify({ prompt: "菊花", mediaType: "image", model: "1" }),
-    });
-    const high = await app(service).request("/conversations/c1/generations", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Lot-Client": "miniprogram" },
-      body: JSON.stringify({ prompt: "菊花", mediaType: "image", model: "2" }),
-    });
-    const standard = await app(service).request("/conversations/c1/generations", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Lot-Client": "miniprogram" },
-      body: JSON.stringify({ prompt: "菊花", mediaType: "image", model: "3" }),
-    });
-    expect(fast.status).toBe(202);
-    expect(high.status).toBe(202);
-    expect(standard.status).toBe(202);
-    expect(service.jobQueue.enqueue.mock.calls[0][1].modelId).toBe("doubao-seedream-5-0-pro");
-    expect(service.jobQueue.enqueue.mock.calls[1][1].modelId).toBe("gpt-image-2.5-sunburst");
-    expect(service.jobQueue.enqueue.mock.calls[2][1].modelId).toBe("gpt-image-2.5-flare");
-    expect(service.generateTitle).toHaveBeenCalledWith("c1", "菊花", [], {
-      userId: "u1",
-      modelId: "deepseek-v4.1-flash",
-    });
-  });
-
-  it("downshifts mini program sizes by quality tier before validation", async () => {
-    const service = fakeService();
-    const post = (model: string, size: string) =>
-      app(service).request("/conversations/c1/generations", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Lot-Client": "miniprogram" },
-        body: JSON.stringify({ prompt: "菊花", mediaType: "image", model, settings: { size } }),
-      });
-
-    // 快速: every ratio drops to the smallest Seedream-legal size for the ratio.
-    await post("1", "1024x1024");
-    expect(service.jobQueue.enqueue.mock.calls.at(-1)![1].size).toBe("960x960");
-    await post("1", "1920x1088");
-    expect(service.jobQueue.enqueue.mock.calls.at(-1)![1].size).toBe("1280x720");
-
-    // 自动/标准: only the wide ratios drop.
-    await post("3", "1920x1088");
-    expect(service.jobQueue.enqueue.mock.calls.at(-1)![1].size).toBe("1536x864");
-    await post("3", "1088x1920");
-    expect(service.jobQueue.enqueue.mock.calls.at(-1)![1].size).toBe("864x1536");
-    await post("3", "1024x1024");
-    expect(service.jobQueue.enqueue.mock.calls.at(-1)![1].size).toBe("1024x1024");
-
-    // 高清: untouched.
-    await post("2", "1920x1088");
-    expect(service.jobQueue.enqueue.mock.calls.at(-1)![1].size).toBe("1920x1088");
-  });
-
-  it("does not downshift sizes for non-mini-program models", async () => {
+  it("preserves the requested image resolution", async () => {
     const service = fakeService();
     const res = await app(service).request("/conversations/c1/generations", {
       method: "POST",
@@ -427,30 +370,17 @@ describe("POST /conversations/:id/generations", () => {
     expect(service.jobQueue.enqueue.mock.calls.at(-1)![1].size).toBe("1920x1088");
   });
 
-  it("falls back to gpt-image-2 when the preferred model is missing from the catalog", async () => {
+  it("passes numeric model IDs and image dimensions through to the selected provider", async () => {
     const service = fakeService();
-    service.db.getUserApiKey = vi.fn(async () => "sk");
-    service.getUserModelCatalog = vi.fn(async () => ({
-      llm: [],
-      image: [{ id: "gpt-image-2" }, { id: "doubao-seedream-5-0-pro" }],
-      video: [],
-    }));
-    // Slot 2 (高清 → sunburst) is missing → shared backup gpt-image-2.
+    service.modelSettings = { resolveModel: vi.fn(async () => ({ providerId: "custom", modelId: "1" })) };
     const res = await app(service).request("/conversations/c1/generations", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt: "菊花", mediaType: "image", model: "2" }),
+      body: JSON.stringify({ prompt: "菊花", mediaType: "image", model: "1", settings: { size: "1024x1024" } }),
     });
     expect(res.status).toBe(202);
-    expect(service.jobQueue.enqueue.mock.calls[0][1].modelId).toBe("gpt-image-2");
-
-    // Slot 1 (快速 → seedream) resolves directly when present.
-    await app(service).request("/conversations/c1/generations", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt: "菊花", mediaType: "image", model: "1" }),
-    });
-    expect(service.jobQueue.enqueue.mock.calls[1][1].modelId).toBe("doubao-seedream-5-0-pro");
+    expect(service.modelSettings.resolveModel).toHaveBeenCalledWith("image", "1", "image_default", false, undefined);
+    expect(service.jobQueue.enqueue.mock.calls[0][1]).toMatchObject({ providerId: "custom", modelId: "1", size: "1024x1024" });
   });
 
   it("rejects a custom size on gpt-image 1.5", async () => {
@@ -543,63 +473,6 @@ describe("POST /conversations/:id/generations/:messageId/redownload", () => {
     const res = await app(service).request("/conversations/c1/generations/m1/redownload", { method: "POST" });
     expect(res.status).toBe(409);
     expect(service.jobQueue.enqueue).not.toHaveBeenCalled();
-  });
-});
-
-describe("miniprogram video duplicate protection", () => {
-  const scenarioService = () => {
-    const service = fakeService();
-    service.db.getConversation.mockResolvedValue({ id: "c1", user_id: "u1", agent_id: "video" });
-    return service;
-  };
-  const submit = (a: ReturnType<typeof app>) => a.request("/conversations/c1/generations", {
-    method: "POST", headers: { "Content-Type": "application/json", "X-Lot-Client": "miniprogram" },
-    body: JSON.stringify({ prompt: "视频", mediaType: "video" }),
-  });
-  it("replays an existing task without enqueueing again", async () => {
-    const service = scenarioService(); const a = app(service);
-    expect((await submit(a)).status).toBe(202);
-    const replay = await submit(a);
-    expect(replay.status).toBe(202); expect((await replay.json() as { taskId: string }).taskId).toBe("task-1");
-    expect(service.jobQueue.enqueue).toHaveBeenCalledTimes(1);
-    expect(service.db.releaseConversationRun).toHaveBeenCalledTimes(2);
-  });
-  it("rejects a concurrent submission before any paid work", async () => {
-    const service = scenarioService(); service.db.claimConversationRun.mockResolvedValue(false);
-    expect((await submit(app(service))).status).toBe(409);
-    expect(service.jobQueue.enqueue).not.toHaveBeenCalled();
-    expect(service.db.releaseConversationRun).not.toHaveBeenCalled();
-  });
-  it("serializes two concurrent requests through the database lease", async () => {
-    const service = scenarioService(); let claimed = false;
-    service.db.claimConversationRun.mockImplementation(async () => {
-      if (claimed) return false;
-      claimed = true; return true;
-    });
-    service.db.releaseConversationRun.mockImplementation(async () => { claimed = false; });
-    const a = app(service);
-    const responses = await Promise.all([submit(a), submit(a)]);
-    expect(responses.map(r => r.status).sort()).toEqual([202, 409]);
-    expect(service.jobQueue.enqueue).toHaveBeenCalledTimes(1);
-  });
-  it("releases the lease when a generation request fails so the user can submit again", async () => {
-    const service = scenarioService();
-    const a = app(service);
-    expect((await submit(a)).status).toBe(202);
-    expect(service.db.releaseConversationRun).toHaveBeenCalledTimes(1);
-    expect(service.jobQueue.enqueue).toHaveBeenCalledTimes(1);
-  });
-  it("replays a committed task after its first response was lost", async () => {
-    const service = scenarioService();
-    service.db.pool.transaction = async (work: () => Promise<void>) => {
-      await work();
-      throw new Error("lost response");
-    };
-    const a = app(service); a.onError(() => new Response("unavailable", { status: 500 }));
-    expect((await submit(a)).status).toBe(500);
-    expect((await submit(a)).status).toBe(202);
-    expect(service.jobQueue.enqueue).toHaveBeenCalledTimes(1);
-    expect(service.db.releaseConversationRun).toHaveBeenCalledTimes(2);
   });
 });
 

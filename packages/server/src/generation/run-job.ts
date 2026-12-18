@@ -212,7 +212,7 @@ function makeSetMsg(deps: RunJobDeps, job: JobLike, mediaType: MediaType, prompt
   const conversationId = input.conversationId as string | undefined;
   const referenceAudio = resolvedAudio ?? input.reference_audio as ReferenceInput | undefined;
   // Keep the task id on every status write: the enqueue route stores it, and a
-  // client that lost the submit response (mini program) recovers the task from
+  // client that lost the submit response recovers the task from
   // this message — including after the worker has already finished it.
   const baseMeta = {
     kind: "generation",

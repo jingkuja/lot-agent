@@ -54,7 +54,6 @@ interface WorkspaceProps {
   keepConversation?: (conversation: Conversation | undefined) => boolean;
   sidebar?: WorkspaceSlot;
   inputAbove?: WorkspaceSlot;
-  emptyDashboard?: WorkspaceSlot;
   /** A page over the chat. The chat stays mounted beneath it, so its draft and stream survive. */
   overlay?: WorkspaceSlot;
   /** Runs as soon as the user sends, before anything is created. */
@@ -82,7 +81,6 @@ export function Workspace({
   keepConversation,
   sidebar,
   inputAbove,
-  emptyDashboard,
   overlay,
   onSendStart,
   beforeDispatch,
@@ -179,7 +177,7 @@ export function Workspace({
   );
 
   const {
-    channel, messages, conversationModel, conversationProvider, hasPendingOperations, send, stop, isStreaming, loadMessages, clear,
+    messages, conversationModel, conversationProvider, hasPendingOperations, send, stop, isStreaming, loadMessages, clear,
     regenerate, generateMedia, redownloadGeneration, composeGeneration, redoGenerationImages, exportGeneration,
     editPoster, previewPoster, restorePoster, exportPoster, whiteBackground,
   } = useChat(activeId, handleStreamEnd, activeIdRef, handleTitle);
@@ -505,8 +503,7 @@ export function Workspace({
             isStreaming={isStreaming}
             activeConversationId={activeId}
             hasPendingOperations={hasPendingOperations}
-            readOnly={channel === "feishu"}
-            onRegenerate={channel === "feishu" || !choice ? undefined : () => regenerate(choice)}
+            onRegenerate={!choice ? undefined : () => regenerate(choice)}
             onRedownloadGeneration={redownloadGeneration}
             onComposeGeneration={composeGeneration}
             onRedoGeneration={redoGenerationImages}
@@ -532,7 +529,6 @@ export function Workspace({
             onSwitchMode={(mode) => handleStartNewChat(mode)}
             onExitMediaMode={() => handleStartNewChat(GENERAL_ID)}
             onOpenModelSettings={openModelSettings}
-            emptyDashboard={emptyDashboard?.(context)}
           />
         </div>
 

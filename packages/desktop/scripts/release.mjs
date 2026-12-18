@@ -202,7 +202,7 @@ export async function createRelease(options, runtime = {}) {
       ["deploy/desktop-release.mjs", "desktop-release.mjs"],
       ["deploy/nginx-desktop-updates.conf", "nginx-updates.locations.conf"],
       ["deploy/nginx-desktop-downloads.conf", "nginx-downloads.locations.conf"],
-      ["docs/desktop-updates.md", "desktop-updates.md"],
+      ["deploy/desktop-updates.md", "desktop-updates.md"],
     ]) await copyFile(path.join(root, source), path.join(bundle, destination));
     await writeFile(path.join(bundle, "publish-all.sh"), publisher(version, url.href), { mode: 0o755 });
     await writeFile(path.join(bundle, "README.zh-CN.md"), readme(version, url.href));

@@ -12,12 +12,11 @@ export class MessageRepository {
   constructor(
     private readonly db: DB,
     private readonly runId?: string,
-    private readonly finalMessageId?: string,
     private readonly replacing = false,
   ) {}
 
-  forRun(runId: string, finalMessageId?: string, replacing = false): MessageRepository {
-    return new MessageRepository(this.db, runId, finalMessageId, replacing);
+  forRun(runId: string, replacing = false): MessageRepository {
+    return new MessageRepository(this.db, runId, replacing);
   }
 
   // Keep failed attempts visible for diagnosis, but never use them as prior answers.
@@ -56,10 +55,9 @@ export class MessageRepository {
     materialize?: (atts: AttachmentRef[]) => Promise<ContentPart[]>
   ): Promise<Message[]> {
     const stored = await this.db.getMessages(conversationId);
-    // Queued channel tasks may already have later user/result rows. Never leak them into this turn.
+    // Regeneration reuses the original user message. Exclude its old reply and all later rows.
     const cutoff = stored.findIndex(m => m.id === excludeMessageId);
-    const filtered = (cutoff < 0 ? stored : stored.slice(0, cutoff)).filter(m =>
-      !m.metadata?.replacementRunId && (m.role !== "assistant" || !["pending", "running"].includes(String(m.metadata?.feishuStatus))));
+    const filtered = (cutoff < 0 ? stored : stored.slice(0, cutoff)).filter(m => !m.metadata?.replacementRunId);
 
     // Tool calls live in a side table (message_tool_calls), keyed by message id —
     // NOT on the messages row. Load them so an assistant turn that issued tool
@@ -186,10 +184,6 @@ export class MessageRepository {
     run?: { runId: string; status: import("@lot-agent/core").RunStatus }
   ): Promise<void> {
     if (!content && toolCalls.length === 0 && (!run || run.status === "completed")) return;
-    if (this.finalMessageId && run) {
-      await this.db.updateChannelMessage(this.finalMessageId,conversationId,content,{ runId:run.runId,runStatus:run.status,...(thinking ? { thinking } : {}) },this.runId!);
-      return;
-    }
     const assistantMsgId = randomUUID();
     await this.db.addMessage(
       assistantMsgId,

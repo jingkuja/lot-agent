@@ -42,7 +42,7 @@ export function parseSize(size?: string): [number, number] {
 }
 
 // Volcengine Ark rejects references showing real people until the account
-// completes real-person verification; tokenhub may mask the code prefix.
+// completes real-person verification; a proxy may mask the code prefix.
 const REAL_PERSON_REJECTION = /\.PrivacyInformation\b|may contain (?:a )?real person/i;
 
 /** Classify a real-person rejection at any envelope depth without copying its text. */

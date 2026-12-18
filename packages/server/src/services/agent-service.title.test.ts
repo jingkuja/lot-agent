@@ -31,7 +31,7 @@ function fakeService(
       anthropic: { model: "m-env-anthropic" },
     },
     getUserModelCatalog: vi.fn(async () => {
-      if (overrides.catalogFails) throw new Error("tokenhub down");
+      if (overrides.catalogFails) throw new Error("catalog unavailable");
       return {
         llm: (overrides.catalogLlm ?? []).map((id) => ({ id })),
         image: [],

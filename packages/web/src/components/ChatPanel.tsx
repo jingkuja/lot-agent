@@ -18,7 +18,6 @@ import type {
 import { INTERACTIVE_TOOL_NAMES, failedInteractiveNames } from "../lib/interactive-tools.js";
 
 interface ChatPanelProps {
-  readOnly?: boolean;
   onDraftChange?: (hasDraft: boolean) => void;
   messages: DisplayMessage[];
   imageDraftRevision?: number;
@@ -53,7 +52,6 @@ interface ChatPanelProps {
   onExportPoster?: ExportPosterHandler;
   onWhiteBackground?: (messageId: string, index: number, restore: boolean) => Promise<string | undefined>;
   onEditImage?: (prompt: string, imageUrl: string, settings?: ImageSettings) => void;
-  emptyDashboard?: React.ReactNode;
 }
 
 /** 按本地时间返回问候语：早上好 / 下午好 / 晚上好。 */
@@ -65,7 +63,6 @@ function timeGreeting(): string {
 }
 
 export function ChatPanel({
-  readOnly,
   activeConversationId,
   hasPendingOperations,
   messages,
@@ -94,10 +91,9 @@ export function ChatPanel({
   onExportPoster,
   onWhiteBackground,
   onEditImage,
-  emptyDashboard,
 }: ChatPanelProps) {
   const { t } = useI18n();
-  const desktopControl = useDesktopWorkspace(activeConversationId, !readOnly && agent?.id === "general");
+  const desktopControl = useDesktopWorkspace(activeConversationId, agent?.id === "general");
   const pendingApprovalId = desktopControl.state?.approvals[0]?.id;
   const messagesRef = useRef<HTMLDivElement>(null);
   const followLatestRef = useRef(true);
@@ -139,7 +135,7 @@ export function ChatPanel({
         ? "video"
         : "default";
 
-  const editImage = mode === "image" && !readOnly && onEditImage
+  const editImage = mode === "image" && onEditImage
     ? async (imageUrl: string, prompt: string, original?: GenerationSettings): Promise<string | void> => {
       if (isStreaming) return "当前有任务正在进行，请完成后再修改";
       const prepared = await inputRef.current?.prepareImageSend(original, imageUrl) ?? {};
@@ -155,11 +151,7 @@ export function ChatPanel({
         ? modelCatalog?.video
         : modelCatalog?.llm;
 
-  const inputEl = readOnly ? (
-    <p className="feishu-transcript-hint">
-      {t("飞书任务与结果会自动同步到此处。请在飞书私聊机器人发送任务，输入 /cancel 可取消任务。")}
-    </p>
-  ) : (
+  const inputEl = (
     <>
       {inputAbove && <div className="input-switcher">{inputAbove}</div>}
       <DesktopWorkspaceBar disabled={isStreaming} control={desktopControl} />
@@ -196,7 +188,7 @@ export function ChatPanel({
     </header>
   );
 
-  const quickActions = mode === "default" && !readOnly && (
+  const quickActions = mode === "default" && (
     <div className="chat-quick-actions" aria-label={t("快捷功能")}>
       <button type="button" className="chat-quick-chip" onClick={() => onSwitchMode?.("image")}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -243,16 +235,6 @@ export function ChatPanel({
 
   const emptyMedia = isEmpty && (mode === "image" || mode === "video");
   if (isEmpty && !emptyMedia) {
-    if (emptyDashboard) {
-      return (
-        <div className="chat-panel chat-panel--empty chat-panel--digital-home">
-          <div className="digital-home-scroll">
-            {emptyDashboard}
-            <div className="input-area input-area--digital-home">{inputEl}</div>
-          </div>
-        </div>
-      );
-    }
     return (
       <div className="chat-panel chat-panel--empty">
         <div className="chat-empty-hero">
@@ -290,19 +272,19 @@ export function ChatPanel({
                   msg.id === lastAssistantId && messages[lastUserIndex]?.dbId && !isStreaming && !hasProtectedAction ? onRegenerate : undefined
                 }
                 onSelectForPreview={onSelectForPreview}
-                onQuickReply={isStreaming || readOnly ? undefined : (text) => { void handleSend(text, []); }}
+                onQuickReply={isStreaming ? undefined : (text) => { void handleSend(text, []); }}
                 askAnswer={askAnswer}
                 askInteractive={hasInteractive && askAnswer === undefined && !isStreaming}
                 failedToolNames={failedTools}
                 onRedownloadGeneration={onRedownloadGeneration}
-                onComposeGeneration={readOnly ? undefined : onComposeGeneration}
-                onRedoGeneration={readOnly ? undefined : onRedoGeneration}
+                onComposeGeneration={onComposeGeneration}
+                onRedoGeneration={onRedoGeneration}
                 onExportGeneration={onExportGeneration}
-                onEditPoster={readOnly ? undefined : onEditPoster}
-                onPreviewPoster={readOnly ? undefined : onPreviewPoster}
-                onRestorePoster={readOnly ? undefined : onRestorePoster}
+                onEditPoster={onEditPoster}
+                onPreviewPoster={onPreviewPoster}
+                onRestorePoster={onRestorePoster}
                 onExportPoster={onExportPoster}
-                onWhiteBackground={readOnly ? undefined : onWhiteBackground}
+                onWhiteBackground={onWhiteBackground}
                 onEditImage={editImage}
                 onCancelGeneration={onStop}
               />

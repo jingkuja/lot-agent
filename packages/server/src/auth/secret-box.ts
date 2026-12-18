@@ -6,7 +6,7 @@ const KEY_BYTES = 32;
 const PREFIX = "enc:v1:";
 
 /**
- * Envelope encryption for secrets-at-rest (tokenhub api keys, platform
+ * Envelope encryption for secrets-at-rest (model API keys, platform
  * access tokens). Backed by AES-256-GCM with a random 12-byte IV per call.
  *
  * With no master key configured, every method is a passthrough — this keeps
@@ -101,8 +101,7 @@ export function createSecretBox(): SecretBox {
   return new SecretBox(raw);
 }
 
-/** Hex-encoded SHA-256 digest, used to store session tokens as a lookup key
- * without persisting the raw token (see `sessions.token_hash`). */
+/** Hex-encoded SHA-256 digest, retained for the historical session migration. */
 export function sha256Hex(input: string): string {
   return createHash("sha256").update(input, "utf8").digest("hex");
 }

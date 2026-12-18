@@ -72,8 +72,7 @@ describe("ContextManager budget", () => {
   });
 
   it("treats an explicit generation: 0 as 'derive from leftover'", () => {
-    // config/default.json historically shipped generation: 0 — that must not
-    // disable the output reserve.
+    // A legacy zero budget must still reserve space for output.
     const cm = new ContextManager({
       budget: { total: 120_000, generation: 0 },
     });

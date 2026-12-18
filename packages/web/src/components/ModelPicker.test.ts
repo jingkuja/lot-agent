@@ -16,7 +16,7 @@ it.each([
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.spyOn(api, "getProductLinks").mockResolvedValue({ globle, webUrl: "" });
   const id = "deepseek-v4.1-flash";
-  const models = [id, "claude-sonnet-5-5", "gpt-5.4"].map((id) => ({ id, type: "llm" as const, provider: "tokenhub" }));
+  const models = [id, "claude-sonnet-5-5", "gpt-5.4"].map((id) => ({ id, type: "llm" as const, provider: "custom" }));
   const onChange = vi.fn();
   const container = document.createElement("div");
   document.body.append(container);

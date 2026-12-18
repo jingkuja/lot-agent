@@ -13,8 +13,6 @@
     "@fontsource/noto-sans-sc": "5.3.1",
     "@fontsource/zcool-kuaile": "5.3.1",
     "@lot-agent/core": "workspace:*",
-    "node-forge": "^1.4.0",
-    "qrcode": "1.5.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-markdown": "^9.0.0",
@@ -22,7 +20,6 @@
     "remark-gfm": "^4.0.0"
   },
   "devDependencies": {
-    "@types/qrcode": "1.5.5",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.0.0",

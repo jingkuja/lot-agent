@@ -14,7 +14,6 @@ COPY packages/core/package.json packages/core/package.json
 COPY packages/server/package.json packages/server/package.json
 COPY packages/web/package.json packages/web/package.json
 COPY packages/desktop/package.json packages/desktop/package.json
-COPY packages/miniprogram/package.json packages/miniprogram/package.json
 RUN pnpm --filter lot-agent --filter @lot-agent/web... install --frozen-lockfile
 
 COPY tsconfig.base.json ./

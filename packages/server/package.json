@@ -10,7 +10,6 @@
   },
   "dependencies": {
     "@hono/node-server": "^1.0.0",
-    "@larksuiteoapi/node-sdk": "^1.75.0",
     "@lot-agent/core": "workspace:*",
     "docx": "^9.7.1",
     "hono": "^4.0.0",

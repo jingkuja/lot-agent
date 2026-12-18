@@ -45,7 +45,7 @@ describe("makePricingLookup", () => {
     const staticLookup = () => undefined;
     const lookup = makePricingLookup(staticLookup, catalog);
     // "brand-new-model" is in neither the static map nor catalog.pricing —
-    // this is the same dynamic-tokenhub-model case memory.extract hits.
+    // this is the same dynamic model case memory.extract hits.
     // catalogModelConfig (which this helper is required to reuse) always
     // synthesizes a ModelConfig — falling back to defaultPricing[type], and
     // ultimately to a zero-priced config — so a call is still metered

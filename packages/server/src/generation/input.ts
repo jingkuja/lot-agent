@@ -14,7 +14,7 @@ const SETTING_TYPES: Record<"image" | "video", Record<string, "string" | "number
   // Image clients send a tier (1K/2K/4K) and a ratio; the server derives `size`.
   // A bare `size` stays accepted for older clients and stored settings.
   image: { resolution: "string", ratio: "string", size: "string", n: "number", quality: "string" },
-  // TokenHub billing needs an explicit resolution tier or size (WxH).
+  // Video providers accept a resolution tier or an explicit size (WxH).
   // Keep ratio independent so square/portrait videos retain the selected tier.
   video: { resolution: "string", size: "string", durationSec: "number", ratio: "string", quality: "string", generate_audio: "boolean" },
 };

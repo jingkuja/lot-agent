@@ -1,4 +1,3 @@
-import { resolve } from "node:path";
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { loadGenerationConfig, makeImageProvider, makeVideoProvider, mediaSupportsProgress, type MediaGenerationConfig } from "./config.js";
 import {
@@ -14,21 +13,29 @@ const videoBase: MediaGenerationConfig = { baseUrl: "https://ark.cn-beijing.volc
 
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
-const ROOT = resolve(import.meta.dirname, "../../../..");
-
 describe("loadGenerationConfig", () => {
-  it("uses OPENAI_BASE_URL for both image and video when set", async () => {
-    vi.stubEnv("OPENAI_BASE_URL", "https://env.example/v1");
-    const cfg = await loadGenerationConfig(ROOT);
-    expect(cfg.image.baseUrl).toBe("https://env.example/v1");
-    expect(cfg.video.baseUrl).toBe("https://env.example/v1");
+  it("uses the configured image and video presets independently", () => {
+    vi.stubEnv("OPENAI_IMAGE_BASE_URL", "https://images.example/v1");
+    vi.stubEnv("SEEDANCE_BASE_URL", "https://video.example/api/v3");
+    vi.stubEnv("IMAGE_GEN_API_KEY", "image");
+    vi.stubEnv("VIDEO_GEN_API_KEY", "video");
+    vi.stubEnv("ARK_API_KEY", "ark");
+    const cfg = loadGenerationConfig();
+    expect(cfg.image).toEqual({ ...imageBase, baseUrl: "https://images.example/v1", apiKey: "image", mock: false });
+    expect(cfg.video).toEqual({ ...videoBase, baseUrl: "https://video.example/api/v3", apiKey: "video", mock: false });
   });
 
-  it("defaults baseUrl to official OpenAI endpoint when env is empty", async () => {
-    vi.stubEnv("OPENAI_BASE_URL", "");
-    const cfg = await loadGenerationConfig(ROOT);
-    expect(cfg.image.baseUrl).toBe("https://api.openai.com/v1");
-    expect(cfg.video.baseUrl).toBe("https://api.openai.com/v1");
+  it("never borrows the chat endpoint or its credentials for a media provider", () => {
+    vi.stubEnv("OPENAI_BASE_URL", "https://chat.example/v1");
+    vi.stubEnv("OPENAI_API_KEY", "chat");
+    for (const key of ["IMAGE_GEN_API_KEY", "VIDEO_GEN_API_KEY", "ARK_API_KEY", "OPENAI_IMAGE_BASE_URL", "SEEDANCE_BASE_URL"]) {
+      vi.stubEnv(key, "");
+    }
+    const cfg = loadGenerationConfig();
+    expect(cfg.image).toEqual({ ...imageBase, mock: false });
+    expect(cfg.video).toEqual({ ...videoBase, mock: false });
+    vi.stubEnv("ARK_API_KEY", "ark");
+    expect(loadGenerationConfig().video.apiKey).toBe("ark");
   });
 });
 

@@ -18,7 +18,7 @@ export interface AgentTurnContext {
   allowedToolNames: string[];
   dynamicParts: string[];
   featureScope?: string;
-  /** Removed after every other tool is added, so a channel's own tools cannot come back. */
+  /** Apply exclusions after registering all request-scoped tools. */
   blockedToolNames?: string[];
   /** Tools for this turn only. `original` looks up the shared tool of the same name, which they may wrap. */
   toolOverrides?(original: (name: string) => Tool | undefined): Tool[];

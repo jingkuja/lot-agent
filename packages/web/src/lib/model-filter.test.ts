@@ -35,7 +35,7 @@ describe("filterModels", () => {
   });
 });
 
-const img = (id: string) => ({ id, type: "image" as const, provider: "tokenhub" });
+const img = (id: string) => ({ id, type: "image" as const, provider: "custom" });
 
 describe("isGptImage25Flare / Sunburst / 2", () => {
   it("matches flare and sunburst across separators", () => {
@@ -71,7 +71,7 @@ describe("visibleImageModels", () => {
 
   it("falls back to gpt-image-2 as 默认 when both 2.5 models are missing", () => {
     expect(visibleImageModels([img("wanx-standard"), img("gpt-image-2")])).toEqual([
-      { id: "gpt-image-2", type: "image", provider: "tokenhub", label: "默认" },
+      { id: "gpt-image-2", type: "image", provider: "custom", label: "默认" },
     ]);
   });
 

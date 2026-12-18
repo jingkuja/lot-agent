@@ -7,20 +7,11 @@ import {
   promotedSortOrder,
 } from "../agents/install-order.js";
 import { normalizeApiKeyEntries, type RawApiKeyEntry } from "./api-key-entry.js";
-import { SecretBox, createSecretBox, sha256Hex } from "../auth/secret-box.js";
+import { SecretBox, createSecretBox } from "../auth/secret-box.js";
 import { runMigrations } from "./migration-runner.js";
 import { migrations } from "./migrations/index.js";
-import { maskPhone } from "./phone.js";
-
-/** The object a digital employee conversation is about. Validated and labelled by the module. */
-export interface ConversationFocus {
-  type: string;
-  id: string;
-  label: string;
-}
 
 export interface Conversation {
-  channel?: "feishu" | null;
   id: string;
   title: string;
   model: string | null;
@@ -149,10 +140,6 @@ export interface StoredUser {
   created_at: string;
   external_user_id?: number | null;
   username?: string | null;
-  /** Display-safe phone value; the raw number is never persisted locally. */
-  phone?: string | null;
-  wechat_openid?: string | null;
-  wechat_unionid?: string | null;
   api_key?: string | null;
   api_keys?: (RawApiKeyEntry | string)[] | null;
   managed_token_id?: number | null;
@@ -169,35 +156,6 @@ export interface UserBalance {
   monthly_limit: number | null;
   created_at: string;
   updated_at: string;
-}
-
-export interface StoredReviewLog {
-  id: string;
-  user_id: string;
-  task_id: string | null;
-  content_type: string;
-  verdict: string;
-  detail: Record<string, unknown>;
-  created_at: string;
-}
-
-export interface StoredPlatformAccount {
-  id: string;
-  user_id: string;
-  platform: string;
-  access_token: string;
-  expires_at: string | null;
-  created_at: string;
-}
-
-export interface StoredPublishRecord {
-  id: string;
-  user_id: string;
-  platform: string;
-  title: string | null;
-  status: string;
-  published_url: string | null;
-  created_at: string;
 }
 
 export interface DBConfig {
@@ -226,7 +184,7 @@ export class DB {
   private async query<T = any>(sql: string, params?: unknown[]) {
     const result = await this.pool.query(sql, params);
     for (const row of result.rows ?? []) {
-      for (const column of ["metadata", "api_keys", "tool_input", "attributes", "events", "input", "output", "focus", "context"]) {
+      for (const column of ["metadata", "api_keys", "tool_input", "attributes", "events", "input", "output"]) {
         if (typeof row[column] === "string") row[column] = JSON.parse(row[column]);
       }
       if (row.is_private != null) row.is_private = Boolean(row.is_private);
@@ -276,10 +234,6 @@ export class DB {
           SELECT 1 FROM agent_steps s WHERE s.run_id=agent_runs.id AND s.status='unknown_outcome'
         ) THEN 'unknown_outcome' ELSE 'failed' END WHERE status='running';
         UPDATE conversations SET active_run_id=NULL, run_started_at=NULL WHERE active_run_id IS NOT NULL;
-        UPDATE messages SET content=CASE WHEN content='飞书任务处理中…' THEN '' ELSE content || char(10,10) END
-          || '任务执行中断，结果待核实。', metadata=json_set(metadata,'$.feishuStatus','unknown')
-          WHERE id IN (SELECT result_message_id FROM feishu_inbox WHERE status='running');
-        UPDATE feishu_inbox SET status='unknown' WHERE status='running';
       `);
     });
   }
@@ -339,7 +293,7 @@ export class DB {
 
   async getConversation(id: string): Promise<Conversation | null> {
     const { rows } = await this.query(
-      "SELECT * FROM conversations WHERE id = $1",
+      "SELECT * FROM conversations WHERE id = $1 AND channel IS NULL",
       [id]
     );
     return rows[0] ?? null;
@@ -356,14 +310,13 @@ export class DB {
     const limit = Math.min(Math.max(Math.trunc(opts?.limit ?? 0), 1), 100);
 
     const params: unknown[] = [];
-    const where: string[] = ["status = 'active'"];
+    // Historical external transcripts stay in storage, outside the local chat workspace.
+    const where: string[] = ["status = 'active'", "channel IS NULL"];
     // Exclude empty shells (0-message conversations, e.g. a chat that was
     // created but whose first send never persisted, or seed rows). They render
     // identically to a brand-new chat, so surfacing one as the "latest"
     // conversation makes the workspace look like it always opens a new chat.
-    where.push(
-      "(channel = 'feishu' OR EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = conversations.id))"
-    );
+    where.push("EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = conversations.id)");
     if (userId) {
       params.push(userId);
       where.push(`user_id = $${params.length}`);
@@ -382,7 +335,7 @@ export class DB {
       // cursor never loses precision the way a client-supplied timestamp would.
       // A deleted cursor row yields NULL → an empty page (self-heals on refresh).
       where.push(
-        `(COALESCE(channel='feishu',false), updated_at, id) < (SELECT COALESCE(channel='feishu',false), updated_at, id FROM conversations WHERE id = $${params.length} ${userId ? " AND user_id = $1" : ""})`
+        `(updated_at, id) < (SELECT updated_at, id FROM conversations WHERE channel IS NULL AND id = $${params.length} ${userId ? " AND user_id = $1" : ""})`
       );
     }
 
@@ -401,7 +354,7 @@ export class DB {
 
     let sql = `SELECT conversations.*${previewSelect} FROM conversations WHERE ${where.join(
       " AND "
-    )} ORDER BY COALESCE(channel='feishu',false) DESC, updated_at DESC, id DESC`;
+    )} ORDER BY updated_at DESC, id DESC`;
     if (hasPaging) {
       params.push(limit);
       sql += ` LIMIT $${params.length}`;
@@ -430,55 +383,6 @@ export class DB {
       [JSON.stringify(patch), id, runId]
     );
     if (runId && !rowCount) throw new Error("Conversation run no longer owns the execution lease");
-  }
-
-  async getConversationCustomerContext(
-    id: string,
-    userId: string
-  ): Promise<{ id: string; displayName: string } | null> {
-    const { rows } = await this.query(
-      `SELECT metadata->'digitalEmployeeFocus' AS focus, metadata->'digitalEmployeeCurrentProfile' AS context
-       FROM conversations WHERE id = $1 AND user_id = $2 AND status = 'active'`,
-      [id, userId]
-    );
-    const focus = rows[0]?.focus as Partial<ConversationFocus> | null | undefined;
-    if (focus) {
-      return focus.type === "customer" && typeof focus.id === "string" && typeof focus.label === "string"
-        ? { id: focus.id, displayName: focus.label }
-        : null;
-    }
-    const value = rows[0]?.context;
-    if (!value || typeof value !== "object") return null;
-    const profileId = (value as Record<string, unknown>).id;
-    const displayName = (value as Record<string, unknown>).displayName;
-    return typeof profileId === "string" && typeof displayName === "string"
-      ? { id: profileId, displayName }
-      : null;
-  }
-
-  async setConversationCustomerContext(
-    id: string,
-    userId: string,
-    profile: { id: string; displayName: string } | null
-  ): Promise<boolean> {
-    return this.setConversationFocus(id, userId, profile && { type: "customer", id: profile.id, label: profile.displayName });
-  }
-
-  /** Replaces the older customer-only field, so a conversation holds one object at a time. */
-  async setConversationFocus(id: string, userId: string, focus: ConversationFocus | null): Promise<boolean> {
-    const { rowCount } = focus
-      ? await this.query(
-          `UPDATE conversations
-           SET metadata = json_set(json_remove(metadata, '$.digitalEmployeeCurrentProfile'), '$.digitalEmployeeFocus', json($1))
-           WHERE id = $2 AND user_id = $3 AND status = 'active'`,
-          [JSON.stringify(focus), id, userId]
-        )
-      : await this.query(
-          `UPDATE conversations SET metadata = json_remove(metadata, '$.digitalEmployeeCurrentProfile', '$.digitalEmployeeFocus')
-           WHERE id = $1 AND user_id = $2 AND status = 'active'`,
-          [id, userId]
-        );
-    return (rowCount ?? 0) > 0;
   }
 
   async updateConversationTitle(id: string, title: string): Promise<void> {
@@ -571,13 +475,6 @@ export class DB {
           JSON.stringify(options.metadata ?? {}), options.status ?? "completed", rows[0].next_seq],
       );
     });
-  }
-
-  async updateChannelMessage(id: string, conversationId: string, content: string, metadata: Record<string, unknown>, runId: string) {
-    const result = await this.query(`UPDATE messages AS m SET content=$3,metadata=merge_metadata(m.metadata,$4)
-      FROM conversations c WHERE m.id=$1 AND m.conversation_id=$2 AND c.id=m.conversation_id AND c.active_run_id=$5`,
-    [id,conversationId,content,JSON.stringify(metadata),runId]);
-    if (!result.rowCount) throw new Error("Conversation execution lease lost before channel result persistence");
   }
 
   /**
@@ -1137,11 +1034,6 @@ export class DB {
     return rows[0] ?? null;
   }
 
-  /** Privacy is monotonic. Removing material from a draft never republishes it. */
-  async protectMarketingUpload(id: string, userId: string): Promise<void> {
-    await this.query("UPDATE assets SET is_private=true WHERE id=$1 AND user_id=$2 AND type='upload' AND NOT is_private", [id, userId]);
-  }
-
   async listUserUploads(userId: string): Promise<StoredAsset[]> {
     const { rows } = await this.query(
       "SELECT * FROM assets WHERE user_id = $1 AND type = 'upload' ORDER BY created_at DESC, id DESC",
@@ -1178,79 +1070,12 @@ export class DB {
 
   // ── Users ──
 
-  async upsertUserByEmail(email: string, name?: string): Promise<StoredUser> {
-    const { rows } = await this.query(
-      `INSERT INTO users (email, name) VALUES ($1, $2)
-       ON CONFLICT (email) DO UPDATE SET name = COALESCE($2, users.name)
-       RETURNING *`,
-      [email, name ?? null]
-    );
-    return rows[0];
-  }
-
   async getUserById(id: string): Promise<StoredUser | null> {
     const { rows } = await this.query(
       "SELECT * FROM users WHERE id = $1",
       [id]
     );
     return rows[0] ? this.openUserRow(rows[0]) : null;
-  }
-
-  async getUserByWechatOpenid(openid: string): Promise<StoredUser | null> {
-    const { rows } = await this.query(
-      "SELECT * FROM users WHERE wechat_openid = $1",
-      [openid]
-    );
-    return rows[0] ? this.openUserRow(rows[0]) : null;
-  }
-
-  async bindUserWechat(
-    userId: string,
-    openid: string,
-    unionid?: string | null
-  ): Promise<"ok" | "taken" | "conflict"> {
-    const user = await this.getUserById(userId);
-    if (!user) return "conflict";
-    if (user.wechat_openid && user.wechat_openid !== openid) return "conflict";
-    if (user.wechat_openid === openid) {
-      if (unionid && !user.wechat_unionid) {
-        await this.query(
-          "UPDATE users SET wechat_unionid = $2 WHERE id = $1",
-          [userId, unionid]
-        );
-      }
-      return "ok";
-    }
-    const existing = await this.getUserByWechatOpenid(openid);
-    if (existing && existing.id !== userId) return "taken";
-    try {
-      await this.query(
-        `UPDATE users
-            SET wechat_openid = $2,
-                wechat_unionid = COALESCE($3, wechat_unionid)
-          WHERE id = $1`,
-        [userId, openid, unionid ?? null]
-      );
-      return "ok";
-    } catch (err) {
-      if ((err as { errcode?: number }).errcode === 2067) return "taken";
-      throw err;
-    }
-  }
-
-  async reassignWechatOpenid(
-    userId: string,
-    openid: string,
-    unionid?: string | null
-  ): Promise<"ok" | "taken" | "conflict"> {
-    await this.query(
-      `UPDATE users
-          SET wechat_openid = NULL,
-              wechat_unionid = NULL
-        WHERE wechat_openid = $1 AND id <> $2`,
-      [openid, userId]
-    );
-    return this.bindUserWechat(userId, openid, unionid);
   }
 
   async upsertUserByExternalId(args: {
@@ -1267,118 +1092,9 @@ export class DB {
        ON CONFLICT (external_user_id)
          DO UPDATE SET username = $2, api_key = $3, api_keys = $4
        RETURNING *`,
-      [args.externalUserId, args.username, active, JSON.stringify(sealedKeys), `${args.username}@tokenhub.local`]
+      [args.externalUserId, args.username, active, JSON.stringify(sealedKeys), `${args.username}@localhost`]
     );
     return this.openUserRow(rows[0]);
-  }
-
-  async upsertManagedUser(args: {
-    externalUserId: number;
-    username: string;
-    name: string;
-    email?: string | null;
-    phone?: string | null;
-    tokenId: number;
-    apiKey: string;
-    credentialVersion: number;
-    status?: string;
-  }): Promise<StoredUser> {
-    const sealedManagedKey = this.secretBox.seal(args.apiKey);
-    const { rows } = await this.query(
-      `INSERT INTO users (
-         external_user_id, username, name, email, phone, managed_token_id,
-         managed_api_key, credential_version, managed_key_status, managed_key_provisioned_at
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
-       ON CONFLICT (external_user_id) DO UPDATE SET
-         username = EXCLUDED.username,
-         name = EXCLUDED.name,
-         email = COALESCE(EXCLUDED.email, users.email),
-         phone = COALESCE(EXCLUDED.phone, users.phone),
-         managed_token_id = EXCLUDED.managed_token_id,
-         managed_api_key = EXCLUDED.managed_api_key,
-         credential_version = EXCLUDED.credential_version,
-         managed_key_status = EXCLUDED.managed_key_status,
-         managed_key_provisioned_at = now()
-       RETURNING *`,
-      [
-        args.externalUserId,
-        args.username,
-        args.name,
-        args.email?.trim() || null,
-        maskPhone(args.phone),
-        args.tokenId,
-        sealedManagedKey,
-        args.credentialVersion,
-        args.status ?? "active",
-      ]
-    );
-    return this.openUserRow(rows[0]);
-  }
-
-  async updateUserPhone(id: string, phone: string): Promise<StoredUser | null> {
-    const { rows } = await this.query(
-      "UPDATE users SET phone = $2 WHERE id = $1 RETURNING *",
-      [id, maskPhone(phone)]
-    );
-    return rows[0] ? this.openUserRow(rows[0]) : null;
-  }
-
-  async updateUserDisplayName(id: string, name: string): Promise<StoredUser | null> {
-    const { rows } = await this.query(
-      "UPDATE users SET name = $2 WHERE id = $1 RETURNING *",
-      [id, name]
-    );
-    return rows[0] ? this.openUserRow(rows[0]) : null;
-  }
-
-  async getUserByExternalId(externalUserId: number): Promise<StoredUser | null> {
-    const { rows } = await this.query(
-      "SELECT * FROM users WHERE external_user_id = $1",
-      [externalUserId]
-    );
-    return rows[0] ? this.openUserRow(rows[0]) : null;
-  }
-
-  async countUserOwnedRecords(userId: string): Promise<{ conversations: number; assets: number; tasks: number }> {
-    const { rows } = await this.query(
-      `SELECT
-         (SELECT COUNT(*) FROM conversations WHERE user_id = $1) AS conversations,
-         (SELECT COUNT(*) FROM assets WHERE user_id = $1) AS assets,
-         (SELECT COUNT(*) FROM tasks WHERE user_id = $1) AS tasks`,
-      [userId]
-    );
-    return {
-      conversations: Number(rows[0]?.conversations ?? 0),
-      assets: Number(rows[0]?.assets ?? 0),
-      tasks: Number(rows[0]?.tasks ?? 0),
-    };
-  }
-
-  async reassignUserOwnedData(fromUserId: string, toUserId: string): Promise<void> {
-    if (!fromUserId || !toUserId || fromUserId === toUserId) return;
-    await this.pool.transaction(async client => {
-      await client.query(
-        `INSERT INTO user_balance (user_id, balance, daily_limit, monthly_limit)
-         SELECT $1, balance, daily_limit, monthly_limit FROM user_balance WHERE user_id = $2
-         ON CONFLICT (user_id) DO UPDATE SET balance = user_balance.balance + EXCLUDED.balance, updated_at = now()`,
-        [toUserId, fromUserId]
-      );
-      await client.query("DELETE FROM user_balance WHERE user_id = ?", [fromUserId]);
-      const { rows } = await client.query(`SELECT t.name AS table_name FROM sqlite_schema t, pragma_table_info(t.name) col
-        WHERE t.type='table' AND col.name='user_id' AND t.name NOT IN ('users','sessions','user_balance')
-        ORDER BY t.name='conversation_projects' DESC`);
-      for (const { table_name } of rows) {
-        if (!/^[a-z_][a-z0-9_]*$/.test(table_name)) throw new Error("Invalid table name");
-        await client.query(`UPDATE OR IGNORE "${table_name}" SET user_id=? WHERE user_id=?`, [toUserId, fromUserId]);
-        await client.query(`DELETE FROM "${table_name}" WHERE user_id=?`, [fromUserId]);
-      }
-      await client.query("DELETE FROM sessions WHERE user_id = ?", [fromUserId]);
-    });
-  }
-
-  async deleteLocalUser(userId: string): Promise<void> {
-    await this.query("DELETE FROM sessions WHERE user_id = $1", [userId]);
-    await this.query("DELETE FROM users WHERE id = $1", [userId]);
   }
 
   async getUserApiKey(userId: string, managedOnly = false): Promise<string | null> {
@@ -1390,22 +1106,6 @@ export class DB {
     return raw ? this.secretBox.open(raw) : null;
   }
 
-  async getUserRuntimeApiKeys(userId: string, managedOnly = false): Promise<RawApiKeyEntry[]> {
-    const { rows } = await this.query(
-      "SELECT managed_api_key, api_keys FROM users WHERE id = $1",
-      [userId]
-    );
-    const managed = rows[0]?.managed_api_key as string | null | undefined;
-    if (managed) {
-      return [{ apiKey: this.secretBox.open(managed), name: "Lot Agent 托管订阅" }];
-    }
-    if (managedOnly) return [];
-    return normalizeApiKeyEntries(rows[0]?.api_keys).map((entry) => ({
-      ...entry,
-      apiKey: this.secretBox.open(entry.apiKey),
-    }));
-  }
-
   async getUserApiKeys(userId: string): Promise<RawApiKeyEntry[]> {
     const { rows } = await this.query(
       "SELECT api_keys FROM users WHERE id = $1",
@@ -1415,133 +1115,6 @@ export class DB {
       ...e,
       apiKey: this.secretBox.open(e.apiKey),
     }));
-  }
-
-  /** Sets the single per-user active key (`users.api_key`); shared across all of that
-   * account's concurrent sessions, not per-session. */
-  async setActiveApiKey(userId: string, index: number): Promise<string> {
-    const keys = await this.getUserApiKeys(userId); // already plaintext (decrypted above)
-    if (!Number.isInteger(index) || index < 0 || index >= keys.length) {
-      throw new Error("index_out_of_range");
-    }
-    const active = keys[index].apiKey;
-    await this.query("UPDATE users SET api_key = $1 WHERE id = $2", [
-      this.secretBox.seal(active),
-      userId,
-    ]);
-    return active;
-  }
-
-  // ── Sessions ──
-
-  /**
-   * Stores only `sha256(token)` (see report #15) — the raw token never
-   * touches the DB. `session-store.ts` still hands us/receives the raw
-   * token; hashing is entirely internal to this class.
-   */
-  async createSession(userId: string, token: string, expiresAt: Date): Promise<void> {
-    await this.query(
-      `INSERT INTO sessions (user_id, token_hash, expires_at) VALUES ($1, $2, $3)`,
-      [userId, sha256Hex(token), expiresAt.toISOString()]
-    );
-  }
-
-  async getSessionByToken(token: string): Promise<{ user_id: string; expires_at: string } | null> {
-    const { rows } = await this.query(
-      "SELECT user_id, expires_at FROM sessions WHERE token_hash = $1",
-      [sha256Hex(token)]
-    );
-    return rows[0] ?? null;
-  }
-
-  async touchSession(token: string): Promise<void> {
-    await this.query(
-      "UPDATE sessions SET last_seen_at = now() WHERE token_hash = $1",
-      [sha256Hex(token)]
-    );
-  }
-
-  async deleteSession(token: string): Promise<void> {
-    await this.query("DELETE FROM sessions WHERE token_hash = $1", [sha256Hex(token)]);
-  }
-
-  /**
-   * Sweep hard-expired session rows (#16). `SessionStore.resolve` already
-   * treats an expired row as invalid via `token_hash` lookup, so these rows
-   * are pure dead weight — nothing else reads them. Sliding renewal / device
-   * management are explicitly out of scope (product decision per the review
-   * report), this is cleanup only. Returns the number of rows removed.
-   */
-  async deleteExpiredSessions(): Promise<number> {
-    const { rowCount } = await this.query("DELETE FROM sessions WHERE expires_at < now()");
-    return rowCount ?? 0;
-  }
-
-  // ── Review Logs ──
-
-  async writeReviewLog(r: {
-    userId: string;
-    taskId?: string | null;
-    contentType: string;
-    verdict: string;
-    detail: Record<string, unknown>;
-  }): Promise<void> {
-    await this.query(
-      `INSERT INTO review_logs (user_id, task_id, content_type, verdict, detail)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [r.userId, r.taskId ?? null, r.contentType, r.verdict, JSON.stringify(r.detail)]
-    );
-  }
-
-  // ── Platform Accounts ──
-
-  async upsertPlatformAccount(a: {
-    userId: string;
-    platform: string;
-    accessToken: string;
-    expiresAt?: Date | null;
-  }): Promise<void> {
-    await this.query(
-      `INSERT INTO platform_accounts (user_id, platform, access_token, expires_at)
-       VALUES ($1, $2, $3, $4)
-       ON CONFLICT (user_id, platform) DO UPDATE SET access_token = EXCLUDED.access_token, expires_at = EXCLUDED.expires_at`,
-      [a.userId, a.platform, this.secretBox.seal(a.accessToken), a.expiresAt ?? null]
-    );
-  }
-
-  async getPlatformAccount(userId: string, platform: string): Promise<StoredPlatformAccount | null> {
-    const { rows } = await this.query(
-      "SELECT * FROM platform_accounts WHERE user_id = $1 AND platform = $2",
-      [userId, platform]
-    );
-    if (!rows[0]) return null;
-    return { ...rows[0], access_token: this.secretBox.open(rows[0].access_token) };
-  }
-
-  // ── Publish Records ──
-
-  async createPublishRecord(p: {
-    userId: string;
-    platform: string;
-    title: string;
-    status: string;
-    publishedUrl: string;
-  }): Promise<StoredPublishRecord> {
-    const { rows } = await this.query(
-      `INSERT INTO publish_records (user_id, platform, title, status, published_url)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING *`,
-      [p.userId, p.platform, p.title, p.status, p.publishedUrl]
-    );
-    return rows[0];
-  }
-
-  async getPublishRecords(userId: string, limit = 100): Promise<StoredPublishRecord[]> {
-    const { rows } = await this.query(
-      `SELECT * FROM publish_records WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2`,
-      [userId, limit]
-    );
-    return rows;
   }
 
   async close(): Promise<void> {
@@ -1704,13 +1277,6 @@ export class DB {
       `INSERT INTO user_agents (user_id, agent_id, sort_order) VALUES ($1, $2, $3)
        ON CONFLICT (user_id, agent_id) DO NOTHING`,
       [userId, agentId, order]
-    );
-  }
-
-  async uninstallUserAgent(userId: string, agentId: string): Promise<void> {
-    await this.query(
-      `DELETE FROM user_agents WHERE user_id = $1 AND agent_id = $2`,
-      [userId, agentId]
     );
   }
 

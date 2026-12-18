@@ -37,6 +37,19 @@ describe("local profile", () => {
     expect(open).toThrow("Restore");
   });
 
+  it("keeps external transcripts out of local reads and paginates local chats with tied timestamps", async () => {
+    for (const id of ["a", "b", "c"]) {
+      await db.createConversation(id, id);
+      await db.addMessage("m-" + id, id, "user", "saved");
+    }
+    await db.pool.query("UPDATE conversations SET updated_at = '2026-01-01T00:00:00Z'");
+    await db.pool.query("UPDATE conversations SET channel = 'external' WHERE id = 'b'");
+    expect(await db.getConversation("b")).toBeNull();
+    expect(await db.getMessages("b")).toHaveLength(1);
+    expect((await db.listConversations("default")).map(row => row.id)).toEqual(["c", "a"]);
+    expect((await db.listConversations("default", { limit: 1, cursorId: "c" })).map(row => row.id)).toEqual(["a"]);
+  });
+
   it("only rolls back a failed inner operation, and rolls back the outer transaction on cancellation", async () => {
     await db.pool.transaction(async () => {
       await db.createConversation("c", "test");

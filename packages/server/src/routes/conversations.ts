@@ -33,24 +33,8 @@ import {
   PosterPlanError, posterTemplateFor, recordPosterVersion, type PosterLayout,
 } from "@lot-agent/core/poster";
 import { buildExportZip, parseExportPreset, safeExportName, type ExportSource } from "../generation/image-export.js";
-import {
-  DEFAULT_MINIPROGRAM_CONFIG,
-  downshiftMiniprogramImageSize,
-  isMiniprogramClient,
-  isMiniprogramImageSlot,
-  resolveMiniprogramImageModel,
-  type MiniprogramConfig,
-} from "../miniprogram/models.js";
 
 type Variables = { userId: string };
-
-function validVideoPublication(value: unknown): value is { copy: string; tags: string } {
-  if (!value || typeof value !== "object") return false;
-  const data = value as Record<string, unknown>;
-  return typeof data.copy === "string" && data.copy.length <= 10000
-    && typeof data.tags === "string" && data.tags.length <= 2000;
-}
-
 
 /** Server-side cap (the InputBox MAX_FILES=5 is only a client hint). */
 const MAX_ATTACHMENTS = 5;
@@ -69,28 +53,6 @@ const VALID_SLOTS = new Set(["ppt_template", "ppt_background", "content", "contr
 function validModelChoice(model: unknown, provider: unknown): boolean {
   if (model !== undefined && (typeof model !== "string" || !model.trim() || model.length > 160)) return false;
   return provider === undefined || (!!model && typeof provider === "string" && PROVIDER_ID_REGEX.test(provider));
-}
-
-function miniprogramCfg(service: AgentService): MiniprogramConfig {
-  return service.miniprogram ?? DEFAULT_MINIPROGRAM_CONFIG;
-}
-
-async function resolveImageModelId(
-  service: AgentService,
-  userId: string,
-  selectedModel: string | undefined
-): Promise<string | undefined> {
-  const cfg = miniprogramCfg(service);
-  if (!isMiniprogramImageSlot(selectedModel, cfg)) return selectedModel;
-  let catalogIds: string[] | undefined;
-  try {
-    const apiKey = await service.db.getUserApiKey?.(userId);
-    const catalog = await service.getUserModelCatalog?.(userId, apiKey ?? null);
-    catalogIds = catalog?.image?.map((model) => model.id);
-  } catch {
-    catalogIds = undefined;
-  }
-  return resolveMiniprogramImageModel(selectedModel, catalogIds, cfg);
 }
 
 export function createConversationRoutes(service: AgentService) {
@@ -113,7 +75,6 @@ export function createConversationRoutes(service: AgentService) {
     const userId = c.get("userId");
     const conversation = await service.db.getConversation(c.req.param("id"));
     if (!conversation || conversation.user_id !== userId) return c.json({ error: "Not found" }, 404);
-    if (conversation.channel === "feishu") return c.json({ error: "飞书会话固定展示在通用 Agent 顶部" },409);
     const body = await c.req.json().catch(() => null);
     if (!body || (body.projectId !== null && typeof body.projectId !== "string")) return c.json({ error: "Invalid projectId" }, 400);
     if (body.projectId !== null && !await service.db.ownsConversationProject(body.projectId, userId)) return c.json({ error: "Not found" }, 404);
@@ -158,7 +119,7 @@ export function createConversationRoutes(service: AgentService) {
   app.post("/", async (c) => {
     const userId = c.get("userId");
     type CreateBody = {
-      title?: string; agentId?: string; featureScope?: string; projectId?: string; videoPublication?: unknown;
+      title?: string; agentId?: string; featureScope?: string; projectId?: string;
       modelId?: string; providerId?: string;
     };
     const body = await c.req.json<CreateBody>().catch((): CreateBody => ({}));
@@ -170,10 +131,9 @@ export function createConversationRoutes(service: AgentService) {
     const title = body.title ?? "新对话";
     const agentId = body.agentId ?? "general";
     const extension = agentExtension(agentId);
-    const isMiniprogram = isMiniprogramClient(c.req.header("x-lot-client"));
-    const skipLlm = extension?.ownerKeyOnly || (!isMiniprogram && (agentId === "image" || agentId === "video"));
+    const skipLlm = extension?.ownerKeyOnly || agentId === "image" || agentId === "video";
     let dynamicDefault;
-    if (!skipLlm && !isMiniprogram) {
+    if (!skipLlm) {
       try {
         dynamicDefault = await service.modelSettings?.resolveModel("llm", body.modelId, "llm_default", !body.modelId, body.providerId, !!body.modelId);
         if (body.modelId && !dynamicDefault) {
@@ -186,24 +146,16 @@ export function createConversationRoutes(service: AgentService) {
     }
     const model = skipLlm
       ? undefined
-      : isMiniprogram
-        ? miniprogramCfg(service).llm
-        : dynamicDefault?.modelId
-          ?? (service["llmConfig"].default === "openai"
-            ? service["llmConfig"].openai.model
-            : service["llmConfig"].anthropic.model);
+      : dynamicDefault?.modelId
+        ?? (service["llmConfig"].default === "openai"
+          ? service["llmConfig"].openai.model
+          : service["llmConfig"].anthropic.model);
     const provider = skipLlm
       ? undefined
       : dynamicDefault?.providerId ?? (service.modelSettings ? undefined : service["llmConfig"].default);
     let metadata: Record<string, unknown> | undefined;
-    if (body.videoPublication !== undefined) {
-      if (agentId !== "video" || !validVideoPublication(body.videoPublication)) {
-        return c.json({ error: "Invalid video publication" }, 400);
-      }
-      metadata = { videoPublication: { copy: body.videoPublication.copy, tags: body.videoPublication.tags } };
-    }
     try {
-      metadata = extension?.conversationMetadata?.({ featureScope: body.featureScope }) ?? metadata;
+      metadata = extension?.conversationMetadata?.({ featureScope: body.featureScope });
     } catch (error) {
       if (error instanceof AgentConversationError) return c.json({ error: error.message }, 400);
       throw error;
@@ -212,16 +164,6 @@ export function createConversationRoutes(service: AgentService) {
       id, title, model, provider, agentId, userId, metadata, body.projectId
     );
     return c.json(conversation, 201);
-  });
-
-  app.put("/:id/video-publication", async (c) => {
-    const id = c.req.param("id");
-    const conv = await service.db.getConversation(id);
-    if (!conv || conv.user_id !== c.get("userId")) return c.json({ error: "Not found" }, 404);
-    const body: unknown = await c.req.json().catch(() => null);
-    if (conv.agent_id !== "video" || !validVideoPublication(body)) return c.json({ error: "Invalid video publication" }, 400);
-    await service.db.mergeConversationMetadata(id, { videoPublication: { copy: body.copy, tags: body.tags } });
-    return c.json({ ok: true });
   });
 
   app.get("/:id/runs", async (c) => {
@@ -295,7 +237,6 @@ export function createConversationRoutes(service: AgentService) {
     if (!conversation || conversation.user_id !== userId) {
       return c.json({ error: "Not found" }, 404);
     }
-    if (conversation.channel === "feishu") return c.json({ error: "请在飞书中发送或取消任务，此处保留完整记录" },409);
     const deleted = await service.db.deleteConversation(id);
     if (!deleted) return c.json({ error: "Not found" }, 404);
     return c.json({ ok: true });
@@ -309,7 +250,6 @@ export function createConversationRoutes(service: AgentService) {
     if (!conversation || conversation.user_id !== userId) {
       return c.json({ error: "Not found" }, 404);
     }
-    if (conversation.channel === "feishu") return c.json({ error: "请在飞书中发送或取消任务，此处保留完整记录" },409);
     try {
       agentExtension(conversation.agent_id)?.assertConversation?.(conversation.metadata);
     } catch (error) {
@@ -350,7 +290,6 @@ export function createConversationRoutes(service: AgentService) {
     }
     // Use the stored identity in hashes, leases and history comparisons.
     const id = conversation.id;
-    if (conversation.channel === "feishu") return c.json({ error: "请在飞书中发送或取消任务，此处保留完整记录" },409);
     try {
       agentExtension(conversation.agent_id)?.assertConversation?.(conversation.metadata);
     } catch (error) {
@@ -585,7 +524,6 @@ export function createGenerationRoutes(service: AgentService, deps: { assets?: O
     if (!conv || (conv as { user_id?: string }).user_id !== userId) {
       return c.json({ error: "Conversation not found" }, 404);
     }
-    if (conv.channel === "feishu") return c.json({ error: "请在飞书中发送任务" },409);
 
     let body: {
       prompt?: string;
@@ -630,13 +568,9 @@ export function createGenerationRoutes(service: AgentService, deps: { assets?: O
     if (mediaType === "image" && (body.requestId !== undefined || regenerateFrom !== undefined) && !requestId) {
       return c.json({ error: "Invalid requestId" }, 400);
     }
-    // Mini program uses one conversation per paid attempt.
-    const videoRunId = mediaType === "video" && isMiniprogramClient(c.req.header("x-lot-client"))
-      ? randomUUID() : null;
-    const submissionLease = requestId ? randomUUID() : videoRunId;
+    const submissionLease = requestId ? randomUUID() : undefined;
     if (submissionLease && !await service.db.claimConversationRun(conversationId, submissionLease, RUN_LEASE_STALE_MS)) {
-      if (requestId) return c.json({ error: "图片提交结果待确认，请稍后核对", code: "IMAGE_SUBMISSION_PENDING" }, 409);
-      return c.json({ error: "视频提交结果待确认，请查询原任务，勿重复生成" }, 409);
+      return c.json({ error: "图片提交结果待确认，请稍后核对", code: "IMAGE_SUBMISSION_PENDING" }, 409);
     }
     try {
       if (requestId) {
@@ -650,17 +584,6 @@ export function createGenerationRoutes(service: AgentService, deps: { assets?: O
             userMessage: { id: userMessageId, content: existing.metadata.prompt, metadata: { imageInput } },
             assistantMessage: existing, taskId,
           }, 202);
-        }
-      }
-      if (videoRunId) {
-        const messages = await service.db.getMessages(conversationId);
-        const existing = messages.find((m) => m.role === "assistant" && m.metadata?.kind === "generation" && m.metadata?.mediaType === "video");
-        if (existing) {
-          const taskId = existing.metadata.taskId;
-          if (typeof taskId !== "string" || !taskId) {
-            return c.json({ error: "视频提交结果待确认，请查询原任务，勿重复生成" }, 409);
-          }
-          return c.json({ userMessage: messages.find((m) => m.role === "user"), assistantMessage: existing, taskId }, 202);
         }
       }
       let frozen: Record<string, unknown> | undefined;
@@ -697,25 +620,13 @@ export function createGenerationRoutes(service: AgentService, deps: { assets?: O
       const selectedModel = typeof model === "string" && model ? model : undefined;
       const selectedProvider = frozen ? (typeof frozen.providerId === "string" ? frozen.providerId : undefined) : body.providerId;
       let settings = pickGenerationSettings(mediaType, frozen ? { ...frozen, n: 1 } : body.settings);
-      // Mini program quality tiers shift the requested resolution before
-      // validation: 快速 drops every ratio one step, 自动/标准 only the wide
-      // ones. Applied while `selectedModel` is still the slot id.
-      if (!selectedProvider && mediaType === "image" && typeof settings.size === "string") {
-        const cfg = miniprogramCfg(service);
-        if (isMiniprogramImageSlot(selectedModel, cfg)) {
-          settings = { ...settings, size: downshiftMiniprogramImageSize(selectedModel, settings.size as string) };
-        }
-      }
-      const resolvedModel = mediaType === "image" && !selectedProvider
-        ? await resolveImageModelId(service, userId, selectedModel)
-        : selectedModel;
       const dynamicDefault = await service.modelSettings?.resolveModel(
-        mediaType, resolvedModel, mediaType === "image" ? "image_default" : "video_default", !resolvedModel, selectedProvider,
+        mediaType, selectedModel, mediaType === "image" ? "image_default" : "video_default", !selectedModel, selectedProvider,
       );
-      if (!dynamicDefault && (selectedProvider || (service.modelSettings && resolvedModel && !service.debug))) {
+      if (!dynamicDefault && (selectedProvider || (service.modelSettings && selectedModel && !service.debug))) {
         return c.json({ error: "所选供应商或模型已不可用，请重新选择模型。", code: "MODEL_UNAVAILABLE" }, 409);
       }
-      const modelId = dynamicDefault?.modelId ?? resolvedModel ?? (mediaType === "image" ? "gpt-image-1.5" : "doubao-seedance-2-0");
+      const modelId = dynamicDefault?.modelId ?? selectedModel ?? (mediaType === "image" ? "gpt-image-1.5" : "doubao-seedance-2-0");
       const binding = dynamicDefault ? { providerId: dynamicDefault.providerId, modelId } : {};
       if (mediaType === "image") {
         const finalized = finalizeImageSettings(settings, modelId);
@@ -864,7 +775,7 @@ export function createGenerationRoutes(service: AgentService, deps: { assets?: O
         const current = await service.db.getConversation(conversationId);
         if (!current || current.user_id !== userId) return null;
         await service.db.addMessage(userMessageId, conversationId, "user", prompt, {
-          runId: submissionLease ?? undefined,
+          runId: submissionLease,
           ...(imageInput ? { metadata: { imageInput } } : {}),
         });
         // Identity fields come last so user settings cannot override them.
@@ -874,7 +785,7 @@ export function createGenerationRoutes(service: AgentService, deps: { assets?: O
             ...settings,
             ...videoReferences,
             ...(media ? { media } : {}),
-            ...(resolvedModel ? { modelId: resolvedModel } : {}), ...binding,
+            ...(selectedModel ? { modelId: selectedModel } : {}), ...binding,
             prompt: modelPrompts[0],
             // Set scenes: one image per prompt, each its own model request. The card keeps showing the user's text.
             ...(modelPrompts.length > 1 ? { prompts: modelPrompts } : {}),
@@ -895,7 +806,7 @@ export function createGenerationRoutes(service: AgentService, deps: { assets?: O
           ...(requestId ? { requestId, userMessageId, imageInput, submissionTaskId: taskId } : {}),
         };
         await service.db.addMessage(assistantMessageId, conversationId, "assistant", "", {
-          metadata, model: modelId, status: "generating", runId: submissionLease ?? undefined,
+          metadata, model: modelId, status: "generating", runId: submissionLease,
         });
         return { taskId, metadata };
       }, c.req.raw.signal);
@@ -907,15 +818,12 @@ export function createGenerationRoutes(service: AgentService, deps: { assets?: O
       // image/video conversations stay stuck on the "新对话" placeholder.
       try {
         // 本回合的模型是图片/视频模型，标题改用 LLM。ownerKeyOnly 的 Agent 仍严格
-        // 限定为用户 TokenHub key，不允许标题请求回退环境模型。
+        // 限定为用户自己的模型密钥，不允许标题请求回退环境模型。
         // The task is already running. Never hold its 202 response behind a
         // separate LLM request: a proxy timeout would look like submission failed.
         void service.generateTitle(conversationId, prompt, [], {
           userId,
           agentId: conv.agent_id,
-          ...(isMiniprogramClient(c.req.header("x-lot-client"))
-            ? { modelId: miniprogramCfg(service).llm }
-            : {}),
         }).catch(() => {});
       } catch {
         // title generation is best-effort
@@ -1077,7 +985,6 @@ export function createGenerationRoutes(service: AgentService, deps: { assets?: O
     if (!deps.assets) return c.json({ error: "图片合成暂不可用" }, 503);
     const conv = await service.db.getConversation(conversationId);
     if (!conv || (conv as { user_id?: string }).user_id !== userId) return c.json({ error: "Conversation not found" }, 404);
-    if (conv.channel === "feishu") return c.json({ error: "请在飞书中发送任务" }, 409);
 
     // Resolve only owned storage records. Request URLs are selectors, never fetched.
     const sources: Buffer[] = [];

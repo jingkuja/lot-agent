@@ -18,8 +18,7 @@ packages/*/data
 .env
 .env.local
 .env.*.local
-config/local.json
-config/*.tmp
+config
 
 # VCS / tooling / docs noise
 .git

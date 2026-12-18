@@ -1,7 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { GeminiProvider, SkillLoader, ToolRegistry } from "@lot-agent/core";
 import type { ChatChunk, Message } from "@lot-agent/core";
-import type { FeishuService } from "../feishu/service.js";
 import { AgentService } from "./agent-service.js";
 import { registerAgentExtension } from "./agent-extensions.js";
 import type { AttachmentRef } from "./attachment-extractor.js";
@@ -218,13 +217,6 @@ describe("standalone chat video generation", () => {
     expect(fake.db.mergeConversationMetadata).not.toHaveBeenCalledWith("c1", { mediaHold: null }, undefined);
   });
 
-  it("respects channel restrictions and does not advertise a blocked video tool", async () => {
-    const { run, execute, calls } = setup();
-    await run("生成一个小胖跳舞的视频", { channel: "feishu" });
-    expect(execute).not.toHaveBeenCalled();
-    expect(JSON.stringify(calls[0])).not.toContain("generate_video");
-  });
-
   it("does not report a submission or retry when the video model is unavailable", async () => {
     const { run, execute, repo, calls } = setup();
     execute.mockResolvedValueOnce({ content: "当前账号无法使用 spacebunny 视频模型", isError: true, errorKind: "permission" });
@@ -237,7 +229,7 @@ describe("standalone chat video generation", () => {
   });
 });
 
-it("Feishu preserves the same Web Agent tool allowlist, including document tools", async () => {
+it("allows document tools while withholding host commands from chat", async () => {
   const { fake } = fakeService({ script: [[
     { type: "tool_call", toolCall: { id: "doc", name: "generate_document", arguments: { content: "report" } } },
     { type: "tool_call", toolCall: { id: "blocked", name: "execute_command", arguments: { command: "whoami" } } },
@@ -250,35 +242,10 @@ it("Feishu preserves the same Web Agent tool allowlist, including document tools
   const definition = fake.agentRegistry.get("general")!;
   vi.spyOn(fake.agentRegistry, "get").mockReturnValue({ ...definition, toolNames: ["fetchy", "generate_document", "execute_command"] });
   const advertised = vi.spyOn(fake.toolRegistry, "toLLMTools");
-  await drain(fake.streamAgentResponse("c1", "generate a report", "general", "u1", [], undefined, { channel: "feishu" }));
+  await drain(fake.streamAgentResponse("c1", "generate a report", "general", "u1"));
   expect(advertised).toHaveBeenCalledWith(["fetchy", "generate_document"]);
   expect(doc).toHaveBeenCalledTimes(1);
   expect(host).not.toHaveBeenCalled();
-});
-
-describe("Feishu model selection", () => {
-  const script: ChatChunk[][] = [[{ type: "text", content: "hello" }, { type: "done", usage: { promptTokens: 2, completionTokens: 1 } }]];
-  it("uses and persists the web catalog default with the bound user's credential", async () => {
-    const { fake, usageMeter } = fakeService({ script, apiKey: "owner-key", catalogModels: ["deepseek-v4.1-flash", "other-model"] });
-    await drain(fake.streamAgentResponse("c1", "hi", "general", "u1", [], undefined, { channel: "feishu" }));
-    expect(fake.getUserModelCatalog).toHaveBeenCalledWith("u1", "owner-key");
-    expect(fake.providerFactory.llm).toHaveBeenCalledWith("deepseek-v4.1-flash", "owner-key");
-    expect(fake.db.setConversationModel).toHaveBeenCalledWith("c1", "deepseek-v4.1-flash");
-    expect(usageMeter.record).toHaveBeenCalledWith(expect.objectContaining({ userId: "u1", modelId: "deepseek-v4.1-flash" }));
-  });
-  it("preserves the conversation's existing model", async () => {
-    const { fake } = fakeService({ script, apiKey: "owner-key", conversationModel: "chosen-model", catalogModels: ["other-model"] });
-    await drain(fake.streamAgentResponse("c1", "hi", "general", "u1", [], undefined, { channel: "feishu" }));
-    expect(fake.getUserModelCatalog).not.toHaveBeenCalled();
-    expect(fake.providerFactory.llm).toHaveBeenCalledWith("chosen-model", "owner-key");
-    expect(fake.db.setConversationModel).not.toHaveBeenCalled();
-  });
-  it("does not fall back to the server model when the owner has no available models", async () => {
-    const { fake } = fakeService({ script, apiKey: "owner-key", catalogModels: [] });
-    await expect(drain(fake.streamAgentResponse("c1", "hi", "general", "u1", [], undefined, { channel: "feishu" }))).rejects.toThrow("暂无可用的文字模型");
-    expect(fake.providerFactory.llm).not.toHaveBeenCalled();
-    expect(fake.db.setConversationModel).not.toHaveBeenCalled();
-  });
 });
 
 describe("streamAgentResponse tool-result persistence", () => {
@@ -434,34 +401,6 @@ describe("desktop local tools are request scoped", () => {
   });
 });
 
-
-it.each(["feishu", "web", "contract"])("researches then sends through Feishu in a %s conversation", async channel => {
-  const { fake, repo, calls } = fakeService({ script: [
-    [{ type: "tool_call", toolCall: { id: "search", name: "web_search", arguments: { query: "招商银行昨日收盘价" } } },
-      { type: "done", usage: { promptTokens: 1, completionTokens: 1 } }],
-    [{ type: "tool_call", toolCall: { id: "send", name: "feishu_send_message", arguments: { recipient: "self", text: "查询结果，含交易日期及来源" } } },
-      { type: "done", usage: { promptTokens: 1, completionTokens: 1 } }],
-    [{ type: "text", content: "已发送到你的飞书。" }, { type: "done", usage: { promptTokens: 1, completionTokens: 1 } }],
-  ] });
-  const search = vi.fn(async () => ({ content: "查询结果，含交易日期及来源" }));
-  fake.toolRegistry.register({ name: "web_search", description: "search", parameters: { type: "object" }, effect: "read", execute: search });
-  const definition = fake.agentRegistry.get("general")!;
-  vi.spyOn(fake.agentRegistry, "get").mockReturnValue({ ...definition, id: channel === "contract" ? "contract" : "general", toolNames: channel === "contract" ? [] : ["web_search"] });
-  const send = vi.fn(async () => {
-    expect(search).toHaveBeenCalledTimes(1);
-    return { messageId: "om_delivered", identity: "bot" as const };
-  });
-  fake.feishuService = { send } as unknown as FeishuService;
-  const events = await drain(fake.streamAgentResponse("c1", "获取昨天招商银行的收盘价发给我自己", channel === "contract" ? "contract" : "general", "u1", [], undefined,
-    channel === "feishu" ? { channel: "feishu", feishuTurn: { userMessageId: "input", resultMessageId: "output", revision: "bound-version" } } : undefined));
-  expect(send).toHaveBeenCalledWith("u1", expect.objectContaining({ recipient: "self", text: "查询结果，含交易日期及来源", requestId: expect.any(String) }),
-    channel === "feishu" ? "bound-version" : undefined, expect.any(AbortSignal));
-  expect(events.at(-1)).toMatchObject({ type: "done", status: "completed" });
-  expect(repo.saveToolResult).toHaveBeenCalledTimes(2);
-  expect(JSON.stringify(calls)).toContain("om_delivered");
-  expect(fake.toolRegistry.get("feishu_send_message")).toBeUndefined();
-});
-
 describe("streamAgentResponse with a turn that adapts its tools", () => {
   const AGENT = "turn_test_agent";
 
@@ -471,7 +410,6 @@ describe("streamAgentResponse with a turn that adapts its tools", () => {
     fake.toolRegistry.register({ name: "web_search", description: "search", parameters: { type: "object" }, effect: "read", execute: search });
     const definition = fake.agentRegistry.get("general")!;
     vi.spyOn(fake.agentRegistry, "get").mockReturnValue({ ...definition, id: AGENT, toolNames: [] });
-    fake.feishuService = {} as FeishuService;
     return { fake, calls, search };
   }
 
@@ -500,19 +438,19 @@ describe("streamAgentResponse with a turn that adapts its tools", () => {
     expect(fake.toolRegistry.get("web_search")!.execute).toBe(search);
   });
 
-  it("keeps blocked tools and their prompt out, even with a channel connected", async () => {
-    const { fake, calls } = turnService([[
-      { type: "tool_call", toolCall: { id: "a", name: "feishu_send_message", arguments: { recipient: "self", text: "x" } } },
+  it("blocks a registered tool even when the turn allowlist includes it", async () => {
+    const { fake, search } = turnService([[
+      { type: "tool_call", toolCall: { id: "a", name: "web_search", arguments: {} } },
       { type: "done", usage: { promptTokens: 1, completionTokens: 1 } },
     ], [{ type: "text", content: "done" }, { type: "done", usage: { promptTokens: 1, completionTokens: 1 } }]]);
     registerAgentExtension({
       agentId: AGENT, ownerKeyOnly: false,
-      beginTurn: async () => ({ allowedToolNames: ["web_search"], dynamicParts: [], blockedToolNames: ["feishu_contacts", "feishu_send_message"] }),
+      beginTurn: async () => ({ allowedToolNames: ["web_search"], dynamicParts: [], blockedToolNames: ["web_search"] }),
     });
     const events = await drain(fake.streamAgentResponse("c1", "hi", AGENT, "u1"));
     expect((events as Array<{ type: string }>).find((event) => event.type === "tool_result"))
-      .toMatchObject({ output: "Tool not permitted: feishu_send_message", isError: true });
-    expect(JSON.stringify(calls[0])).not.toContain("Feishu");
+      .toMatchObject({ output: "Tool not permitted: web_search", isError: true });
+    expect(search).not.toHaveBeenCalled();
   });
 
   it("gives the hook what the run has spent, and stops when told to", async () => {

@@ -1,9 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { resolve } from "node:path";
-import { loadLlmConfig } from "./config.js";
-
-// repo root: this test sits at packages/server/src/config.test.ts
-const ROOT = resolve(__dirname, "../../..");
+import { loadLlmConfig, loadServiceConfig } from "./config.js";
 
 describe("loadLlmConfig", () => {
   const saved = { ...process.env };
@@ -17,21 +13,38 @@ describe("loadLlmConfig", () => {
     process.env = { ...saved };
   });
 
-  it("applies OPENAI_* and LLM_DEFAULT env overrides", async () => {
+  it("applies OPENAI_* and LLM_DEFAULT env overrides", () => {
     process.env.OPENAI_API_KEY = "sk-test";
     process.env.OPENAI_MODEL = "gpt-test";
     process.env.LLM_DEFAULT = "openai";
     process.env.OPENAI_PROTOCOL = "responses";
-    const llm = await loadLlmConfig(ROOT);
+    const llm = loadLlmConfig();
     expect(llm.default).toBe("openai");
     expect(llm.openai.apiKey).toBe("sk-test");
     expect(llm.openai.model).toBe("gpt-test");
     expect(llm.openai.protocol).toBe("responses");
   });
 
-  it("falls back to config defaults when env is unset", async () => {
-    const llm = await loadLlmConfig(ROOT);
-    expect(llm.openai.apiKey).toBe(""); // default.json keeps keys empty
-    expect(typeof llm.openai.model).toBe("string");
+  it("falls back to config defaults when env is unset", () => {
+    const llm = loadLlmConfig();
+    expect(llm.openai.apiKey).toBe("");
+    expect(llm.openai.model).toBe("gpt-4.1");
+  });
+
+  it("validates environment overrides", () => {
+    process.env.OPENAI_PROTOCOL = "invalid";
+    expect(() => loadLlmConfig()).toThrow();
+  });
+
+  it("loads the agent and model catalog without external files and disables production debug", () => {
+    process.env.NODE_ENV = "production";
+    process.env.DEBUG = "1";
+    const config = loadServiceConfig("/empty-root");
+    expect(config.debug).toBe(false);
+    expect(config.agent.systemPrompt).toContain("generate_document");
+    expect(config.agent.maxIterations).toBe(20);
+    expect(config.models.find(model => model.id === "claude-sonnet-4-20250514")?.capabilities?.maxOutputTokens).toBe(8192);
+    expect(config.modelCatalog.providerMap["doubao-seedream-5-0-pro"]).toBe("volcengine-seedream");
+    expect(config.modelCatalog.llmProtocols?.["gpt-4.1"]).toBe("responses");
   });
 });

@@ -126,8 +126,6 @@ export interface TestProviderResult {
   message: string;
 }
 
-export interface VideoPublication { copy: string; tags: string; }
-
 export interface PosterPreviewEdit {
   fields: PosterFields;
   template: PosterTemplate;
@@ -150,7 +148,6 @@ export interface ChatTurnOptions {
 export interface ConversationProject { id: string; name: string; }
 
 export interface Conversation {
-  channel?: "feishu" | null;
   project_id?: string | null;
   id: string;
   title: string;
@@ -449,7 +446,7 @@ export const api = {
       body: JSON.stringify({ afterMessageId }),
     }),
 
-  uploadFile: async (file: File, signal?: AbortSignal, purpose?: "marketing-video" | "image-compose"): Promise<UploadedAttachment> => {
+  uploadFile: async (file: File, signal?: AbortSignal, purpose?: "image-compose"): Promise<UploadedAttachment> => {
     // The file itself is the body, so the server streams it to disk instead of buffering a form.
     const res = await fetch(`${BASE}/uploads${purpose ? `?purpose=${purpose}` : ""}`, {
       method: "POST",

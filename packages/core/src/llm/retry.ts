@@ -61,7 +61,7 @@ export function isMalformedToolCallError(err: unknown): boolean {
 
 /**
  * A Python `json.loads` decode error forwarded verbatim by the gateway
- * (DeepSeek/tokenhub) when the model's generated tool-call arguments aren't
+ * (DeepSeek) when the model's generated tool-call arguments aren't
  * valid JSON, e.g. `400 Expecting ',' delimiter: line 1 column 237 (char 236)`.
  * The message carries no "tool_call"/"malformed" keyword, only the decoder's
  * `line X column Y (char Z)` position signature plus an "Expecting …" /

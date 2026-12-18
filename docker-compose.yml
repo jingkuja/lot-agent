@@ -12,8 +12,6 @@ services:
       LOT_HOST: 0.0.0.0
       PORT: "3000"
       LOT_DATA_DIR: /app/data
-      FEISHU_ENABLED: ${FEISHU_ENABLED:-1}
-      FEISHU_LONG_CONNECTION: ${FEISHU_LONG_CONNECTION:-1}
       NODE_ENV: production
       LOG_LEVEL: ${LOG_LEVEL:-info}
       globle: ${globle:-0}

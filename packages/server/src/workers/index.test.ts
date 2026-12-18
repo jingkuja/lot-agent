@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { AgentService } from "../services/agent-service.js";
-import { loadServiceConfig } from "../services/service-config.js";
+import { loadServiceConfig } from "../config.js";
 
 const root = fileURLToPath(new URL("../../../../", import.meta.url));
 
@@ -12,13 +12,13 @@ describe("in-process task handlers", () => {
   it("starts without model credentials and saves a local download in a custom data directory", async () => {
     const data = await mkdtemp(join(tmpdir(), "lot local data "));
     vi.stubEnv("LOT_DATA_DIR", data);
-    for (const key of ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "IMAGE_GEN_API_KEY", "VIDEO_GEN_API_KEY", "PUBLIC_BASE_URL"]) {
+    for (const key of ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "IMAGE_GEN_API_KEY", "VIDEO_GEN_API_KEY", "ARK_API_KEY", "PUBLIC_BASE_URL"]) {
       vi.stubEnv(key, "");
     }
     vi.stubEnv("LLM_DEFAULT", "anthropic");
     let service: AgentService | undefined;
     try {
-      const config = await loadServiceConfig(root);
+      const config = loadServiceConfig(root);
       service = new AgentService({ ...config, mcpConfigPath: join(data, "missing.json") });
       await service.init();
       const user = await service.db.upsertUserByExternalId({ externalUserId: 0, username: "local", apiKeys: [] });

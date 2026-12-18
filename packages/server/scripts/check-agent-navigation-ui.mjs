@@ -41,14 +41,13 @@ try {
     configFile: false,
     root: temp,
     esbuild: { jsx: "automatic" },
-    optimizeDeps: { include: ["react", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime", "react-dom", "react-markdown", "remark-gfm", "qrcode"] },
+    optimizeDeps: { include: ["react", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime", "react-dom", "react-markdown", "remark-gfm"] },
     resolve: {
       alias: {
         react: resolve(root, "packages/web/node_modules/react"),
         "react-dom": resolve(root, "packages/web/node_modules/react-dom"),
         "react-markdown": resolve(root, "packages/web/node_modules/react-markdown"),
         "remark-gfm": resolve(root, "packages/web/node_modules/remark-gfm"),
-        qrcode: resolve(root, "packages/web/node_modules/qrcode"),
       },
     },
     server: { host: "127.0.0.1", port: 0, fs: { allow: [root, temp] } },
@@ -152,6 +151,9 @@ try {
   await page.getByText("general 之前的回答", { exact: true }).waitFor();
 
   await page.getByLabel("更多菜单").click();
+  const menu = page.getByRole("menu");
+  assert.equal(await menu.getByRole("menuitem").count(), 1);
+  await menu.getByRole("menuitem", { name: "文件管理", exact: true }).waitFor();
   await snap("account-menu-light.png");
   await page.locator(".account-language-row .language-select").selectOption("en");
   assert.equal(await page.locator(".sidebar-new-chat-btn").textContent(), "New chat");

@@ -45,6 +45,8 @@ describe("legal documents by deployment configuration", () => {
       expect(container.textContent).toContain("更新日期：2026年8月18日");
       expect(container.textContent).not.toContain("CLOUDDATA");
       expect(container.textContent).not.toContain("香港");
+      expect(container.textContent).not.toMatch(/知识库|数字员工|订阅 Key|登录账号/);
+      if (kind === "terms") expect(container.textContent).toContain("无需登录");
       expect(container.querySelector("select")).toBeNull();
       if (kind === "privacy") expect(container.textContent).toContain("请勿上传国家秘密");
     }

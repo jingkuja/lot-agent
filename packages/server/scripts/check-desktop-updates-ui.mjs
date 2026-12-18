@@ -19,7 +19,15 @@ try {
     import {LanguageProvider} from ${JSON.stringify(resolve(root, 'packages/web/src/i18n/index.tsx'))};
     import ${JSON.stringify(resolve(root, 'packages/web/src/App.css'))};
     createRoot(document.getElementById('root')).render(<LanguageProvider><main style={{margin:100}}><InputBox /><DesktopUpdate /></main></LanguageProvider>);`);
-  vite = await createServer({ configFile: false, root: temp, esbuild: { jsx: 'automatic' }, resolve: { alias: { react: resolve(root, 'packages/web/node_modules/react'), 'react-dom': resolve(root, 'packages/web/node_modules/react-dom') } }, server: { host: '127.0.0.1', port: 0, fs: { allow: [root, temp] } } });
+  const dependencies = ["react", "react-dom"];
+  vite = await createServer({
+    configFile: false,
+    root: temp,
+    esbuild: { jsx: "automatic" },
+    optimizeDeps: { include: [...dependencies, "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime"] },
+    resolve: { alias: Object.fromEntries(dependencies.map(name => [name, resolve(root, "packages/web/node_modules", name)])) },
+    server: { host: "127.0.0.1", port: 0, fs: { allow: [root, temp] } },
+  });
   await vite.listen();
   browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
   for (const [desktop, locale, theme, platform] of [[true,'zh','light','darwin'],[true,'en','dark','win32'],[false,'en','light','darwin']]) {
@@ -33,7 +41,7 @@ try {
       window.pushUpdate = next => { state = { ...state, ...next }; subscriber(state); };
       window.installCount = 0; window.manualCount = 0;
       window.lotDesktop = {
-        platform, appVersion: '0.2.0', getToken: () => null,
+        platform, appVersion: '0.2.0',
         getUpdateState: async () => state,
         onUpdateState: cb => { subscriber = cb; return () => {}; },
         checkForUpdates: async () => { window.pushUpdate({ status:'downloading',progress:42, version:'0.2.1',manualAvailable:true }); return state; },

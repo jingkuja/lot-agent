@@ -15,16 +15,12 @@ packages/*/dist/
 packages/*/data/
 .env
 .env.local
-config/local.json
-config/*.tmp
+/config/
 .DS_Store
 *.db
 *.log
 packages/desktop/release/
-packages/miniprogram/project.private.config.json
-packages/miniprogram/miniprogram/miniprogram_npm/
 design/
-/docs/
 
 # Private knowledge originals must never be committed or served as static files.
 data/knowledge/
@@ -42,9 +38,6 @@ data/comic-drama/
 
 # Backups contain credentials/business data.
 data/backups/
-
-# WeChat DevTools local settings when importing the repository root.
-/project.private.config.json
 
 # Desktop release private keys must stay outside Git.
 *update-private*.pem

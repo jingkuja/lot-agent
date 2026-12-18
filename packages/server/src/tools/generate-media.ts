@@ -44,14 +44,14 @@ export function createMediaGenerationTools(service: AgentService, publish: (id: 
       },
       async execute(input, { userId, conversationId, runId, signal, mediaGrant }) {
         signal?.throwIfAborted();
-        if (!userId || !conversationId || !runId) return error("此工具仅支持在已登录的对话中使用", "permission");
+        if (!userId || !conversationId || !runId) return error("此工具需要有效的对话和运行记录", "permission");
         const count = mediaGrant?.[mediaType];
         if (!mediaGrant?.sourceMessageId || !count || !Number.isSafeInteger(count) || count < 1 || count > 100) {
           return error("Media submission requires explicit user authorization.", "permission");
         }
         const conversation = await service.db.getConversation(conversationId);
         const validateMedia = agentExtension(conversation?.agent_id)?.validateChatMedia;
-        if (!conversation || conversation.user_id !== userId || conversation.channel === "feishu" ||
+        if (!conversation || conversation.user_id !== userId ||
           (conversation.agent_id !== "general" && !validateMedia)) {
           return error("当前对话无法使用生成工具", "permission");
         }

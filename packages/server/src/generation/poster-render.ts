@@ -61,13 +61,6 @@ export function posterFontsAvailable(): boolean {
   return !!findFontDirectory();
 }
 
-/** Subprocesses select a font environment explicitly; never swap process globals around concurrent renders. */
-export function mediaFontEnvironment(): NodeJS.ProcessEnv {
-  const env = { ...process.env };
-  if (process.env.MEDIA_FONTCONFIG_FILE) env.FONTCONFIG_FILE = process.env.MEDIA_FONTCONFIG_FILE;
-  return env;
-}
-
 type Rgb = [number, number, number];
 interface Rect { left: number; top: number; width: number; height: number }
 interface Picture { data: Buffer; width: number; height: number }

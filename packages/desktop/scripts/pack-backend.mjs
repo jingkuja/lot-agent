@@ -51,9 +51,6 @@ export async function afterPack(context) {
     };
     await cp(join(stage, "node_modules"), join(runtime, "node_modules"), copyOptions);
     await cp(join(stage, "packages/server"), join(runtime, "packages/server"), copyOptions);
-    // Do not embed a developer's credentials, MCP commands, or local configuration.
-    await mkdir(join(runtime, "config"), { recursive: true });
-    await writeFile(join(runtime, "config/mcp-servers.json"), '{"servers":[]}\n');
     await access(join(runtime, "packages/server/dist/index.js"));
     await access(join(runtime, "packages/server/dist/workers/pdf-parser.js"));
     await access(join(runtime, "packages/server/node_modules/@lot-agent/core/dist/index.js"));
