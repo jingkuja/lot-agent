@@ -1,38 +1,29 @@
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DB } from "./database.js";
 
-function fakeDb(rowCount: number) {
-  const db = Object.create(DB.prototype) as DB;
-  const query = vi.fn(async (_sql: string, _params: any[]) => ({ rows: [], rowCount }));
-  // @ts-expect-error inject a fake pool
-  db.pool = { query };
-  return { db, query };
-}
-
-/**
- * #17: the boundary message's seq subquery must be scoped to the same
- * conversation — otherwise a messageId from a different conversation lets a
- * caller smuggle in that conversation's ordering as the deletion boundary.
- * (#20: the boundary itself moved from created_at to seq for stable ordering.)
- */
 describe("deleteMessagesFromAndAfter", () => {
-  it("scopes the boundary subquery to the same conversation", async () => {
-    const { db, query } = fakeDb(3);
-    await db.deleteMessagesFromAndAfter("c1", "m1");
-    const [sql, params] = query.mock.calls[0];
-    expect(sql).toMatch(/SELECT seq FROM messages WHERE id = \$2 AND conversation_id = \$1/);
-    expect(params).toEqual(["c1", "m1"]);
-    expect(sql).toContain("- 'contextSummary'");
-    expect(sql).toContain("EXISTS (SELECT 1 FROM deleted)");
+  let db: DB;
+  beforeEach(async () => {
+    db = new DB({ path: ":memory:" });
+    await db.migrate();
+    for (const id of ["a", "b"]) {
+      await db.createConversation(id, id);
+      await db.addMessage(id, id, "user", "first");
+    }
+    await db.addMessage("last", "a", "user", "last", { mediaHold: { sourceMessageId: "last" } });
+    await db.addMessage("reply", "a", "assistant", "answer");
+    await db.mergeConversationMetadata("a", { contextSummary: {}, keep: true });
+  });
+  afterEach(() => db.close());
+
+  it("rejects a different conversation, older turn, or non-user message as a boundary", async () => {
+    for (const id of ["b", "a", "reply"]) expect(await db.deleteMessagesFromAndAfter("a", id)).toBe(false);
+    expect(await db.getMessages("a")).toHaveLength(3);
   });
 
-  it("returns true when the boundary message existed (rows deleted)", async () => {
-    const { db } = fakeDb(3);
-    await expect(db.deleteMessagesFromAndAfter("c1", "m1")).resolves.toBe(true);
-  });
-
-  it("returns false when the boundary message doesn't belong to this conversation", async () => {
-    const { db } = fakeDb(0);
-    await expect(db.deleteMessagesFromAndAfter("c1", "other-convo-msg")).resolves.toBe(false);
+  it("removes only the last turn, its hold and the stale summary", async () => {
+    expect(await db.deleteMessagesFromAndAfter("a", "last")).toBe(true);
+    expect((await db.getMessages("a")).map(m => m.id)).toEqual(["a"]);
+    expect((await db.getConversation("a"))?.metadata).toEqual({ keep: true });
   });
 });

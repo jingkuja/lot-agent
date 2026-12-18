@@ -23,6 +23,7 @@ function makeService(debug: boolean, llmApiKey = ""): AgentService {
     models: [],
     modelCatalog,
     debug,
+    db: { path: ":memory:" },
     agent: {},
     mcpConfigPath: "",
     skillsDir: "",

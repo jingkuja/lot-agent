@@ -412,7 +412,7 @@ async function fetchWebText(input: unknown, context: ToolContext, extractPdfText
       }
     }
 
-    // PostgreSQL text and JSONB reject NUL, and JSONB also rejects unpaired surrogates.
+    // Normalize NUL and unpaired surrogates before storing tool output or truncating it.
     text = text.replace(/\0/g, "").replace(/[\uD800-\uDFFF]/gu, "\uFFFD");
     if (text.length > maxChars) {
       const prefix = text.slice(0, maxChars).replace(/[\uD800-\uDBFF]$/u, "");

@@ -12,12 +12,14 @@ interface Run {
   operation?: { id: string; controller: AbortController };
   baseUrl: string;
   token: string;
+  localToken?: string;
   attached: boolean;
 }
 export interface ToolHostContext {
   getWindow(): BrowserWindow | null;
   getServerUrl(): string | null;
   getToken?: () => string | null;
+  getLocalToken?: () => string | undefined;
   getRendererOrigin(): string;
 }
 
@@ -82,6 +84,7 @@ export class DesktopToolHost {
       method,
       redirect: "error",
       headers: {
+        ...(run.localToken ? { "X-Lot-Local-Token": run.localToken } : {}),
         ...(run.token ? { Authorization: `Bearer ${run.token}` } : {}),
         "Content-Type": "application/json",
         "X-Lot-Desktop-Capability": run.capability,
@@ -100,7 +103,9 @@ export class DesktopToolHost {
     const token = this.ctx.getToken?.() ?? "";
     const baseUrl = this.ctx.getServerUrl();
     if (!baseUrl) throw new Error("Configure the desktop server first");
-    const run: Run = { capability: "", controller: new AbortController(), token, baseUrl, attached: false };
+    const run: Run = {
+      capability: "", controller: new AbortController(), token, baseUrl, attached: false, localToken: this.ctx.getLocalToken?.(),
+    };
     this.preparing.add(id);
     try {
       const shell = await findLocalShell();
@@ -127,7 +132,13 @@ export class DesktopToolHost {
     run.controller.abort();
     // Best effort revocation; no retry and no credentials follow redirects.
     void fetch(`${run.baseUrl}/api/conversations/${encodeURIComponent(id)}/desktop-tools/session`, {
-      method: "DELETE", redirect: "error", headers: { Authorization: `Bearer ${run.token}`, "X-Lot-Desktop-Capability": run.capability }, signal: AbortSignal.timeout(5000),
+      method: "DELETE", redirect: "error",
+      headers: {
+        ...(run.localToken ? { "X-Lot-Local-Token": run.localToken } : {}),
+        ...(run.token ? { Authorization: `Bearer ${run.token}` } : {}),
+        "X-Lot-Desktop-Capability": run.capability,
+      },
+      signal: AbortSignal.timeout(5000),
     }).catch(() => {});
   }
   private async poll(id: string, root: string, run: Run) {

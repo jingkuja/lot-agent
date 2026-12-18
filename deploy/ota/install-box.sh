@@ -6,7 +6,7 @@
 #
 # 前置：
 #   - 已装 Docker + docker compose（命令 `docker compose version` 可用）
-#   - /opt/lot-agent 下已有 docker-compose.yml、.env（含密码与 APP_TAG/WEB_TAG）
+#   - /opt/lot-agent 下已有 docker-compose.yml、.env（含 APP_TAG/WEB_TAG）
 #   - 已准备 /opt/lot-agent/box.env（由 box.env.example 复制并填好）
 #   - 已准备 /opt/lot-agent/ota/frpc.toml（由模板复制并填好 serverAddr/token/remotePort）
 # ─────────────────────────────────────────────────────────────
@@ -47,8 +47,8 @@ echo "==> 4/7 校验必备配置"
 # tag 参数化 override 就位
 [ -f "$APP_DIR/docker-compose.override.yml" ] || cp -f "$SELF_DIR/docker-compose.override.yml" "$APP_DIR/"
 # .env 必须含 APP_TAG/WEB_TAG（updater 据此切版/回滚）
-grep -qE '^APP_TAG=' "$APP_DIR/.env" || echo "APP_TAG=1.0" >> "$APP_DIR/.env"
-grep -qE '^WEB_TAG=' "$APP_DIR/.env" || echo "WEB_TAG=1.0" >> "$APP_DIR/.env"
+grep -qE '^APP_TAG=' "$APP_DIR/.env" || echo "APP_TAG=local" >> "$APP_DIR/.env"
+grep -qE '^WEB_TAG=' "$APP_DIR/.env" || echo "WEB_TAG=local" >> "$APP_DIR/.env"
 
 echo "==> 5/7 安装 frpc 二进制（如缺）"
 if ! command -v frpc >/dev/null && [ ! -x /usr/local/bin/frpc ]; then

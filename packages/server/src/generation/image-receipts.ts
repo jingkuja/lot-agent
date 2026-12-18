@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Pool } from "pg";
+import type { SqliteDatabase } from "../db/sqlite.js";
 import type {
   ImageCallReceipt, ImageCallStore, ImageGenerationProvider, ImageGenerationRequest, GenerationCallOptions, CreateResult, PollResult,
 } from "@lot-agent/core";
@@ -73,9 +73,9 @@ export class DurableImageProvider implements ImageGenerationProvider {
 }
 
 const LOCAL = /^image-receipt:\/\/([0-9a-f-]{36})\/(\d+)\/(\d+(?:-[0-9a-f]{64})?)$/;
-export class PgImageCallStore implements ImageCallStore {
+export class SqliteImageCallStore implements ImageCallStore {
   private claimId = randomUUID();
-  constructor(private pool: Pool, private root: string, private owner: string, private taskId: string) {}
+  constructor(private pool: SqliteDatabase, private root: string, private owner: string, private taskId: string) {}
   async claim(slot: number, fingerprint: string) {
     const result = await this.pool.query(`INSERT INTO image_call_receipts(task_id,user_id,slot,fingerprint,claim_id,state)
       SELECT id,user_id,$3,$4,$5,'submitting' FROM tasks WHERE id=$1 AND user_id=$2 AND status='running'
@@ -85,7 +85,8 @@ export class PgImageCallStore implements ImageCallStore {
   async get(slot: number): Promise<ImageCallReceipt | null> {
     const { rows } = await this.pool.query(`SELECT state,fingerprint,vendor_id AS "vendorId",gateway_request_id AS "gatewayRequestId",result,error
       FROM image_call_receipts WHERE task_id=$1 AND user_id=$2 AND slot=$3`, [this.taskId, this.owner, slot]);
-    return rows[0] ?? null;
+    const row = rows[0];
+    return row ? { ...row, result: row.result ? JSON.parse(row.result) : undefined } : null;
   }
   async save(slot: number, receipt: ImageCallReceipt) {
     let result = receipt.result;
@@ -109,10 +110,11 @@ export class PgImageCallStore implements ImageCallStore {
       }
       result = { ...result, url: urls[0], urls };
     }
-    const saved = await this.pool.query(`UPDATE image_call_receipts SET state=$4,vendor_id=$5,result=$6,error=$7,gateway_request_id=$10,updated_at=now()
+    const saved = await this.pool.query(`UPDATE image_call_receipts SET state=$4,vendor_id=$5,result=$6,error=$7,gateway_request_id=$10,
+      updated_at=now()
       WHERE task_id=$1 AND user_id=$2 AND slot=$3 AND fingerprint=$8
       AND ((claim_id=$9 AND state='submitting') OR (state='submitted' AND $4='completed')) RETURNING task_id`,
-    [this.taskId, this.owner, slot, receipt.state, receipt.vendorId ?? null, result ?? null, receipt.error ?? null,
+    [this.taskId, this.owner, slot, receipt.state, receipt.vendorId ?? null, result ? JSON.stringify(result) : null, receipt.error ?? null,
       receipt.fingerprint, this.claimId, receipt.gatewayRequestId ?? null]);
     if (!saved.rowCount) {
       const current = await this.get(slot);
@@ -125,7 +127,8 @@ export class PgImageCallStore implements ImageCallStore {
     const [, task, slot, index] = parts;
     const { rows } = await this.pool.query(`SELECT result FROM image_call_receipts WHERE task_id=$1 AND user_id=$2 AND slot=$3`,
       [task, this.owner, Number(slot)]);
-    if (!rows[0]?.result?.urls?.includes(url)) throw new Error("Image receipt not found");
+    const result: PollResult | undefined = rows[0]?.result ? JSON.parse(rows[0].result) : undefined;
+    if (!result?.urls?.includes(url)) throw new Error("Image receipt not found");
     const file = join(this.root, task, slot, index);
     return { body: await readFile(file), mime: await readFile(`${file}.mime`, "utf8") };
   }

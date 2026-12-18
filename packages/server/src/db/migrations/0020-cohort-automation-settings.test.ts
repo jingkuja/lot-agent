@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { migrations } from "./index.js";
+import { migrations } from "./legacy.js";
 import { cohortAutomationSettings } from "./0020-cohort-automation-settings.js";
 
 describe("cohort automation settings migration", () => {

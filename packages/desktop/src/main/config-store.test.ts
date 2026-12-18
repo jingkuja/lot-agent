@@ -84,15 +84,16 @@ describe("readConfig / writeConfig", () => {
 });
 
 describe("desktop server selection", () => {
-  it("launches a fresh packaged install against todoucloud without setup", () => {
-    expect(resolveServerUrl({ argv: [], config: {}, isDev: false })).toBe("https://todoucloud.com");
-    expect(resolveServerUrl({ argv: [], config: {}, isDev: true })).toBe("http://localhost:3000");
+  it("uses the embedded backend by default and ignores legacy remote origins", () => {
+    expect(resolveServerUrl({ argv: [], config: {} })).toBeNull();
+    expect(resolveServerUrl({ argv: [], config: { serverUrl: "https://todoucloud.com" } })).toBeNull();
+    expect(resolveServerUrl({ argv: ["--local"], config: { remote: true, serverUrl: "https://saved.example" } })).toBeNull();
   });
   it("uses command-line > saved config > bundled default", () => {
-    const options = { argv: [], config: {}, isDev: false, bundledDefault: "https://bundled.example" };
+    const options = { argv: [], config: {}, bundledDefault: "https://bundled.example" };
     expect(resolveServerUrl(options)).toBe("https://bundled.example");
-    expect(resolveServerUrl({ ...options, config: { serverUrl: "https://saved.example" } })).toBe("https://saved.example");
-    expect(resolveServerUrl({ ...options, config: { serverUrl: "https://saved.example" }, argv: ["app", "--server-url", "https://launch.example/"] })).toBe("https://launch.example");
+    expect(resolveServerUrl({ ...options, config: { remote: true, serverUrl: "https://saved.example" } })).toBe("https://saved.example");
+    expect(resolveServerUrl({ ...options, config: { remote: true, serverUrl: "https://saved.example" }, argv: ["app", "--server-url", "https://launch.example/"] })).toBe("https://launch.example");
     expect(serverUrlArgument(["--server-url=https://launch.example/"])).toBe("https://launch.example");
   });
   it("rejects incomplete, duplicated or unsafe command arguments", () => {
@@ -102,7 +103,7 @@ describe("desktop server selection", () => {
     expect(serverUrlArgument(["--some-electron-flag"])).toBeUndefined();
   });
   it("falls back safely for malformed saved settings", () => {
-    expect(resolveServerUrl({ argv: [], config: { serverUrl: "ftp://bad" }, isDev: false })).toBe("https://todoucloud.com");
+    expect(resolveServerUrl({ argv: [], config: { remote: true, serverUrl: "ftp://bad" } })).toBeNull();
   });
   it("never sends a session token to a newly selected server", () => {
     expect(tokenMatchesServer({}, "https://todoucloud.com")).toBe(false);

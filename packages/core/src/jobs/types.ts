@@ -24,7 +24,7 @@ export interface JobRecord<I = unknown, O = unknown> {
 
 /** Options controlling how a job is scheduled and retried. */
 export interface EnqueueOpts {
-  /** Higher runs first when the backend supports it (BullMQ). */
+  /** Higher runs first when the backend supports it. */
   priority?: number;
   /** Defer execution by this many ms (the basis for scheduled publishing). */
   delayMs?: number;

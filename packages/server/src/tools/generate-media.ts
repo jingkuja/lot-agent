@@ -108,7 +108,7 @@ export function createMediaGenerationTools(service: AgentService, publish: (id: 
         const committed = await service.db.createChatGeneration({
           approval,
           taskId, messageId, conversationId, userId, runId, agentId: conversation.agent_id, type, model, job, metadata,
-        });
+        }, signal);
         if (!committed) return error("对话已停止，未提交生成任务", "permission");
         if (committed !== true) {
           const { status, taskId: priorId } = committed;
@@ -118,8 +118,8 @@ export function createMediaGenerationTools(service: AgentService, publish: (id: 
           }
           return { delivery: "receipt", content: JSON.stringify({ status: "existing", taskId: priorId, mediaType }) };
         }
+        // COMMIT is the acceptance boundary. A later stream disconnect must not undo a queued task.
         try {
-          signal?.throwIfAborted();
           await publish(taskId, type);
         } catch {
           if (await service.db.failUnpublishedChatGeneration(taskId, messageId, GENERATION_QUEUE_FAILED)) {

@@ -45,7 +45,7 @@ export class FeishuService {
         interval:grant.interval,poll_after:now+grant.interval*1000,attempts:0 };
       await store.saveSetup(setup);
       return this.view(setup);
-    });
+    }, { remote: true });
   }
   async poll(userId: string, id: string) {
     // Only an authenticated owner can poll. Device codes and app secrets never leave the server.
@@ -100,7 +100,7 @@ export class FeishuService {
       s.data = this.secrets.seal(JSON.stringify(data));
       await store.saveSetup(s);
       return { view:this.view(s) };
-    });
+    }, { remote: true });
     if (result.challenge) {
       const { code,connection,id:setupId } = result.challenge;
       // Persisted challenge BEFORE the single external write. Polling never re-sends it.
@@ -165,7 +165,7 @@ export class FeishuService {
       try { token = await this.access(store, c); } catch { return { error: new FeishuError("auth") }; }
       if (!c.scopes.includes("contact:user:search")) return { error: new FeishuError("contact_permission") };
       return { token, client: this.connectionClient(c), revision: c.revision };
-    });
+    }, { remote: true });
     if (staged.error) throw staged.error;
     signal?.throwIfAborted();
     const result = await staged.client!.searchContacts(staged.token!, input, signal);
@@ -236,7 +236,7 @@ export class FeishuService {
       if (signal?.aborted) return { error: new Error("Feishu send cancelled") };
       await store.saveSend({ request_id: input.requestId, fingerprint, status: "sending", message_id: null });
       return { token, target, client: this.connectionClient(c) };
-    });
+    }, { remote: true });
     if (staged.error) throw staged.error;
     if (staged.messageId) return { messageId: staged.messageId, identity };
     // The intent is COMMITTED before the external write; interrupted sends are never replayed.

@@ -60,7 +60,8 @@ export interface FeishuInboxJob {
 }
 
 export interface FeishuRepository {
-  withUser<T>(userId: string, work: (store: FeishuUserStore) => Promise<T>): Promise<T>;
+  /** Remote calls still serialize by user, but cannot hold a database transaction across the network. */
+  withUser<T>(userId: string, work: (store: FeishuUserStore) => Promise<T>, options?: { remote?: boolean }): Promise<T>;
   findSender(appId: string, tenantKey: string, openId: string): Promise<FeishuConnection | null>;
   contacts(userId: string): Promise<Array<{ alias: string; open_id: string }>>;
   saveContact(userId: string, alias: string, openId: string): Promise<void>;

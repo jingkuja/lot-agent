@@ -30,6 +30,32 @@ describe("desktop platform scripts", () => {
     expect(JSON.parse(result.stdout.trim())).toEqual({ dev: "1", args, cwd: fixture });
   });
 
+  it("builds and embeds the server without setting a default cloud address", async () => {
+    const { readFileSync } = await import("node:fs");
+    const packer = join(fixture, "scripts", "pack.mjs");
+    copyFileSync(new URL("./pack.mjs", import.meta.url), packer);
+    const runner = join(fixture, "pnpm.cjs");
+    const capture = join(fixture, "commands.jsonl");
+    writeFileSync(runner, `
+      require("node:fs").appendFileSync(process.env.TEST_CAPTURE, JSON.stringify({
+        address: process.env.LOT_DESKTOP_DEFAULT_SERVER_URL, command: process.argv.slice(2),
+      }) + "\\n");
+    `);
+    const result = spawnSync(process.execPath, [packer, "--dir"], {
+      encoding: "utf8", env: { PATH: process.env.PATH, npm_execpath: runner, TEST_CAPTURE: capture },
+    });
+    expect(result.status).toBe(0);
+    const calls = readFileSync(capture, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    expect(calls.map(call => call.command)).toEqual([
+      ["--filter", "@lot-agent/core", "run", "build"],
+      ["--filter", "@lot-agent/server", "run", "build"],
+      ["--filter", "@lot-agent/web", "run", "build"],
+      ["run", "build"],
+      ["exec", "electron-builder", "--dir"],
+    ]);
+    expect(calls.every(call => call.address === "")).toBe(true);
+  });
+
   it("cleans only package build outputs even when started from another directory", () => {
     copyFileSync(new URL("./clean.mjs", import.meta.url), join(fixture, "scripts", "clean.mjs"));
     for (const directory of ["dist", "release", "keep"]) {

@@ -6,7 +6,7 @@
 #       → 改 .env 切 tag → compose up app → 健康检查 → 成败/回滚 → 上报。
 #
 # 关键不变量：
-#   - data 容器(postgres/redis)全程不动；只重建 server/worker/web。
+#   - 仅重建 server 和 web，保留 app_data 卷。
 #   - 旧镜像保留(供回滚)；更新成功后才按 KEEP_VERSIONS 清理。
 #   - 任何失败都不让盒子停在坏状态：要么旧版继续跑，要么回滚回旧版。
 #
@@ -34,7 +34,7 @@ KEEP_VERSIONS="${KEEP_VERSIONS:-2}"
 WEB_PORT="${WEB_PORT:-80}"
 MIN_FREE_MB="${MIN_FREE_MB:-2048}"   # 下载前要求的额外磁盘余量
 
-APP_SVCS="server worker web"          # 只重建这些 app 服务
+APP_SVCS="server web"          # 只重建这些 app 服务
 
 log()  { echo "[$(date -u +%FT%TZ)] $*" >&2; }
 die()  { log "ERROR: $*"; }
@@ -87,15 +87,13 @@ set_tag() { # APP_TAG / WEB_TAG = value
   fi
 }
 
-# ── 健康检查（server 内置 HEALTHCHECK + web /healthz + worker running）──
+# ── 健康检查（server 内置 HEALTHCHECK + web /healthz）──
 health_ok() {
   local deadline=$(( $(date +%s) + HEALTH_TIMEOUT ))
   while [ "$(date +%s)" -lt "$deadline" ]; do
-    local scid wcid ok=1
+    local scid ok=1
     scid="$($COMPOSE ps -q server 2>/dev/null)"
-    wcid="$($COMPOSE ps -q worker 2>/dev/null)"
     [ -n "$scid" ] && [ "$(docker inspect -f '{{.State.Health.Status}}' "$scid" 2>/dev/null)" = "healthy" ] || ok=0
-    [ -n "$wcid" ] && [ "$(docker inspect -f '{{.State.Running}}' "$wcid" 2>/dev/null)" = "true" ] || ok=0
     curl -fsS --max-time 5 "http://127.0.0.1:${WEB_PORT}/healthz" >/dev/null 2>&1 || ok=0
     [ "$ok" = 1 ] && return 0
     sleep 3
@@ -181,7 +179,7 @@ fi
 set_tag APP_TAG "$TARGET"
 set_tag WEB_TAG "$TARGET"
 log "compose up -d $APP_SVCS（切到 $TARGET）"
-$COMPOSE up -d $APP_SVCS || log "compose up 报错，进入健康检查/回滚判定"
+$COMPOSE up -d --no-build $APP_SVCS || log "compose up 报错，进入健康检查/回滚判定"
 
 # ── g. 健康检查 ──────────────────────────────────────────────
 if health_ok; then
@@ -200,7 +198,7 @@ die "新版本 $TARGET 健康检查失败，回滚到 $PREV"
 set_tag APP_TAG "$PREV"
 set_tag WEB_TAG "$PREV"
 [ -f "$APP_DIR/docker-compose.yml.prev" ] && mv -f "$APP_DIR/docker-compose.yml.prev" "$APP_DIR/docker-compose.yml"
-$COMPOSE up -d $APP_SVCS || log "回滚 compose up 报错"
+$COMPOSE up -d --no-build $APP_SVCS || log "回滚 compose up 报错"
 if health_ok; then
   log "回滚成功，$PREV 恢复运行"
   write_state "$PREV" "$PREV" rolled_back "health_failed_on_$TARGET"

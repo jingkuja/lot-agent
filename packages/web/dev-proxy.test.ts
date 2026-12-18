@@ -31,7 +31,7 @@ describe("development API proxy routing", () => {
     const f = await proxy("development");
     const read = vi.spyOn(fs, "readFileSync").mockReturnValue('{"serverUrl":"https://old.example"}');
     f.send();
-    expect(String(f.local.mock.calls[0][0])).toBe("http://localhost:3000/api/conversations");
+    expect(String(f.local.mock.calls[0][0])).toBe("http://127.0.0.1:3000/api/conversations");
     expect(read).not.toHaveBeenCalled();
     expect(f.remote).not.toHaveBeenCalled();
   });
@@ -52,6 +52,6 @@ describe("development API proxy routing", () => {
     const f = await proxy("desktop");
     vi.spyOn(fs, "readFileSync").mockImplementation(() => { throw new Error("ENOENT"); });
     f.send();
-    expect(String(f.local.mock.calls[0][0])).toBe("http://localhost:3000/api/conversations");
+    expect(String(f.local.mock.calls[0][0])).toBe("http://127.0.0.1:3000/api/conversations");
   });
 });

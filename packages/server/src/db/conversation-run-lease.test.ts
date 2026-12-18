@@ -1,50 +1,32 @@
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DB } from "./database.js";
 
-function fakeDb(rowCount: number) {
-  const db = Object.create(DB.prototype) as DB;
-  const query = vi.fn(async (_sql: string, _params: any[]) => ({ rows: [], rowCount }));
-  // @ts-expect-error inject a fake pool
-  db.pool = { query };
-  return { db, query };
-}
+describe("conversation run leases", () => {
+  let db: DB;
+  beforeEach(async () => {
+    db = new DB({ path: ":memory:" });
+    await db.migrate();
+    await db.createConversation("c1", "test");
+  });
+  afterEach(() => db.close());
 
-/**
- * Report #20 (concurrency half) / architecture #10: conversation run lease
- * CAS. These tests pin down the SQL shape (claim only succeeds when idle or
- * stale; release only clears a matching runId — fencing) the same way
- * regenerate-boundary.test.ts pins the seq-boundary SQL.
- */
-describe("claimConversationRun", () => {
-  it("CASes on idle-or-stale and stamps the new runId + now()", async () => {
-    const { db, query } = fakeDb(1);
-    await db.claimConversationRun("c1", "run-1", 600_000);
-    const [sql, params] = query.mock.calls[0];
-    expect(sql).toMatch(/UPDATE conversations/);
-    expect(sql).toMatch(/SET active_run_id = \$2, run_started_at = now\(\)/);
-    expect(sql).toMatch(/WHERE id = \$1/);
-    expect(sql).toMatch(/active_run_id IS NULL OR run_started_at < now\(\) - make_interval\(secs => \$3::double precision \/ 1000\.0\)/);
-    expect(params).toEqual(["c1", "run-1", 600_000]);
+  it("allows one owner, fences a stale writer, and preserves a new lease on late release", async () => {
+    expect(await Promise.all(["a", "b"].map(id => db.claimConversationRun("c1", id, 60_000)))).toEqual([true, false]);
+    await db.pool.query("UPDATE conversations SET run_started_at='2020-01-01T00:00:00.000Z'");
+    expect(await db.claimConversationRun("c1", "b", 60_000)).toBe(true);
+    await db.releaseConversationRun("c1", "a");
+    expect(await db.renewConversationRun("c1", "b")).toBe(true);
+    await expect(db.addMessage("lost", "c1", "user", "bad", { runId: "a" })).rejects.toThrow("lease");
+    await db.releaseConversationRun("c1", "b");
+    expect(await db.claimConversationRun("c1", "c", 60_000)).toBe(true);
+    expect(await db.claimConversationRun("missing", "c", 60_000)).toBe(false);
   });
 
-  it("returns true when it won the claim (rowCount > 0)", async () => {
-    const { db } = fakeDb(1);
-    await expect(db.claimConversationRun("c1", "run-1", 600_000)).resolves.toBe(true);
-  });
-
-  it("returns false when it lost the claim (rowCount 0 — another run holds a fresh lease)", async () => {
-    const { db } = fakeDb(0);
-    await expect(db.claimConversationRun("c1", "run-1", 600_000)).resolves.toBe(false);
-  });
-});
-
-describe("releaseConversationRun", () => {
-  it("clears active_run_id/run_started_at scoped to id AND the caller's own runId (fencing)", async () => {
-    const { db, query } = fakeDb(1);
-    await db.releaseConversationRun("c1", "run-1");
-    const [sql, params] = query.mock.calls[0];
-    expect(sql).toMatch(/UPDATE conversations SET active_run_id = NULL, run_started_at = NULL/);
-    expect(sql).toMatch(/WHERE id = \$1 AND active_run_id = \$2/);
-    expect(params).toEqual(["c1", "run-1"]);
+  it("rolls back sequence allocation and media holds when message insertion fails", async () => {
+    await db.addMessage("m", "c1", "user", "one");
+    await expect(db.addMessage("m", "c1", "user", "two", { mediaHold: { sourceMessageId: "m" } })).rejects.toThrow("UNIQUE");
+    await Promise.all(Array.from({ length: 10 }, (_, i) => db.addMessage(String(i), "c1", "assistant", String(i))));
+    expect((await db.getConversation("c1"))?.metadata).toEqual({});
+    expect((await db.getMessages("c1")).map(m => m.seq)).toEqual([1,2,3,4,5,6,7,8,9,10,11]);
   });
 });

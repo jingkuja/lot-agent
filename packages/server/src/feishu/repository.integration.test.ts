@@ -1,61 +1,78 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { DB } from "../db/database.js";
-import { migrations } from "../db/migrations/index.js";
-import { runMigrations } from "../db/migration-runner.js";
-import { SecretBox } from "../auth/secret-box.js";
-import { PgFeishuRepository } from "./repository.js";
+import { SqliteFeishuRepository } from "./repository.js";
 import type { FeishuConnection, FeishuInboxJob } from "@lot-agent/core";
 
-// Explicit opt-in; never use DATABASE_URL or the application's configured database.
-const testUrl = process.env.FEISHU_TEST_DATABASE_URL;
-describe.skipIf(!testUrl)("Feishu PostgreSQL migration and queue integration", () => {
-  let db: DB, repo: PgFeishuRepository;
-  const oldA=randomUUID(), oldB=randomUUID(), ua=randomUUID(), ub=randomUUID(), ra=randomUUID(), rb=randomUUID();
-  const revision=randomUUID();
-  const job=(user: string,text="hello"): FeishuInboxJob => ({ user_id:user,revision,text,chat_id:"oc_test",message_id:`om_${randomUUID()}` });
-  const bind=async (user: string) => repo.withUser(user, async store => {
-    const c: FeishuConnection={ user_id:user,app_id:`cli_${user}`,app_secret:"encrypted-fixture",open_id:`ou_${user}`,tenant_key:"tenant",name:user,access_token:"encrypted",refresh_token:"encrypted",expires_at:Date.now()+3600_000,scopes:[],revision };
-    await store.saveConnection(c); return store.conversation();
+describe("Feishu SQLite migration and queue integration", () => {
+  let db: DB, repo: SqliteFeishuRepository;
+  const revision = randomUUID();
+  const job = (user: string, text = "hello"): FeishuInboxJob => ({
+    user_id: user, revision, text, chat_id: "oc_test", message_id: `om_${randomUUID()}`,
+  });
+  const bind = async (user: string) => repo.withUser(user, async store => {
+    const c: FeishuConnection = {
+      user_id: user, app_id: `cli_${user}`, app_secret: "encrypted-fixture", open_id: `ou_${user}`, tenant_key: "tenant", name: user,
+      access_token: "encrypted", refresh_token: "encrypted", expires_at: Date.now() + 3600_000, scopes: ["contact:user:search"], revision,
+    };
+    await store.saveConnection(c);
+    return store.conversation();
   });
   beforeAll(async () => {
-    const url=new URL(testUrl!);
-    if (!/^\/lot_feishu_review_test_[a-z0-9_]+$/.test(url.pathname)) throw new Error("Requires a dedicated lot_feishu_review_test_* database");
-    db=new DB({ host:url.hostname,port:Number(url.port || 5432),user:decodeURIComponent(url.username),password:decodeURIComponent(url.password),database:url.pathname.slice(1) },new SecretBox(undefined));
-    repo=new PgFeishuRepository(db.pool);
-    const { rows }=await db.pool.query("SELECT to_regclass('public.conversations') AS existing");
-    if (rows[0].existing) throw new Error("Test database must be empty; refusing to modify existing data");
-    await runMigrations(db.pool,migrations.filter(m => m.version<=37));
-    for (const [id,messageId,at] of [[oldA,"om_old_a","2026-01-01"],[oldB,"om_old_b","2026-01-03"]]) {
-      await db.pool.query(`INSERT INTO conversations(id,user_id,agent_id,title,metadata,created_at,next_seq)
-        VALUES($1,'legacy','general','飞书任务',$2::jsonb,$3,2)`,[id,JSON.stringify({ source:"feishu",messageId }),at]);
-    }
-    for (const [id,cid,role,content,seq] of [[ua,oldA,"user","same task",1],[ra,oldA,"assistant","answer A",2],[ub,oldB,"user","same task",1],[rb,oldB,"assistant","answer B",2]]) {
-      // Deliberately identical timestamps: original seq must preserve user/assistant order.
-      await db.pool.query("INSERT INTO messages(id,conversation_id,role,content,seq,created_at) VALUES($1,$2,$3,$4,$5,'2026-01-01')",[id,cid,role,content,seq]);
-    }
-    for (const [id,text,at] of [["om_old_a","same task","2026-01-01"],["om_old_cmd","/help","2026-01-02"],["om_old_b","same task","2026-01-03"]]) {
-      await db.pool.query("INSERT INTO feishu_inbox(message_id,user_id,revision,text,chat_id,status,created_at) VALUES($1,'legacy',$2,$3,'oc_test','completed',$4)",[id,revision,text,at]);
-    }
-    await db.pool.query("INSERT INTO agent_runs(id,conversation_id,user_id,source_message_id,goal,status) VALUES($1,$2,'legacy',$3,'same task','completed')",[randomUUID(),oldB,ub]);
-  },30_000);
-  afterAll(async () => { await db?.pool.end(); });
-
-  it("merges old chats and commands without confusing identical tasks or losing run references",async () => {
-    await runMigrations(db.pool,migrations);
-    await runMigrations(db.pool,migrations); // Startup retry is safe.
-    const list=await db.listConversations("legacy");
-    expect(list).toHaveLength(1); expect(list[0]).toMatchObject({ id:oldA,channel:"feishu",agent_id:"general",title:"飞书" });
-    const messages=await db.getMessages(oldA);
-    expect(messages.map(m => m.role)).toEqual(["user","assistant","user","assistant","user","assistant"]);
-    expect(messages.map(m => m.seq)).toEqual([1,2,3,4,5,6]);
-    expect(messages[0].id).toBe(ua); expect(messages[1].id).toBe(ra);
-    expect(messages[4].id).toBe(ub); expect(messages[5].id).toBe(rb);
-    expect(messages[3].content).toContain("原版本未保存结果");
-    const { rows }=await db.pool.query("SELECT message_id,user_message_id,result_message_id FROM feishu_inbox WHERE user_id='legacy' ORDER BY message_id");
-    expect(rows.find(r => r.message_id==="om_old_b")).toMatchObject({ user_message_id:ub,result_message_id:rb });
-    expect((await db.pool.query("SELECT conversation_id FROM agent_runs WHERE source_message_id=$1",[ub])).rows[0].conversation_id).toBe(oldA);
+    db = new DB({ path: ":memory:" });
+    await db.migrate();
+    repo = new SqliteFeishuRepository(db.pool);
   });
+  afterAll(async () => { await db?.close(); });
+
+  it("retains connections and ordered messages across startup, including duplicate text", async () => {
+    const cid = await bind("restart");
+    const jobs = [job("restart", "same task"), job("restart", "/help"), job("restart", "same task")];
+    for (const message of jobs) {
+      await repo.enqueue(message);
+      const running = (await repo.claim())!;
+      expect(await repo.active(running)).toBe(true);
+      await repo.recordResult(running, message.message_id, "completed");
+      await repo.finish(running.message_id, "completed");
+    }
+    await db.migrate();
+    const reopened = new SqliteFeishuRepository(db.pool);
+    expect(await reopened.findSender("cli_restart", "tenant", "ou_restart")).toMatchObject({ scopes: ["contact:user:search"] });
+    expect(await reopened.connections()).toContainEqual(expect.objectContaining({ user_id: "restart", scopes: ["contact:user:search"] }));
+    expect(await reopened.withUser("restart", store => store.conversation())).toBe(cid);
+    const messages = await db.getMessages(cid);
+    expect(messages.map(m => m.content)).toEqual(jobs.flatMap(j => [j.text, j.message_id]));
+    expect(messages.map(m => m.seq)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(await reopened.enqueue(jobs[0])).toBe(false);
+  });
+
+  it("serializes credential changes without holding SQLite during a network call", async () => {
+    await bind("network");
+    let release!: () => void, started!: () => void;
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    const ready = new Promise<void>(resolve => { started = resolve; });
+    const pending = repo.withUser("network", async store => {
+      const row = (await store.connection())!;
+      started();
+      await waiting;
+      await store.saveConnection({ ...row, name: "updated" });
+    }, { remote: true });
+    await ready;
+    const read = repo.withUser("network", store => store.connection());
+    try {
+      await bind("other-network");
+    } finally {
+      release();
+    }
+    await pending;
+    expect(await read).toMatchObject({ name: "updated" });
+    await expect(repo.withUser("network", async store => {
+      await store.disconnect();
+      throw new Error("rollback");
+    })).rejects.toThrow("rollback");
+    expect(await repo.withUser("network", store => store.connection())).toMatchObject({ name: "updated" });
+  });
+
   it("keeps one pinned conversation across concurrent creates and paginates past it",async () => {
     const ids=await Promise.all([bind("pin"),bind("pin")]); expect(ids[0]).toBe(ids[1]);
     const ordinary=randomUUID(); await db.createConversation(ordinary,"ordinary",undefined,undefined,"general","pin");
@@ -70,7 +87,7 @@ describe.skipIf(!testUrl)("Feishu PostgreSQL migration and queue integration", (
     expect((await Promise.all([repo.enqueue(a1),repo.enqueue(a1)])).sort()).toEqual([false,true]);
     await repo.enqueue(a2); await repo.enqueue(b1);
     // Transaction timestamps can precede lock acquisition; transcript sequence is authoritative.
-    await db.pool.query("UPDATE feishu_inbox SET created_at=now()-interval '1 day' WHERE message_id=$1",[a2.message_id]);
+    await db.pool.query("UPDATE feishu_inbox SET created_at=$2 WHERE message_id=$1", [a2.message_id, new Date(Date.now() - 86_400_000).toISOString()]);
     const claimed=(await Promise.all([repo.claim(),repo.claim(),repo.claim()])).filter((j): j is FeishuInboxJob => !!j);
     expect(claimed).toHaveLength(2);
     expect(new Set(claimed.map(j => j.user_id)).size).toBe(2);
@@ -99,7 +116,8 @@ describe.skipIf(!testUrl)("Feishu PostgreSQL migration and queue integration", (
   it("marks crashed work unknown and never replays it",async () => {
     const cid=await bind("crash"); const pending=job("crash"); await repo.enqueue(pending);
     const running=(await repo.claim())!;
-    await db.pool.query("UPDATE feishu_inbox SET started_at=now()-interval '36 minutes' WHERE message_id=$1",[running.message_id]);
+    await db.pool.query("UPDATE feishu_inbox SET started_at=$2 WHERE message_id=$1",
+      [running.message_id, new Date(Date.now() - 36 * 60_000).toISOString()]);
     expect(await repo.claim()).toBeNull();
     expect((await db.getMessages(cid)).at(-1)?.metadata.feishuStatus).toBe("unknown");
     expect((await db.pool.query("SELECT active_run_id FROM conversations WHERE id=$1",[cid])).rows[0].active_run_id).toBeNull();

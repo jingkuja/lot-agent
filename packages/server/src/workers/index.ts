@@ -1,31 +1,13 @@
-import "../load-env.js";
 import { resolveSeedanceReference, seedanceUsesAssetLibrary } from "../volc-assets/references.js";
-import { resolve, dirname, extname } from "node:path";
-import { fileURLToPath } from "node:url";
-import { readFile } from "node:fs/promises";
-import { DB } from "../db/database.js";
-import { createRedisConnection } from "../jobs/redis.js";
-import { BullmqJobQueue } from "../jobs/bullmq-queue.js";
-import { LocalStorage, fetchPublicBinary, isSeedanceModel } from "@lot-agent/core";
-import type { ModelConfig } from "@lot-agent/core";
-import {
-  PgMemoryAdapter,
-  buildExtractionMessages,
-  parseExtraction,
-  applyExtraction,
-} from "@lot-agent/core";
-import { loadLlmConfig } from "../config.js";
-import { loadGenerationConfig, makeImageProvider, makeVideoProvider } from "../generation/config.js";
+import { resolve, extname } from "node:path";
+import { LocalStorage, fetchPublicBinary, isSeedanceModel, buildExtractionMessages, parseExtraction, applyExtraction } from "@lot-agent/core";
+import type { JobControl, JobRecord, LLMConfig } from "@lot-agent/core";
+import type { AgentService } from "../services/agent-service.js";
+import { makeImageProvider, makeVideoProvider } from "../generation/config.js";
 import { IMAGE_REDO_TASK, runGenerationJob, runImageSetRedo, redownloadGenerationJob, type RunJobDeps } from "../generation/run-job.js";
 import { outputStorageKey } from "../generation/compose.js";
-import { initializePosterFonts } from "../generation/poster-render.js";
-import { DurableImageProvider, PgImageCallStore, imageCallFingerprint } from "../generation/image-receipts.js";
+import { DurableImageProvider, SqliteImageCallStore, imageCallFingerprint } from "../generation/image-receipts.js";
 import { resolveMaterialReference } from "../generation/private-materials.js";
-import { createSecretBox } from "../auth/secret-box.js";
-import { PgModelSettingsRepository } from "../model-settings/repository.js";
-import { ModelSettingsService } from "../model-settings/service.js";
-import { ProviderFactory } from "../models/provider-factory.js";
-import type { ModelCatalogConfig } from "../models/catalog.js";
 import { isInternationalMode } from "../util/locale-mode.js";
 import { pickGenModel } from "./gen-provider.js";
 import { lastTurn } from "../memory/last-turn.js";
@@ -35,15 +17,6 @@ import { GenCache } from "../billing/gen-cache.js";
 import { staticPrefix } from "../util/public-base.js";
 import { createOptionalFallbackLLM } from "./fallback-llm.js";
 import { agentExtension } from "../services/agent-extensions.js";
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
-// Worker file is at {src,dist}/workers/index.js → repo root is 4 levels up
-// (one deeper than server's index.js, which sits at {src,dist}/index.js).
-const ROOT = resolve(__dirname, "../../../..");
-const ASSETS_DIR = resolve(ROOT, "data/assets");
-const UPLOADS_DIR = resolve(ROOT, "data/uploads");
-const storage = new LocalStorage(ASSETS_DIR, staticPrefix("/static/assets"));
-const uploadStorage = new LocalStorage(UPLOADS_DIR, staticPrefix("/static/uploads"));
 
 // Vendor-returned generation URLs are untrusted input (parsed out of a model
 // response) — download them defensively: SSRF-guarded (incl. redirect hops),
@@ -78,66 +51,15 @@ function imageMimeForUpload(key: string, body: Buffer): string | null {
   return null;
 }
 
-/** Connections of this worker's PG pool (PG_POOL_MAX, default 20). */
-function workerPoolMax() {
-  const max = Number(process.env.PG_POOL_MAX ?? 20);
-  if (!Number.isInteger(max) || max < 4 || max > 200) throw new Error("PG_POOL_MAX must be an integer 4–200");
-  return max;
-}
-
-async function main() {
-  initializePosterFonts();
-  const pgPassword = process.env.PG_PASSWORD;
-  if (!pgPassword) throw new Error("PG_PASSWORD is required");
-
-  const db = new DB({
-    host: process.env.PG_HOST ?? "localhost",
-    port: Number(process.env.PG_PORT) || 5432,
-    user: process.env.PG_USER ?? "postgres",
-    password: pgPassword,
-    database: process.env.PG_DATABASE ?? "lot",
-    max: workerPoolMax(),
-  });
-
-  // The worker intentionally does NOT run migrations: schema is owned and
-  // migrated by the server process (see DB.migrate / agent-service.ts). The
-  // worker just uses the pool created in the DB constructor, so the two
-  // processes stay independent at startup — no duplicate, no concurrent DDL,
-  // no dependency on the server having migrated first.
-
-  const conn = createRedisConnection(process.env.REDIS_URL);
-  const queue = new BullmqJobQueue(db, conn);
-
-  // Load model pricing from config
-  const configPath = resolve(ROOT, "config/default.json");
-  const rawConfig = JSON.parse(await readFile(configPath, "utf-8")) as {
-    models?: ModelConfig[];
-    modelCatalog: ModelCatalogConfig;
-  };
-  const models: ModelConfig[] = rawConfig.models ?? [];
-  const modelMap = new Map(models.map((m) => [m.id, m]));
-  const modelCatalog = rawConfig.modelCatalog;
-
-  // Shares the same static-then-catalog pricing resolution as the server's
-  // chat path (agent-service.ts) — otherwise a dynamic tokenhub model id
-  // (e.g. memory.extract running on the triggering turn's model) is unknown
-  // to `modelMap` and its usage silently goes unmetered (#18).
-  const pricing = makePricingLookup((id) => modelMap.get(id), modelCatalog);
-  const meter = new UsageMeter(db, pricing);
-  const cache = new GenCache(conn);
-
-  const genConfig = await loadGenerationConfig(ROOT);
-  const llmConfig = await loadLlmConfig(ROOT);
-  const modelSettings = new ModelSettingsService(new PgModelSettingsRepository(db.pool, createSecretBox()));
-  const imageProvider = makeImageProvider(genConfig.image);
-  const videoProvider = makeVideoProvider(genConfig.video);
-  const providerFactory = new ProviderFactory({
-    catalog: modelCatalog,
-    llmBaseUrl: llmConfig.openai.baseUrl ?? genConfig.image.baseUrl,
-    llmProtocol: llmConfig.openai.protocol,
-    imageBase: genConfig.image,
-    videoBase: genConfig.video,
-  });
+/** Called after migration. All handlers use the server's database, settings and storage. */
+export function registerWorkers(service: AgentService, llmConfig: LLMConfig, data: string): void {
+  const {
+    db, jobQueue: queue, usageMeter: meter, memoryAdapter: memAdapter, modelSettings,
+    modelRegistry, modelCatalog, providerFactory, generationConfig: genConfig, uploadStorage,
+  } = service;
+  const storage = new LocalStorage(resolve(data, "assets"), staticPrefix("/static/assets"));
+  const cache = new GenCache(db.pool);
+  const videoMeter = new UsageMeter(db, makePricingLookup((id) => modelRegistry.getConfig(id), modelCatalog, "video"));
 
   /**
    * Resolve a provider url (http(s) or data:) to bytes + mime, enforcing
@@ -189,22 +111,20 @@ async function main() {
   // and the task's selected model (falling back to the media type's configured
   // default). Billing stays on the configured, statically-priced modelId; the
   // selected model drives the actual generation and the per-model cache key.
-  const genDeps = async (
-    mediaType: "image" | "video",
-    job: { id: string; userId: string; input: Record<string, unknown> },
-    signal?: AbortSignal,
-    heartbeat?: () => void,
-  ): Promise<RunJobDeps> => {
+  type MediaJob = JobRecord<Record<string, unknown>>;
+  const genDeps = async (mediaType: "image" | "video", job: MediaJob, { signal, heartbeat }: JobControl): Promise<RunJobDeps> => {
+    // Downloading a result still works if the user has removed the model since the original render.
+    const downloadOnly = job.type === "generation.redownload";
     const base = mediaType === "image" ? genConfig.image : genConfig.video;
     const maxBytes = mediaType === "image" ? IMAGE_MAX_BYTES : VIDEO_MAX_BYTES;
     const downloadTimeoutMs = mediaType === "image" ? IMAGE_DOWNLOAD_TIMEOUT_MS : VIDEO_DOWNLOAD_TIMEOUT_MS;
     const requestedModel = pickGenModel(mediaType, job.input, base.modelId);
     const providerId = typeof job.input.providerId === "string" ? job.input.providerId : undefined;
-    const dynamicResolved = mediaType === "image"
+    const dynamicResolved = downloadOnly ? null : mediaType === "image"
       ? await modelSettings.resolveImageProvider(requestedModel, true, providerId)
       : await modelSettings.resolveVideoProvider(requestedModel, "video_default", true, providerId);
     const model = dynamicResolved?.target.modelId ?? requestedModel;
-    const apiKey = dynamicResolved?.target.apiKey || (await db.getUserApiKey(job.userId)) || "";
+    const apiKey = downloadOnly ? "" : dynamicResolved?.target.apiKey || (await db.getUserApiKey(job.userId)) || "";
     const provider = dynamicResolved
       ? dynamicResolved.provider
       : apiKey
@@ -212,14 +132,14 @@ async function main() {
           ? providerFactory.image(model, apiKey)
           : providerFactory.video(model, apiKey)
         : mediaType === "image"
-          ? imageProvider
-          : videoProvider;
-    const volcAssetConfig = mediaType === "video" && isSeedanceModel(model)
+          ? makeImageProvider(base)
+          : makeVideoProvider(base);
+    const volcAssetConfig = !downloadOnly && mediaType === "video" && isSeedanceModel(model)
       ? await modelSettings.resolveVolcAssetConfig()
       : null;
     const resolveSeedanceMedia = mediaType === "video" && isSeedanceModel(model)
       && Boolean(volcAssetConfig?.enabled && seedanceUsesAssetLibrary(true));
-    const receipts = new PgImageCallStore(db.pool, resolve(ROOT, "data/image-receipts"), job.userId, job.id);
+    const receipts = new SqliteImageCallStore(db.pool, resolve(data, "image-receipts"), job.userId, job.id);
     const durable = mediaType === "image" && Boolean(dynamicResolved || apiKey || (!base.mock && base.apiKey));
     const fingerprintCred = JSON.stringify([
       dynamicResolved?.target.baseUrl ?? base.baseUrl,
@@ -236,9 +156,7 @@ async function main() {
         : resolveMaterialReference(db, job.userId, url),
       storage,
       db,
-      meter: mediaType === "video"
-        ? new UsageMeter(db, makePricingLookup((id) => modelMap.get(id), modelCatalog, "video"))
-        : meter,
+      meter: mediaType === "video" ? videoMeter : meter,
       cache,
       updateProgress: (taskId, progress) => queue.updateProgress(taskId, progress),
       readOwnOutput: async (url) => {
@@ -260,52 +178,38 @@ async function main() {
     };
   };
 
-  // Background memory extraction deps. There's no shared/startup LLM here:
-  // each job builds its provider from the triggering turn's own modelId +
-  // the owning user's tokenhub key, same as chat/title generation — falling
-  // back to the env-configured LLM only when either is unavailable (e.g. a
-  // user without a tokenhub key, or an older queued job with no modelId).
-  const fallbackExtractLlm = createOptionalFallbackLLM(llmConfig);
+  // A per-job utility model takes precedence over the environment fallback.
   const fallbackExtractModelId =
     llmConfig.default === "openai" ? llmConfig.openai.model : llmConfig.anthropic.model;
-  const memAdapter = new PgMemoryAdapter(db.pool);
-  await memAdapter.init();
 
-  queue.process("image.generate", async (job, ctl) => {
-    const j = { id: job.id, userId: job.userId, input: job.input as Record<string, unknown> };
-    return runGenerationJob(await genDeps("image", j, ctl.signal, ctl.heartbeat), j, "image");
-  });
+  queue.process("image.generate", async (job: MediaJob, ctl) => {
+    return runGenerationJob(await genDeps("image", job, ctl), job, "image");
+  }, { resumable: true });
   // 重做 / 补齐 on a finished image set: the redone images go back into the same message.
-  queue.process(IMAGE_REDO_TASK, async (job, ctl) => {
-    const j = { id: job.id, userId: job.userId, input: job.input as Record<string, unknown> };
-    return runImageSetRedo(await genDeps("image", j, ctl.signal, ctl.heartbeat), j);
-  });
-  queue.process("video.generate", async (job, ctl) => {
-    const j = { id: job.id, userId: job.userId, input: job.input as Record<string, unknown> };
-    return runGenerationJob(await genDeps("video", j, ctl.signal, ctl.heartbeat), j, "video");
-  });
+  queue.process(IMAGE_REDO_TASK, async (job: MediaJob, ctl) => {
+    return runImageSetRedo(await genDeps("image", job, ctl), job);
+  }, { resumable: true });
+  queue.process("video.generate", async (job: MediaJob, ctl) => {
+    return runGenerationJob(await genDeps("video", job, ctl), job, "video");
+  }, { resumable: true });
 
   // Download-only retry: the vendor generation already succeeded but pulling
   // the media into our storage failed (e.g. slow CDN → download timed out).
   // The job carries `sourceUrl` + `mediaType`; we re-fetch that url with the
   // owning user's deps and finalize, without re-calling / re-billing the vendor.
-  queue.process("generation.redownload", async (job, ctl) => {
-    const input = job.input as Record<string, unknown>;
-    const mediaType = input.mediaType === "image" ? "image" : "video";
-    const j = { id: job.id, userId: job.userId, input };
-    return redownloadGenerationJob(await genDeps(mediaType, j, ctl.signal), j, mediaType);
-  });
+  queue.process("generation.redownload", async (job: MediaJob, ctl) => {
+    const mediaType = job.input.mediaType === "image" ? "image" : "video";
+    return redownloadGenerationJob(await genDeps(mediaType, job, ctl), job, mediaType);
+  }, { resumable: true });
 
   // Register memory.extract handler — runs a cheap LLM to pull durable user
   // facts/preferences from the latest turn and persist them. Best-effort.
-  queue.process("memory.extract", async (job) => {
+  queue.process("memory.extract", async (job, { signal }) => {
     const { conversationId, modelId, providerId } = job.input as { conversationId: string; modelId?: string; providerId?: string };
     const userId = job.userId;
 
-    // Some agents keep facts in their own controlled tables, not user memory.
-    // This also guarantees their old queued tasks cannot fall back to an
-    // environment LLM after a user's TokenHub key disappears.
-    if (agentExtension(await db.getConversationAgentId(conversationId))?.disableUserMemory) {
+    const conversation = await db.getConversation(conversationId);
+    if (!conversation || conversation.user_id !== userId || agentExtension(conversation.agent_id)?.disableUserMemory) {
       await queue.updateProgress(job.id, 100);
       return { upserts: 0, deletes: 0 };
     }
@@ -329,7 +233,7 @@ async function main() {
       ? dynamicLlm.llm
       : apiKey && modelId
         ? providerFactory.llm(modelId, apiKey)
-        : fallbackExtractLlm;
+        : createOptionalFallbackLLM(llmConfig);
     const extractModelId = dynamicLlm
       ? dynamicLlm.target.modelId
       : apiKey && modelId ? modelId : fallbackExtractModelId;
@@ -344,7 +248,7 @@ async function main() {
     let raw = "";
     let inputTokens = 0;
     let outputTokens = 0;
-    for await (const chunk of extractLlm.chat(buildExtractionMessages(turn, existing))) {
+    for await (const chunk of extractLlm.chat(buildExtractionMessages(turn, existing), undefined, { signal })) {
       if (chunk.type === "text") raw += chunk.content ?? "";
       if (chunk.type === "done" && chunk.usage) {
         inputTokens = chunk.usage.promptTokens;
@@ -352,6 +256,7 @@ async function main() {
       }
     }
 
+    signal.throwIfAborted();
     const ext = parseExtraction(raw);
     await applyExtraction(memAdapter, userId, ext);
 
@@ -371,20 +276,4 @@ async function main() {
     await queue.updateProgress(job.id, 100);
     return { upserts: ext.upserts.length, deletes: ext.deletes.length };
   });
-
-  console.log("Worker started, listening for jobs");
-
-  const shutdown = async () => {
-    console.log("\nWorker shutting down...");
-    await queue.close();
-    await db.close();
-    process.exit(0);
-  };
-  process.once("SIGINT", shutdown);
-  process.once("SIGTERM", shutdown);
 }
-
-main().catch((error) => {
-  console.error("Worker failed to start:", error);
-  process.exit(1);
-});

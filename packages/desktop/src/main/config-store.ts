@@ -4,6 +4,8 @@ import path from "node:path";
 export interface DesktopConfig {
   /** Explicit or previously selected remote server origin. */
   serverUrl?: string;
+  /** Only explicit choices from the standalone client may enable remote mode. */
+  remote?: boolean;
   /** Server to which the encrypted session token belongs. */
   tokenServerUrl?: string;
   /** Close button hides to the tray instead of quitting. */
@@ -55,9 +57,6 @@ export function writeConfig(file: string, config: DesktopConfig): void {
   fs.writeFileSync(file, JSON.stringify(config, null, 2), "utf8");
 }
 
-
-export const DEFAULT_SERVER_URL = "https://todoucloud.com";
-
 /** Both --server-url=https://host and --server-url https://host are accepted. */
 export function serverUrlArgument(argv: readonly string[]): string | undefined {
   let result: string | undefined;
@@ -75,15 +74,15 @@ export function serverUrlArgument(argv: readonly string[]): string | undefined {
 export function resolveServerUrl(options: {
   argv: readonly string[];
   config: DesktopConfig;
-  isDev: boolean;
   bundledDefault?: string;
-}): string {
+}): string | null {
+  if (options.argv.includes("--local")) return null;
   const commandLine = serverUrlArgument(options.argv);
   if (commandLine) return commandLine;
-  if (typeof options.config.serverUrl === "string") {
+  if (options.config.remote && typeof options.config.serverUrl === "string") {
     try { return normalizeServerUrl(options.config.serverUrl); } catch { /* Ignore corrupt legacy config. */ }
   }
-  return normalizeServerUrl(options.isDev ? "http://localhost:3000" : options.bundledDefault ?? DEFAULT_SERVER_URL);
+  return options.bundledDefault ? normalizeServerUrl(options.bundledDefault) : null;
 }
 
 /** Legacy tokens are preserved only when their saved server matches. */

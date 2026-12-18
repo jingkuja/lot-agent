@@ -8,7 +8,7 @@ export function createMemoryRoutes(service: AgentService) {
   const app = new Hono<{ Variables: Variables }>();
 
   function getMemory(userId: string): AgentMemoryStore {
-    return new AgentMemoryStore({ persistent: service.pgAdapter, userId });
+    return new AgentMemoryStore({ persistent: service.memoryAdapter, userId });
   }
 
   // List user memories

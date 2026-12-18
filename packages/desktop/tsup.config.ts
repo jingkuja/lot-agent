@@ -1,8 +1,8 @@
 import { defineConfig } from "tsup";
 import { createPublicKey } from "node:crypto";
-import { DEFAULT_SERVER_URL, normalizeServerUrl } from "./src/main/config-store.js";
+import { normalizeServerUrl } from "./src/main/config-store.js";
 
-const serverUrl = normalizeServerUrl(process.env.LOT_DESKTOP_DEFAULT_SERVER_URL ?? DEFAULT_SERVER_URL);
+const serverUrl = process.env.LOT_DESKTOP_DEFAULT_SERVER_URL ? normalizeServerUrl(process.env.LOT_DESKTOP_DEFAULT_SERVER_URL) : "";
 const updatePublicKey = process.env.LOT_DESKTOP_UPDATE_PUBLIC_KEY
   ? createPublicKey(process.env.LOT_DESKTOP_UPDATE_PUBLIC_KEY).export({ type: "spki", format: "pem" }).toString()
   : "";

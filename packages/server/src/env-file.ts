@@ -89,7 +89,7 @@ export function loadRepoEnv(opts?: {
 }): string | undefined {
   const env = opts?.env ?? process.env;
   // Vitest must not inherit the developer's secrets / local DB settings.
-  if (env.VITEST) return undefined;
+  if (env.VITEST || env.LOT_LOCAL_TOKEN) return undefined;
   const here = dirname(fileURLToPath(opts?.fromUrl ?? import.meta.url));
   const path = findEnvPath([process.cwd(), here]);
   if (!path) return undefined;

@@ -3,9 +3,7 @@ import { isPrivateAddress } from "@lot-agent/core";
 import type { Context, MiddlewareHandler } from "hono";
 
 /**
- * Storage backend for {@link rateLimit}'s fixed-window counter. Production
- * uses an ioredis-backed implementation (see redis-rate-limit-store.ts);
- * tests inject an in-memory fake.
+ * Storage backend for {@link rateLimit}'s fixed-window counter.
  */
 export interface RateLimitStore {
   incr(key: string): Promise<number>;
@@ -54,7 +52,7 @@ export function clientIp(c: Context): string {
  * self-heals after windowMs instead of blocking forever.
  *
  * Rate limiting exists to blunt abuse, not to be a new single point of
- * failure: any store error (Redis down, timeout, ...) fails OPEN — the
+ * failure: any store error fails OPEN — the
  * request is admitted and the error is logged.
  */
 /** Reading and changing draw on separate budgets, so a page that polls cannot use up the budget for saving. */

@@ -1,5 +1,5 @@
 import { logger } from "@lot-agent/core";
-import type { PoolClient } from "pg";
+import type { SqliteDatabase } from "../db/sqlite.js";
 import type { DB, StoredAsset } from "../db/database.js";
 import { signPrivateMaterial, signPrivateOutput } from "../generation/private-materials.js";
 import { assetType, VolcAssetRequestError, VolcAssetsClient } from "./client.js";
@@ -10,24 +10,28 @@ interface AssetJob {
   owner_id: string;
   group_id: string | null;
   remote_id: string | null;
-  deleted: boolean;
+  deleted: number;
   state: AssetState;
 }
-interface GroupJob { name: string; creating: boolean; due: boolean }
+interface GroupJob { name: string; creating: number; due: number }
 
 const POLL_MS = 2_000;
-const RETRY = "60 seconds";
-const RECONCILE = "5 minutes";
+const RETRY_MS = 60_000;
+const RECONCILE_MS = 5 * 60_000;
+
+function after(ms: number) {
+  return new Date(Date.now() + ms).toISOString();
+}
 
 /** Login and new media queue a check for the same Ark material group. */
-export async function enqueueVolcGroup(db: DB["pool"] | PoolClient, owner: string) {
+export async function enqueueVolcGroup(db: SqliteDatabase, owner: string) {
   await db.query(`INSERT INTO volc_asset_groups (owner_id, name)
-    SELECT id::text, 'lotagent-' || COALESCE(NULLIF(username, ''), id::text) FROM users WHERE id=$1
+    SELECT id, 'lotagent-' || COALESCE(NULLIF(username, ''), id) FROM users WHERE id=$1
     ON CONFLICT (owner_id) DO UPDATE SET check_requested=true, run_after=now()
     WHERE NOT volc_asset_groups.check_requested`, [owner]);
 }
 
-async function groupId(db: PoolClient, api: VolcAssetsClient, owner: string) {
+async function groupId(db: SqliteDatabase, api: VolcAssetsClient, owner: string) {
   await enqueueVolcGroup(db, owner);
   const { rows: [group] } = await db.query<GroupJob>(
     "SELECT name, creating, run_after<=now() AS due FROM volc_asset_groups WHERE owner_id=$1", [owner],
@@ -36,11 +40,13 @@ async function groupId(db: PoolClient, api: VolcAssetsClient, owner: string) {
   let remoteId = await api.findGroup(group.name);
   if (!remoteId && group.creating) {
     // A previous POST may have succeeded even though we did not receive its ID.
-    await db.query("UPDATE volc_asset_groups SET run_after=now()+$2::interval WHERE owner_id=$1", [owner, RECONCILE]);
+    await db.query("UPDATE volc_asset_groups SET run_after=$2 WHERE owner_id=$1", [owner, after(RECONCILE_MS)]);
     return null;
   }
   if (!remoteId) {
-    await db.query("UPDATE volc_asset_groups SET creating=true, remote_id=NULL WHERE owner_id=$1", [owner]);
+    const claim = await db.query(`UPDATE volc_asset_groups SET creating=true, remote_id=NULL
+      WHERE owner_id=$1 AND NOT creating AND check_requested`, [owner]);
+    if (!claim.rowCount) return null;
     try { remoteId = await api.createGroup(group.name); }
     catch (error) {
       if (error instanceof VolcAssetRequestError && error.rejected) {
@@ -65,19 +71,19 @@ function sourceUrl(source: StoredAsset) {
   return base + url;
 }
 
-async function syncAsset(db: PoolClient, api: VolcAssetsClient, job: AssetJob) {
+async function syncAsset(db: SqliteDatabase, api: VolcAssetsClient, job: AssetJob) {
   const key = [job.asset_id, job.owner_id];
   const remove = () => db.query("DELETE FROM volc_assets WHERE asset_id=$1 AND owner_id=$2 AND deleted", key);
-  const delay = (interval: string) => db.query("UPDATE volc_assets SET run_after=now()+$3::interval WHERE asset_id=$1 AND owner_id=$2", [...key, interval]);
-  const setState = (state: AssetState, remoteId = job.remote_id, interval = "0 seconds") => db.query(
-    "UPDATE volc_assets SET state=$3, remote_id=$4, run_after=now()+$5::interval WHERE asset_id=$1 AND owner_id=$2",
-    [...key, state, remoteId, interval],
+  const delay = (ms: number) => db.query("UPDATE volc_assets SET run_after=$3 WHERE asset_id=$1 AND owner_id=$2", [...key, after(ms)]);
+  const setState = (state: AssetState, remoteId = job.remote_id, ms = 0) => db.query(
+    "UPDATE volc_assets SET state=$3, remote_id=$4, run_after=$5 WHERE asset_id=$1 AND owner_id=$2",
+    [...key, state, remoteId, after(ms)],
   );
   // A deleted or transferred file may still have a pending provider create to reconcile.
   if (job.state === "creating" && job.group_id) {
     const remoteId = await api.findAsset(job.asset_id, job.group_id);
     if (remoteId) await setState("processing", remoteId);
-    else await delay(RECONCILE);
+    else await delay(RECONCILE_MS);
     return;
   }
   if (job.deleted) {
@@ -87,13 +93,13 @@ async function syncAsset(db: PoolClient, api: VolcAssetsClient, job: AssetJob) {
   }
   if (job.remote_id) {
     const state = (await api.status(job.remote_id)).toLowerCase() as AssetState;
-    await setState(state, job.remote_id, state === "processing" ? "5 seconds" : undefined);
+    await setState(state, job.remote_id, state === "processing" ? 5_000 : undefined);
     return;
   }
 
   const id = await groupId(db, api, job.owner_id);
   if (!id) {
-    await delay(RETRY);
+    await delay(RETRY_MS);
     return;
   }
   const { rows: [source] } = await db.query<StoredAsset>("SELECT * FROM assets WHERE id=$1 AND user_id=$2", key);
@@ -104,20 +110,19 @@ async function syncAsset(db: PoolClient, api: VolcAssetsClient, job: AssetJob) {
   }
   const url = sourceUrl(source);
   const started = await db.query(
-    "UPDATE volc_assets SET state='creating', group_id=$3 WHERE asset_id=$1 AND owner_id=$2 AND NOT deleted", [...key, id],
+    "UPDATE volc_assets SET state='creating', group_id=$3 WHERE asset_id=$1 AND owner_id=$2 AND NOT deleted AND state='pending'", [...key, id],
   );
   if (!started.rowCount) return;
   try {
-    await setState("processing", await api.createAsset(id, job.asset_id, type, url), "5 seconds");
+    await setState("processing", await api.createAsset(id, job.asset_id, type, url), 5_000);
   } catch (error) {
     if (error instanceof VolcAssetRequestError && error.rejected) {
-      await setState(error.status === 400 ? "failed" : "pending", null, RETRY);
+      await setState(error.status === 400 ? "failed" : "pending", null, RETRY_MS);
     }
     throw error;
   }
 }
 
-/** One runner per API instance, with a per-owner database lock shared across instances. */
 export interface VolcAssetSyncConfig {
   enabled: boolean;
   baseUrl?: string;
@@ -136,13 +141,10 @@ export function startVolcAssetSync(
   const abort = new AbortController();
   let running: Promise<void> | undefined;
   const runOwner = async (owner: string) => {
-    const connection = await db.pool.connect();
-    const lock = `volc-asset-sync:${owner}`;
-    let locked = false;
+    const connection = db.pool;
     let job: AssetJob | undefined;
     try {
-      locked = (await connection.query("SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked", [lock])).rows[0].locked;
-      if (!locked || abort.signal.aborted) return;
+      if (abort.signal.aborted) return;
       job = (await connection.query<AssetJob>(`SELECT * FROM volc_assets
         WHERE owner_id=$1 AND run_after<=now() AND (deleted OR state NOT IN ('active', 'failed'))
         ORDER BY run_after, asset_id LIMIT 1`, [owner])).rows[0];
@@ -172,17 +174,14 @@ export function startVolcAssetSync(
         // Never log the transport error: it can contain a signature, credential, or a material URL.
         logger.warn("Volc asset sync delayed", { owner, assetId: job?.asset_id, status: error instanceof VolcAssetRequestError ? error.status : undefined });
       }
-      await connection.query("UPDATE volc_asset_groups SET run_after=now()+$2::interval WHERE owner_id=$1 AND check_requested", [owner, RETRY]);
+      await connection.query("UPDATE volc_asset_groups SET run_after=$2 WHERE owner_id=$1 AND check_requested", [owner, after(RETRY_MS)]);
       if (job) {
-        await connection.query("UPDATE volc_assets SET run_after=now()+$3::interval WHERE owner_id=$1 AND asset_id=$2", [owner, job.asset_id, RETRY]);
+        await connection.query("UPDATE volc_assets SET run_after=$3 WHERE owner_id=$1 AND asset_id=$2", [owner, job.asset_id, after(RETRY_MS)]);
       }
-    } finally {
-      try {
-        if (locked) await connection.query("SELECT pg_advisory_unlock(hashtextextended($1,0))", [lock]);
-        connection.release();
-      } catch { connection.release(true); }
     }
   };
+  // The local server owns this database exclusively. One tick per runner and one job per owner
+  // keep network calls out of SQLite transactions while preserving create/reconcile ordering.
   const tick = async () => {
     const { rows } = await db.pool.query<{ owner_id: string }>(`
       SELECT owner_id FROM (

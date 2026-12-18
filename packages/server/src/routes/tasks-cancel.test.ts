@@ -9,7 +9,7 @@ function fakeService(job: Record<string, unknown> | null) {
     jobQueue: {
       enqueue: vi.fn(async () => "task-1"),
       get: vi.fn(async () => job),
-      cancel: vi.fn(async () => true),
+      cancel: vi.fn(async (_id: string, updateCard: () => Promise<void>) => { await updateCard(); return true; }),
     },
     db: { markMessageGenerationCancelled: vi.fn(async () => {}) },
   } as any;
@@ -33,7 +33,7 @@ describe("POST /tasks/:id/cancel", () => {
     const res = await cancel(app(service));
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true, status: "cancelled", cancellationRequested: true });
-    expect(service.jobQueue.cancel).toHaveBeenCalledWith("task-1");
+    expect(service.jobQueue.cancel).toHaveBeenCalledWith("task-1", expect.any(Function));
   });
 
   it("marks the linked generation message cancelled", async () => {

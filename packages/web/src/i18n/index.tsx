@@ -39,7 +39,6 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   }, [enabled]);
   useEffect(() => {
     document.documentElement.lang = locale === "zh" ? "zh-CN" : locale;
-    document.title = translate("借势智算", locale);
   }, [locale]);
   const value = useMemo(() => ({ locale, enabled, showCompliance, setLocale }),
     [locale, enabled, showCompliance, setLocale]);

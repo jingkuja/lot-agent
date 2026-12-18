@@ -1,54 +1,26 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Hono } from "hono";
 import { rateLimit, clientIp, splitReadsAndChanges, type RateLimitStore } from "./rate-limit.js";
+import { LocalRateLimitStore } from "./local-rate-limit-store.js";
 
-/**
- * In-memory fake mimicking the Redis fixed-window semantics the real store
- * uses (INCR / PEXPIRE / PTTL), driven off `Date.now()` so tests can control
- * time via vitest fake timers instead of real sleeps.
- */
-class FakeStore implements RateLimitStore {
-  counts = new Map<string, number>();
-  expiresAt = new Map<string, number>();
+class TestStore extends LocalRateLimitStore {
   pexpireCalls: { key: string; ms: number }[] = [];
 
-  async incr(key: string): Promise<number> {
-    this.expireIfDue(key);
-    const next = (this.counts.get(key) ?? 0) + 1;
-    this.counts.set(key, next);
-    return next;
-  }
-
-  async pexpire(key: string, ms: number): Promise<unknown> {
+  override async pexpire(key: string, ms: number): Promise<number> {
     this.pexpireCalls.push({ key, ms });
-    this.expiresAt.set(key, Date.now() + ms);
-    return 1;
-  }
-
-  async pttl(key: string): Promise<number> {
-    const exp = this.expiresAt.get(key);
-    if (exp == null) return -1;
-    return exp - Date.now();
-  }
-
-  private expireIfDue(key: string) {
-    const exp = this.expiresAt.get(key);
-    if (exp != null && exp <= Date.now()) {
-      this.counts.delete(key);
-      this.expiresAt.delete(key);
-    }
+    return super.pexpire(key, ms);
   }
 }
 
 class ThrowingStore implements RateLimitStore {
   async incr(): Promise<number> {
-    throw new Error("redis is down");
+    throw new Error("counter unavailable");
   }
   async pexpire(): Promise<unknown> {
-    throw new Error("redis is down");
+    throw new Error("counter unavailable");
   }
   async pttl(): Promise<number> {
-    throw new Error("redis is down");
+    throw new Error("counter unavailable");
   }
 }
 
@@ -75,7 +47,7 @@ describe("rateLimit", () => {
   });
 
   it("allows requests within the limit", async () => {
-    const store = new FakeStore();
+    const store = new TestStore();
     const app = buildApp(store);
     const res1 = await app.request("/test", { method: "POST" });
     const res2 = await app.request("/test", { method: "POST" });
@@ -84,7 +56,7 @@ describe("rateLimit", () => {
   });
 
   it("returns 429 with a Retry-After header once the limit is exceeded", async () => {
-    const store = new FakeStore();
+    const store = new TestStore();
     const app = buildApp(store);
     await app.request("/test", { method: "POST" });
     await app.request("/test", { method: "POST" });
@@ -98,7 +70,7 @@ describe("rateLimit", () => {
   });
 
   it("gives reads and changes separate budgets", async () => {
-    const store = new FakeStore();
+    const store = new TestStore();
     const limiter = (prefix: string, limit: number) => rateLimit({ store, prefix, limit, windowMs: 60_000, keyFn: () => "u1" });
     const app = new Hono();
     app.use("*", splitReadsAndChanges(limiter("reads", 3), limiter("changes", 1)));
@@ -113,7 +85,7 @@ describe("rateLimit", () => {
   });
 
   it("only sets the window expiry on the first hit", async () => {
-    const store = new FakeStore();
+    const store = new TestStore();
     const app = buildApp(store);
     await app.request("/test", { method: "POST" });
     await app.request("/test", { method: "POST" });
@@ -123,7 +95,7 @@ describe("rateLimit", () => {
   });
 
   it("tracks different keys independently", async () => {
-    const store = new FakeStore();
+    const store = new TestStore();
     const app = new Hono();
     let currentKey = "a";
     const mw = rateLimit({
@@ -148,7 +120,7 @@ describe("rateLimit", () => {
   });
 
   it("resets the window after it expires", async () => {
-    const store = new FakeStore();
+    const store = new TestStore();
     const app = buildApp(store);
     await app.request("/test", { method: "POST" });
     await app.request("/test", { method: "POST" });
@@ -165,13 +137,13 @@ describe("rateLimit", () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     // pexpire throws exactly once — the first hit's window expiry is lost, so
     // the key exists with no TTL and pttl reports -1 from then on.
-    const store = new FakeStore();
+    const store = new TestStore();
     const origPexpire = store.pexpire.bind(store);
     let pexpireFailed = false;
     store.pexpire = async (key: string, ms: number) => {
       if (!pexpireFailed) {
         pexpireFailed = true;
-        throw new Error("redis blip");
+        throw new Error("temporary failure");
       }
       return origPexpire(key, ms);
     };

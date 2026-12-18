@@ -1,4 +1,6 @@
+import { setTimeout as wait } from "node:timers/promises";
 import { ProviderError } from "@lot-agent/core";
+import { QUEUE_STOPPED } from "../jobs/local-queue.js";
 import { GenerationError } from "./errors.js";
 import { createHash } from "node:crypto";
 import { ImageResultUnknown } from "./image-receipts.js";
@@ -38,7 +40,7 @@ export interface JobGenerationProvider {
     last_frame?: string;
     media?: ReferenceMedia[];
   }, options?: GenerationCallOptions): Promise<CreateResult>;
-  poll(taskId: string): Promise<PollResult>;
+  poll(taskId: string, options?: GenerationCallOptions): Promise<PollResult>;
 }
 
 export interface RunJobDeps {
@@ -59,10 +61,9 @@ export interface RunJobDeps {
     ): Promise<void>;
     /** The vendor's own task id, persisted so a restarted worker can resume polling. */
     getTaskVendorId(id: string): Promise<string | null | undefined>;
-    claimChatVideoSubmission(id: string, userId: string): Promise<boolean>;
+    claimVideoSubmission(id: string, userId: string): Promise<boolean>;
     setTaskVendorId(id: string, vendorTaskId: string): Promise<void>;
-    /** Task-row status — the cross-process cancellation channel (server writes
-     * 'cancelled', this worker observes it between polls). */
+    /** Durable cancellation state, checked in addition to the request signal. */
     getTaskStatus(id: string): Promise<string | null | undefined>;
     /** Change a generation message's metadata under a row lock; `update` returns null to leave it unchanged. */
     updateGenerationMetadata?(
@@ -80,7 +81,7 @@ export interface RunJobDeps {
   extFor(mime: string): string;
   modelId: string;
   vendorModel: string;
-  /** In-process abort (BullMQ JobControl.signal); DB status covers cross-process. */
+  /** Stops in-flight provider requests, downloads and waits. */
   signal?: AbortSignal;
   heartbeat?: () => void;
   pollIntervalMs?: number;
@@ -108,10 +109,10 @@ class VideoResultUnknown extends Error {
 }
 
 /** A lost POST response or failed receipt write must not lead to a second paid POST. */
-async function submitChatVideo(
+async function submitVideo(
   deps: RunJobDeps, job: JobLike, request: Parameters<JobGenerationProvider["create"]>[0], assertNotCancelled: () => Promise<void>
 ): Promise<CreateResult> {
-  if (!await deps.db.claimChatVideoSubmission(job.id, job.userId)) {
+  if (!await deps.db.claimVideoSubmission(job.id, job.userId)) {
     await assertNotCancelled();
     const taskId = await deps.db.getTaskVendorId(job.id);
     if (!taskId) throw new VideoResultUnknown();
@@ -119,7 +120,7 @@ async function submitChatVideo(
   }
   await assertNotCancelled();
   try {
-    const created = await deps.provider.create(request, { signal: deps.signal });
+    const created = deps.signal ? await deps.provider.create(request, { signal: deps.signal }) : await deps.provider.create(request);
     if (!created.taskId) throw new VideoResultUnknown();
     await deps.db.setTaskVendorId(job.id, created.taskId);
     return created;
@@ -150,7 +151,14 @@ type GenOut = {
   posters?: PosterLayout[];
 };
 
-const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+function poll(deps: RunJobDeps, taskId: string) {
+  deps.signal?.throwIfAborted();
+  return deps.signal ? deps.provider.poll(taskId, { signal: deps.signal }) : deps.provider.poll(taskId);
+}
+
+function sleep(deps: RunJobDeps, ms: number) {
+  return deps.sleep ? deps.sleep(ms) : wait(ms, undefined, { signal: deps.signal });
+}
 
 async function publicReference(deps: RunJobDeps, value: ReferenceInput | undefined): Promise<ReferenceInput | undefined> {
   const resolve = (url: string) => deps.resolveReferenceUrl?.(publicStaticUrl(url)) ?? Promise.resolve(publicStaticUrl(url));
@@ -255,7 +263,6 @@ export function downloadFailureFields(error: unknown) {
 }
 
 async function fetchProduced(deps: RunJobDeps, taskId: string, sourceUrl: string) {
-  const sleep = deps.sleep ?? realSleep;
   for (let attempt = 0; ; attempt++) {
     try {
       return await deps.urlToBytes(sourceUrl, { signal: deps.signal });
@@ -264,7 +271,7 @@ async function fetchProduced(deps: RunJobDeps, taskId: string, sourceUrl: string
       const last = attempt >= DOWNLOAD_RETRY_DELAYS_MS.length;
       console.warn("[generation.download] failed", { taskId, attempt: attempt + 1, final: last, ...downloadFailureFields(err) });
       if (last) throw err;
-      await sleep(DOWNLOAD_RETRY_DELAYS_MS[attempt]);
+      await sleep(deps, DOWNLOAD_RETRY_DELAYS_MS[attempt]);
       if (deps.signal?.aborted) throw new JobCancelledError();
     }
   }
@@ -413,17 +420,12 @@ export async function runGenerationJob(deps: RunJobDeps, job: JobLike, mediaType
     : undefined;
   const firstFrame = input.first_frame as string | undefined;
   const lastFrame = input.last_frame as string | undefined;
-  const sleep = deps.sleep ?? realSleep;
   const pollIntervalMs = deps.pollIntervalMs ?? 3000;
   const maxWaitMs = deps.maxWaitMs ?? (mediaType === "video" ? Number.POSITIVE_INFINITY : 15 * 60 * 1000);
 
   const setMsg = makeSetMsg(deps, job, mediaType, prompt, referenceAudio);
 
-  // Cancellation is observed at every pause point of the job: the in-process
-  // abort signal is instant, the task row covers a cancel issued from another
-  // process (the HTTP server). Checked before spending money at the vendor
-  // and between polls, so a cancelled job stops within one poll interval
-  // instead of running out the 15-minute budget.
+  // Check for cancellation before a paid call and between polls.
   const assertNotCancelled = async () => {
     if (deps.signal?.aborted) throw new JobCancelledError();
     if ((await deps.db.getTaskStatus(job.id)) === "cancelled") throw new JobCancelledError();
@@ -434,7 +436,7 @@ export async function runGenerationJob(deps: RunJobDeps, job: JobLike, mediaType
     // Each authorized chat output is a separate creation, even when two prompts are identical.
     const chatVideo = mediaType === "video" && input.chatGeneration === true;
     const cacheKey = mediaType === "image" || chatVideo ? null : genCacheKey(`${mediaType}.generate`, {
-      userId: job.userId,
+      userId: job.userId, providerId: input.providerId,
       prompt, ...(setPrompts ? { prompts: setPrompts } : {}),
       size: input.size, n: input.n, quality: input.quality, durationSec: input.durationSec, ratio: input.ratio,
       ...(mediaType === "video" && typeof input.resolution === "string" ? { resolution: input.resolution } : {}),
@@ -446,7 +448,10 @@ export async function runGenerationJob(deps: RunJobDeps, job: JobLike, mediaType
       last_frame: lastFrame,
       media: media?.map((m) => m.url), model: deps.vendorModel,
     });
-    const resuming = mediaType === "image" && await deps.hasImageReceipts?.();
+    let vendorTaskId = await deps.db.getTaskVendorId(job.id);
+    // Empty string is a committed submission with no receipt. Do not mask it with a cache hit.
+    if (mediaType === "video" && vendorTaskId === "") throw new VideoResultUnknown();
+    const resuming = !!vendorTaskId || (mediaType === "image" && await deps.hasImageReceipts?.());
     const cached = cacheKey && !resuming ? await deps.cache.get(cacheKey) as GenOut | null : null;
     const cachedAssets = cached ? await Promise.all(cached.assetIds.map((id) => deps.db.getAsset(id))) : [];
     if (cached && cachedAssets.length > 0 && cachedAssets.every((asset) => asset?.user_id === job.userId)) {
@@ -461,15 +466,12 @@ export async function runGenerationJob(deps: RunJobDeps, job: JobLike, mediaType
       return await runImageSet(deps, job, setPrompts, cacheKey, setMsg, assertNotCancelled, {
         size: input.size as string | undefined,
         quality: (input.quality as string | undefined) ?? "auto",
-        media: await prepareImageReferences(deps, media),
+        media: resuming ? undefined : await prepareImageReferences(deps, media),
       });
     }
 
-    // Resume support: if this job already created a vendor task on a previous
-    // run (worker crash / BullMQ stall-recovery re-delivers the same job),
-    // reuse the persisted vendor task id and keep polling instead of paying to
-    // create a duplicate generation.
-    let vendorTaskId = await deps.db.getTaskVendorId(job.id);
+    // A crash may leave an image receipt committed before its task was updated.
+    if (resuming && !vendorTaskId) vendorTaskId = "receipt:0";
     let immediate: PollResult | undefined;
     if (!vendorTaskId) {
       let publicMedia = mediaType === "image"
@@ -511,16 +513,16 @@ export async function runGenerationJob(deps: RunJobDeps, job: JobLike, mediaType
       }
       const imageOptions = mediaType === "image" && (deps.signal || deps.hasImageReceipt || deps.hasImageReceipts)
         ? { signal: deps.signal, slot: 0 } : undefined;
-      const created = chatVideo
-        ? await submitChatVideo(deps, job, createRequest, assertNotCancelled)
+      const created = mediaType === "video"
+        ? await submitVideo(deps, job, createRequest, assertNotCancelled)
         : imageOptions ? await deps.provider.create(createRequest, imageOptions) : await deps.provider.create(createRequest);
       immediate = created.result;
       vendorTaskId = created.taskId;
-      if (!chatVideo) await deps.db.setTaskVendorId(job.id, vendorTaskId);
+      if (mediaType === "image") await deps.db.setTaskVendorId(job.id, vendorTaskId);
     }
 
     const start = Date.now();
-    let p = immediate ?? await deps.provider.poll(vendorTaskId);
+    let p = immediate ?? await poll(deps, vendorTaskId);
     for (;;) {
       deps.heartbeat?.();
       await deps.updateProgress(job.id, p.progress);
@@ -528,8 +530,8 @@ export async function runGenerationJob(deps: RunJobDeps, job: JobLike, mediaType
       if (p.status === "failed") throw new GenerationError("GENERATION_FAILED", p.error ?? "generation failed");
       if (Date.now() - start > maxWaitMs) throw new GenerationError("TIMED_OUT", "generation timed out");
       await assertNotCancelled();
-      await sleep(pollIntervalMs);
-      p = await deps.provider.poll(vendorTaskId);
+      await sleep(deps, pollIntervalMs);
+      p = await poll(deps, vendorTaskId);
     }
     const sourceUrls = producedUrls(mediaType, input, p);
     if (!sourceUrls.length) throw new Error("generation completed without a url");
@@ -537,6 +539,7 @@ export async function runGenerationJob(deps: RunJobDeps, job: JobLike, mediaType
 
     return await downloadAndFinalize(deps, job, mediaType, sourceUrls, cacheKey, setMsg);
   } catch (err) {
+    if (deps.signal?.reason === QUEUE_STOPPED) throw err;
     if (err instanceof JobCancelledError || deps.signal?.aborted) {
       await setMsg("cancelled", {});
       throw new JobCancelledError();
@@ -551,11 +554,10 @@ export async function runGenerationJob(deps: RunJobDeps, job: JobLike, mediaType
 
 async function pollToCompletion(deps: RunJobDeps, vendorTaskId: string, onProgress: (progress: number) => Promise<void>,
   assertNotCancelled: () => Promise<void>, immediate?: PollResult): Promise<PollResult> {
-  const sleep = deps.sleep ?? realSleep;
   const pollIntervalMs = deps.pollIntervalMs ?? 3000;
   const maxWaitMs = deps.maxWaitMs ?? 15 * 60 * 1000;
   const start = Date.now();
-  let p = immediate ?? await deps.provider.poll(vendorTaskId);
+  let p = immediate ?? await poll(deps, vendorTaskId);
   for (;;) {
     deps.heartbeat?.();
     await onProgress(p.progress);
@@ -563,8 +565,8 @@ async function pollToCompletion(deps: RunJobDeps, vendorTaskId: string, onProgre
     if (p.status === "failed") throw new GenerationError("GENERATION_FAILED", p.error ?? "generation failed");
     if (Date.now() - start > maxWaitMs) throw new GenerationError("TIMED_OUT", "generation timed out");
     await assertNotCancelled();
-    await sleep(pollIntervalMs);
-    p = await deps.provider.poll(vendorTaskId);
+    await sleep(deps, pollIntervalMs);
+    p = await poll(deps, vendorTaskId);
   }
 }
 
@@ -809,6 +811,7 @@ export async function runImageSetRedo(deps: RunJobDeps, job: JobLike): Promise<G
     const missing = redo.indexes.length - images.length;
     return { assetIds, assets: images, ...(missing > 0 ? { missing } : {}) };
   } catch (err) {
+    if (deps.signal?.reason === QUEUE_STOPPED) throw err;
     const cancelled = err instanceof JobCancelledError || !!deps.signal?.aborted;
     const message = cancelled ? undefined : err instanceof Error ? err.message : String(err);
     await change((metadata) => {
@@ -828,6 +831,7 @@ export async function redownloadGenerationJob(deps: RunJobDeps, job: JobLike, me
   const setMsg = makeSetMsg(deps, job, mediaType, prompt);
   if (!sourceUrls.length) throw new Error("redownload requires a sourceUrl");
   if (deps.signal?.aborted) {
+    if (deps.signal.reason === QUEUE_STOPPED) throw new JobCancelledError();
     await setMsg("cancelled", {});
     throw new JobCancelledError();
   }

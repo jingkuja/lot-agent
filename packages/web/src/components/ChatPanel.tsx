@@ -2,6 +2,7 @@ import type { PosterFields, PosterStyle, PosterTemplate } from "@lot-agent/core/
 import { DesktopWorkspace, DesktopWorkspaceBar, DesktopApprovalCards } from "./DesktopWorkspace.js";
 import { useDesktopWorkspace } from "../hooks/useDesktopWorkspace.js";
 import { useI18n } from "../i18n/index.js";
+import mascot from "../assets/lot/mascot.svg";
 import { useCallback, useLayoutEffect, useRef } from "react";
 import type { ComposeLayout, ExportPreset, RedoRequest } from "../lib/image-settings.js";
 import { RunRecoveryCard } from "./RunRecoveryCard.js";
@@ -171,6 +172,7 @@ export function ChatPanel({
         onStop={onStop}
         disabled={isStreaming}
         autoFocus={isEmpty}
+        placeholder={isEmpty && mode === "default" ? "今天想做点什么？可以直接输入，也可以上传文件…" : undefined}
         mode={mode}
         models={modelList ?? []}
         selectedModel={selectedModel ?? null}
@@ -182,32 +184,33 @@ export function ChatPanel({
   );
 
   const emptyHeroTitle = mode === "image"
-    ? "描述您想创作的画面"
+    ? t("描述您想创作的画面")
     : mode === "video"
-      ? "描述您想生成的视频"
-      : "有什么可以帮您？";
+      ? t("描述您想生成的视频")
+      : t("{0}，我是乐乐！", [t(timeGreeting())]);
 
   const emptyGreeting = (
     <header className="chat-empty-header">
-      <p className="chat-empty-greeting">{t(timeGreeting())}</p>
-      <h1 className="chat-empty-title">{t(emptyHeroTitle)}</h1>
+      <img className="chat-mascot" src={mascot} width="144" height="151" draggable={false} alt="" />
+      <h1 className="chat-empty-title">{emptyHeroTitle}</h1>
     </header>
   );
 
   const quickActions = mode === "default" && !readOnly && (
     <div className="chat-quick-actions" aria-label={t("快捷功能")}>
       <button type="button" className="chat-quick-chip" onClick={() => onSwitchMode?.("image")}>
-        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <rect x="3" y="4" width="18" height="16" rx="3" />
-          <circle cx="8.5" cy="9.5" r="1.5" />
-          <path d="m21 15-4.5-4.5L6 20" />
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="2.5" y="4" width="19" height="16" rx="3" fill="var(--lot-cream)" />
+          <circle cx="8" cy="9" r="1.7" fill="var(--lot-gold)" stroke="var(--lot-ink)" />
+          <path d="M3 16l5-3 3 2 5-6 5.5 5v3a3 3 0 0 1-3 3h-13A3 3 0 0 1 3 17Z" fill="var(--lot-leaf)" />
         </svg>
         <span>{t("创建图片")}</span>
       </button>
       <button type="button" className="chat-quick-chip" onClick={() => onSwitchMode?.("video")}>
-        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <rect x="3" y="5" width="14" height="14" rx="3" />
-          <path d="m17 10 4-2.5v9L17 14" />
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="m16 10 5.5-3.5v11L16 14" fill="var(--lot-gold)" />
+          <rect x="2" y="5" width="14" height="14" rx="3" fill="var(--lot-coral)" />
+          <path d="m8 10 3 2-3 2z" fill="var(--lot-cream)" stroke="var(--lot-cream)" />
         </svg>
         <span>{t("创建视频")}</span>
       </button>
@@ -216,9 +219,10 @@ export function ChatPanel({
         className="chat-quick-chip"
         onClick={() => inputRef.current?.setPrompt?.(t("帮我制作一份 PPT，主题是："))}
       >
-        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <rect x="3" y="4" width="18" height="13" rx="2" />
-          <path d="M8 21h8M12 17v4" />
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="m7 21 5-5 5 5" />
+          <rect x="2.5" y="3" width="19" height="14" rx="2" fill="var(--lot-gold)" />
+          <path d="m7 12 3-3 3 2 4-4" stroke="var(--lot-ink)" />
         </svg>
         <span>{t("制作 PPT")}</span>
       </button>
@@ -227,9 +231,10 @@ export function ChatPanel({
         className="chat-quick-chip"
         onClick={() => inputRef.current?.setPrompt?.(t("请帮我对比这两份合同的条款、金额与风险差异："))}
       >
-        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-          <path d="M14 2v6h6M9 14l2 2 4-4" />
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" fill="var(--lot-cream)" />
+          <path d="M14 2v6h6M8 10h3" stroke="var(--lot-ink)" />
+          <path d="m9 15 2 2 5-5" stroke="var(--lot-leaf)" strokeWidth="2.6" />
         </svg>
         <span>{t("合同对比")}</span>
       </button>

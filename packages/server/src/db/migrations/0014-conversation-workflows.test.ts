@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { conversationWorkflows } from "./0014-conversation-workflows.js";
-import { migrations } from "./index.js";
+import { migrations } from "./legacy.js";
 
 describe("conversation workflow migration", () => {
   it("adds confirmation drafts, outreach versions and campaign results", async () => {

@@ -2,7 +2,7 @@ import type { MemoryEntry } from "./store.js";
 
 /**
  * Backend for persisting the session memory tier across requests,
- * keyed by conversationId. Implemented in server with Redis.
+ * keyed by conversationId.
  */
 export interface SessionMemoryBackend {
   load(conversationId: string): Promise<MemoryEntry[]>;

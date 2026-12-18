@@ -138,6 +138,12 @@ export function Workspace({
   const [previewContent, setPreviewContent] = useState<string | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => window.matchMedia?.(NARROW_SCREEN).matches ?? false);
   useEffect(() => {
+    const screen = window.matchMedia?.(NARROW_SCREEN);
+    const onChange = () => { if (screen?.matches) setSidebarCollapsed(true); };
+    screen?.addEventListener?.("change", onChange);
+    return () => screen?.removeEventListener?.("change", onChange);
+  }, []);
+  useEffect(() => {
     if (window.matchMedia?.(NARROW_SCREEN).matches) setSidebarCollapsed(true);
   }, [openAgentId, activeId]);
 
@@ -425,7 +431,7 @@ export function Workspace({
           onOpenModelSettings={() => openModelSettings("llm")}
         />
       )}
-      <div className={`workspace-sidebar ${sidebarCollapsed ? "collapsed" : ""}`}>
+      <div className={`workspace-sidebar ${sidebarCollapsed ? "collapsed" : ""}`} inert={sidebarCollapsed}>
         <BrandHeader
           onCollapse={() => setSidebarCollapsed(true)}
           searchOpen={searchOpen}

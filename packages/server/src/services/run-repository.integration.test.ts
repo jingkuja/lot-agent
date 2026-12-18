@@ -1,57 +1,26 @@
-import { loadRepoEnv } from "../env-file.js";
 import { randomUUID } from "node:crypto";
-import pg from "pg";
 import { afterAll, beforeAll, expect, it, describe } from "vitest";
-import { modelIdentity } from "../db/migrations/0120-model-identity.js";
-import { chatSubmissionKey } from "../db/migrations/0119-chat-submission-key.js";
-import { agentRunState } from "../db/migrations/0034-agent-run-state.js";
 import { RunRepository } from "./run-repository.js";
 import { Agent, ToolRegistry } from "@lot-agent/core";
 import { createMediaGenerationTools } from "../tools/generate-media.js";
 import type { AgentService } from "./agent-service.js";
 import { DB } from "../db/database.js";
 
-/** Isolated local schema only; never migrates or modifies business tables. */
-describe.skipIf(process.env.REACT_PG_TEST !== "1")("durable ReAct state on PostgreSQL", () => {
-  const schema = `codex_react_test_${randomUUID().replaceAll("-", "")}`;
+describe("durable ReAct state on SQLite", () => {
   const conversationId = randomUUID();
   const firstRun = randomUUID();
   const sourceMessageId = randomUUID();
-  let pool: pg.Pool;
+  let pool: DB["pool"];
   let repository: RunRepository;
   let db: DB;
-  let schemaCreated = false;
   beforeAll(async () => {
-    const localEnv: NodeJS.ProcessEnv = { ...process.env, VITEST: undefined };
-    loadRepoEnv({ env: localEnv });
-    const host = localEnv.PG_HOST ?? "localhost";
-    if (!["localhost", "127.0.0.1", "::1"].includes(host)) throw new Error("Integration test requires a local PostgreSQL host");
-    pool = new pg.Pool({ host, port: Number(localEnv.PG_PORT) || 5432, user: localEnv.PG_USER ?? "postgres",
-      password: localEnv.PG_PASSWORD, database: localEnv.PG_DATABASE ?? "lot", connectionTimeoutMillis: 3000,
-      options: `-c search_path=${schema}` });
-    await pool.query(`CREATE SCHEMA ${schema}`);
-    schemaCreated = true;
-    await pool.query(`CREATE TABLE conversations(id UUID PRIMARY KEY,user_id TEXT,active_run_id UUID,run_started_at TIMESTAMPTZ,
-      next_seq BIGINT DEFAULT 0,metadata JSONB DEFAULT '{}',agent_id TEXT DEFAULT 'general',model VARCHAR(100),provider VARCHAR(50));
-      CREATE TABLE traces(id UUID PRIMARY KEY,conversation_id UUID,model VARCHAR(100),provider VARCHAR(50),
-        total_tokens INT DEFAULT 0,metadata JSONB DEFAULT '{}');
-      CREATE TABLE usage_logs(model_id VARCHAR(100));
-      CREATE TABLE messages(id UUID PRIMARY KEY,conversation_id UUID,role TEXT,content TEXT,tool_call_id TEXT,
-        token_count INTEGER,model TEXT,latency_ms INTEGER,metadata JSONB,status TEXT,seq BIGINT,created_at TIMESTAMPTZ DEFAULT now());
-      CREATE TABLE tasks(id UUID PRIMARY KEY,type TEXT,user_id TEXT,input JSONB,status TEXT DEFAULT 'pending',
-        attempts INTEGER DEFAULT 0,error TEXT,error_code TEXT,updated_at TIMESTAMPTZ DEFAULT now());`);
-    await agentRunState.up(pool);
-    await chatSubmissionKey.up(pool);
-    await modelIdentity.up(pool);
+    db = new DB({ path: ":memory:" });
+    await db.migrate();
+    pool = db.pool;
     await pool.query(`INSERT INTO conversations(id,user_id,active_run_id,run_started_at) VALUES($1,'owner',$2,now())`, [conversationId, firstRun]);
     repository = new RunRepository(pool);
-    db = Object.create(DB.prototype) as DB;
-    Object.defineProperty(db, "pool", { value: pool });
   });
-  afterAll(async () => {
-    if (schemaCreated) await pool.query(`DROP SCHEMA ${schema} CASCADE`);
-    await pool?.end();
-  });
+  afterAll(async () => { await db?.close(); });
 
   it("recovers a crashed write, blocks replay, and isolates ownership", async () => {
     await repository.begin(firstRun, conversationId, "owner", sourceMessageId, "Create a product");
@@ -93,15 +62,15 @@ describe.skipIf(process.env.REACT_PG_TEST !== "1")("durable ReAct state on Postg
     const cid = randomUUID(), runId = randomUUID();
     await pool.query("INSERT INTO conversations(id,user_id,active_run_id) VALUES($1,'owner',$2)", [cid, runId]);
     await repository.begin(runId, cid, "owner", randomUUID(), "locked");
-    const lock = await pool.connect();
+    let release!: () => void;
+    const untilReleased = new Promise<void>(resolve => { release = resolve; });
+    const lock = pool.transaction(() => untilReleased);
     try {
-      await lock.query("BEGIN");
-      await lock.query("SELECT id FROM conversations WHERE id=$1 FOR UPDATE", [cid]);
       const journal = repository.journal(runId, cid, "owner", Date.now() + 80);
-      await expect(journal.start({ id: "a", name: "write", arguments: {} }, 1, "write")).rejects.toThrow(/timeout|deadline/);
+      await expect(journal.start({ id: "a", name: "write", arguments: {} }, 1, "write")).rejects.toThrow(/deadline/);
     } finally {
-      await lock.query("ROLLBACK");
-      lock.release();
+      release();
+      await lock;
     }
     expect((await repository.list(cid, "owner"))[0].steps).toEqual([]);
   });
@@ -116,9 +85,9 @@ describe.skipIf(process.env.REACT_PG_TEST !== "1")("durable ReAct state on Postg
     await db.addMessage(messageId, conversationId, "user", "old");
     await pool.query(`UPDATE conversations SET metadata='{"contextSummary":{"count":2,"text":"old"},"keep":true}' WHERE id=$1`, [conversationId]);
     expect(await db.deleteMessagesFromAndAfter(conversationId, randomUUID())).toBe(false);
-    expect((await pool.query("SELECT metadata FROM conversations WHERE id=$1", [conversationId])).rows[0].metadata.contextSummary).toBeDefined();
+    expect((await db.getConversation(conversationId))?.metadata.contextSummary).toBeDefined();
     expect(await db.deleteMessagesFromAndAfter(conversationId, messageId)).toBe(true);
-    expect((await pool.query("SELECT metadata FROM conversations WHERE id=$1", [conversationId])).rows[0].metadata).toEqual({ keep: true });
+    expect((await db.getConversation(conversationId))?.metadata).toEqual({ keep: true });
   });
 
   it("retains the original answer until the exact replacement is ready under the same lease", async () => {
@@ -187,6 +156,11 @@ describe.skipIf(process.env.REACT_PG_TEST !== "1")("durable ReAct state on Postg
     expect((await journal.start(call, 2, "write")).result?.errorKind).toBe("unknown_outcome");
     await db.releaseConversationRun(cid, runId);
     expect(await repository.resolve(cid, "owner", operationId, "succeeded")).toBe(true);
+    const [run] = await repository.list(cid, "owner");
+    expect(run.steps[0]).toMatchObject({
+      input: { id: 1 },
+      result: { verifiedBy: "owner", previousResult: { content: "old private result", errorKind: "unknown_outcome" } },
+    });
     expect(await repository.hasPendingOperations(cid, "owner")).toBe(false);
     expect(await repository.recoveryContext(cid, "owner")).toBeUndefined();
   });
@@ -196,7 +170,7 @@ describe.skipIf(process.env.REACT_PG_TEST !== "1")("durable ReAct state on Postg
     await pool.query("INSERT INTO conversations(id,user_id,active_run_id) VALUES($1,'owner',$2)", [cid, runId]);
     await repository.begin(runId, cid, "owner", randomUUID(), "old");
     await repository.finish(runId, "cancelled", { totalTokens: 0, iterations: 1 });
-    await pool.query("INSERT INTO traces(id,conversation_id,metadata) VALUES($1,$2,$3)", [traceId, cid, { runId }]);
+    await pool.query("INSERT INTO traces(id,conversation_id,metadata) VALUES($1,$2,$3)", [traceId, cid, JSON.stringify({ runId })]);
     const summary = { totalTokens: 15, cachedPromptTokens: 3, totalCost: 0.01, attempts: [
       { attempt: 1, purpose: "reasoning" as const, usage: { promptTokens: 11, completionTokens: 4 }, modelId: "m" },
     ] };
@@ -205,22 +179,27 @@ describe.skipIf(process.env.REACT_PG_TEST !== "1")("durable ReAct state on Postg
     for (let i = 0; i < 2; i++) await repository.reconcileUsage(runId, cid, "owner", traceId, summary);
     expect((await repository.list(cid, "owner"))[0]).toMatchObject({ status: "cancelled", state: { ...summary, iterations: 1 } });
     const { rows } = await pool.query("SELECT * FROM traces WHERE id=$1", [traceId]);
-    expect(rows[0]).toMatchObject({ total_tokens: 15, metadata: { runId, ...summary } });
+    expect(rows[0].total_tokens).toBe(15);
+    expect(JSON.parse(rows[0].metadata)).toMatchObject({ runId, ...summary });
   });
 
-  it("expires while queued for a connection, then releases the late connection without starting a step", async () => {
-    const clients = await Promise.all(Array.from({ length: pool.options.max! }, () => pool.connect()));
+  it("cancels a queued transaction without starting a step after the blocker exits", async () => {
+    const cid = randomUUID(), runId = randomUUID();
+    await pool.query("INSERT INTO conversations(id,user_id,active_run_id) VALUES($1,'owner',$2)", [cid, runId]);
+    await repository.begin(runId, cid, "owner", randomUUID(), "abort");
+    const controller = new AbortController();
+    let release!: () => void;
+    const untilReleased = new Promise<void>(resolve => { release = resolve; });
+    const lock = pool.transaction(() => untilReleased);
     try {
-      const journal = repository.journal(randomUUID(), conversationId, "owner", Date.now() + 30);
-      const result = journal.start({ id: "late", name: "write", arguments: {} }, 1, "write");
-      await expect(result).rejects.toThrow(/deadline/);
-      expect(pool.waitingCount).toBe(1);
+      const journal = repository.journal(runId, cid, "owner");
+      const result = journal.start({ id: "late", name: "write", arguments: {} }, 1, "write", controller.signal);
+      controller.abort(new Error("cancelled"));
+      await expect(result).rejects.toThrow("cancelled");
     } finally {
-      for (const client of clients) client.release();
+      release();
+      await lock;
     }
-    await pool.query("SELECT 1");
-    expect(pool.waitingCount).toBe(0);
-    expect(pool.idleCount).toBe(pool.totalCount);
     expect((await pool.query("SELECT 1 FROM agent_steps WHERE tool_call_id='late'")).rowCount).toBe(0);
   });
 

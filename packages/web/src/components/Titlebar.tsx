@@ -15,6 +15,7 @@ export function Titlebar() {
   const { t } = useI18n();
   const desktop = typeof window !== "undefined" ? window.lotDesktop : undefined;
   const [maximized, setMaximized] = useState(false);
+  const [local] = useState(() => desktop?.getServerUrl?.()?.startsWith("http://127.0.0.1:"));
 
   useEffect(() => {
     if (!desktop) return;
@@ -34,7 +35,10 @@ export function Titlebar() {
       }}
     >
       <div className="titlebar-drag">
-        <span className="titlebar-title">{t("借势智算")}</span>
+        <span className="titlebar-title">
+          {local && <span className="titlebar-local" aria-hidden="true" />}
+          {local ? t("本地运行") : "Lot Agent"}
+        </span>
       </div>
       {!isMac && (
         <div className="titlebar-controls">

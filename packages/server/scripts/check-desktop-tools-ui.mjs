@@ -124,7 +124,7 @@ try {
       await page.mouse.click(10, 10);
       await panel.waitFor({ state: "detached" });
     } else {
-      await page.locator(".input-branding").waitFor();
+      await page.locator(".input-box textarea").waitFor();
       assert.equal(await page.locator(".desktop-workspace").count(), 0);
       assert.equal(await page.locator(".desktop-workspace-bar").count(), 0);
     }

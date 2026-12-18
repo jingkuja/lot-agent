@@ -1,9 +1,7 @@
 # Lot Agent 远程更新方案（OTA · 整镜像 tar 包 · 盒子主动拉取 · 自愈回滚）
 
-> 文档日期：2026-06-30 ｜ 整合并取代根目录旧版《远程更新方案.md》。
-> 适用范围：**应用容器（`server` / `worker` / `web`）的远程镜像更新**。
-> `postgres` / `redis` 当前随盒子部署，**后续上云**；本方案不更新数据容器，架构已为其上云预留。
-> 本目录同时提供盒子上**可直接执行的脚本与配置**（见文末「目录清单」）。
+> 本文适用于使用 SQLite 的单机版。盒子更新 `server` 和 `web` 两个镜像，数据保存在原来的 `app_data` 卷。
+> 旧版首次切换须先按[部署手册](../../docs/deployment.md)备份、停机并更新 Compose 和 OTA 文件。仅切换镜像标签不会迁移旧数据库。
 
 ---
 
@@ -14,7 +12,7 @@
 | 计算盒子在**客户现场**，你方运维无法物理接触 | 更新必须**远程 + 无人值守** |
 | 盒子**可出网**（HTTPS 访问你方更新服务端、下载文件） | ✅ 采用**盒子主动拉取（phone-home）**模型 |
 | 盒子已部署 **frp 内网穿透**，建立到你方的反向隧道 | ✅ 你方可经 frp **SSH 进盒子排错**（仅排错/兜底，不参与更新主流程） |
-| 进不去盒子常态排错 | ✅ 更新必须**自愈**：失败 100% 自动回滚 + 状态上报 |
+| 进不去盒子常态排错 | 更新失败后尝试回滚镜像，并上报结果 |
 
 由此定死的设计：
 
@@ -22,7 +20,7 @@
 2. **两条更新路径**：
    - **每晚定时**：仅当当前时间落在 `[UPDATE_WINDOW_START, UPDATE_WINDOW_END]`（默认 00:00–00:30）且有新版本时，执行版本更新。
    - **手动（中心服务端标记）**：你方在服务端给某盒子打 `update_now` 标记 → 盒子下一次轮询（≤5 分钟）即**绕过午夜窗口立即更新**。
-3. **100% 自愈回滚**：更新后健康检查失败 → 自动切回上一版镜像，绝不卡在坏版本。
+3. **尝试自动回滚**：更新后健康检查失败 → 尝试切回上一版镜像并再次检查健康状态。
 4. **产物 = 整镜像 tar 包**：`docker save` 出的 `lot-agent-app` / `lot-agent-web` 镜像包，盒子 `docker load` 后切 tag 重启。代码+依赖永远一致、回滚最干净。
 5. **frp 放 Docker 外、做 systemd 原生服务**：即使整个 Docker 栈挂了，隧道仍在 → 你还能 SSH 进盒子救场。这是「连回滚都失败」时的最后保险。
 
@@ -32,7 +30,7 @@
 
 ```
 ┌──────────── 你方中心服务器 ────────────┐        ┌──────────── frp 服务端 frps ───────────┐
-│  GET  /update/check    → 版本+update_now │        │  暴露 60022→盒子:22(SSH)、60080→盒子:80 │
+│  GET  /update/check    → 版本+update_now │        │  仅转发 60022→盒子:22 (SSH)             │
 │  GET  /artifacts/*.tar.gz  → 镜像包下载  │        │  你方经此反向隧道进盒子排错（仅兜底）   │
 │  POST /update/report   → 接收盒子上报    │        └────────────────────▲────────────────────┘
 │  （HTTPS + 静态文件 + 两个轻端点）       │                 frpc 出站长连│
@@ -42,12 +40,12 @@
 │  systemd 单元：                                                                            │
 │   • docker.service        （enabled，开机起 Docker）                                       │
 │   • frpc.service          （enabled，原生二进制，开机建隧道；Docker 挂了也在）             │
-│   • lot-agent.service      （oneshot：docker compose up -d，开机兜底拉起栈）               │
+│   • lot-agent.service      （oneshot：docker compose up -d --no-build，开机启动）               │
 │   • lot-updater.timer→.service（oneshot：每 ~5min 跑 update-run.sh）                       │
 │                                                                                           │
 │  Docker compose 栈（restart: unless-stopped，随 Docker 自恢复）：                          │
-│   app（被更新）： server   worker   web                                                    │
-│   data（不更新）：postgres  redis     ← 后续上云后从盒子移除                               │
+│   app（被更新）： server   web                                                             │
+│   data（不更新）：app_data 持久卷（含 SQLite 与本地密钥）                                  │
 └──────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -71,13 +69,13 @@
 ### 2.2 盒子上的 updater（`update-run.sh` + systemd timer）
 
 - **不再是容器**：作为**宿主机脚本**由 systemd 一次性运行，直接用宿主 `docker` / `docker compose`，**无需挂 docker.sock**。
-- 每次运行：拉 `check` → 决策（手动标记 / 午夜窗口）→ 下载校验 → `docker load` → 改 `.env` 切 tag → `compose up -d server worker web` → 健康检查 → 成败/回滚 → 上报。
+- 每次运行：拉 `check` → 决策（手动标记 / 午夜窗口）→ 下载校验 → `docker load` → 改 `.env` 切 tag → `compose up -d --no-build server web` → 健康检查 → 成败/回滚 → 上报。
 - 状态持久化在 `/var/lib/lot-ota/state.json`。
 
 ### 2.3 frpc（`frpc.service` + `frpc.toml`）
 
 - 原生二进制 `/usr/local/bin/frpc`，systemd `Restart=always`，开机自启。
-- 建立反向隧道：`frps:60022 → 盒子:22`（SSH 排错）、可选 `frps:60080 → 盒子:80`（web 现场调试）。
+- 建立反向隧道：仅转发 `frps:60022 → 盒子:22`。Web 无登录认证，需要排错时使用 SSH 本地转发。
 - **仅排错/兜底**，不在更新主流程内。
 
 ---
@@ -141,38 +139,35 @@
    d. previous_version = current_version（写 state，供回滚）
    e. 切 tag：写 .env 的 APP_TAG/WEB_TAG=target
         （compose 结构变化时：先拉 compose_url 覆盖 docker-compose.yml）
-   f. docker compose up -d server worker web   （只重建 app；data 容器不动）
+   f. docker compose up -d --no-build server web   （保留 app_data 卷）
    g. 健康检查（≤ HEALTH_TIMEOUT，默认 90s，见 §5）
         ├─ 通过：current_version=target；prune 过旧镜像（留最近 KEEP_VERSIONS 版）→ 上报 success
         └─ 失败：回滚 ↓
-5. 回滚（100% 命门）：
+5. 健康检查失败后回滚镜像
    a. 写回 .env 的 tag = previous_version（必要时恢复旧 compose）
-   b. docker compose up -d server worker web
+   b. docker compose up -d --no-build server web
    c. 复测健康；无论结果都上报 rolled_back + 失败详情（日志尾部）
 ```
 
 **关键不变量**：
-- **data 容器全程不动**：`compose up -d` 显式只列 `server worker web`。
+- 始终使用原 Compose 项目名和 `app_data` 卷。
 - **旧镜像不立即删**：回滚靠它，至少保留上一版。
-- **任何一步失败都不让盒子停在坏状态**：要么没更成（旧版继续跑），要么回滚回旧版。
+- 切版前下载失败时保留原服务，切版后健康检查失败则尝试回滚。
 
 ---
 
-## 5. 健康检查与 100% 回滚
+## 5. 健康检查与镜像回滚
 
 健康判定（盒子本地，updater 直接探测）：
 
 - **server**：容器内置 `HEALTHCHECK` 探 `:3000/health`（server 起得来 ⇒ 数据库连上、迁移跑完）。updater 读 `docker inspect -f '{{.State.Health.Status}}'` == `healthy`。
 - **web**：`curl http://127.0.0.1:${WEB_PORT}/healthz` == `ok`（nginx 本地健康端点，见 `deploy/nginx.conf`）。
-- **worker**：容器 `running` 即视为存活（compose 已禁用其 healthcheck，无 HTTP 口）。
 
-三者全绿才算健康；**必须有超时**，超时即判失败回滚，避免卡在「启动中」。
+两项检查均通过才算健康。达到超时时间后，更新程序尝试回滚镜像。
 
-回滚为何可靠：方案是**不可变镜像**，上一版镜像还在盒子本地，回滚只是改 `.env` tag + `compose up -d` 切回，**秒级、确定性**。
+镜像回滚会将 `.env` 里的标签切回上一版，保留 `app_data` 卷中的现有数据。SQLite 迁移不会随镜像降级。发布前必须验证旧镜像能读取升级后的数据库，无法兼容时改用人工停机升级并保留备份。
 
-> ⚠️ **迁移红线（最隐蔽的坑）**：代码回滚**不回滚数据库迁移**。因此迁移必须**只增不改、向后兼容**（沿用 `db/database.ts` 的 `IF NOT EXISTS` / `ADD COLUMN IF NOT EXISTS` 幂等约定），保证「旧代码也能跑在新库结构上」。否则回滚后旧代码遇新结构会报错。
-
-> 🛟 **双重失败兜底**：若连回滚都失败（极罕见），盒子可能不可用——此时经 **frp SSH** 进盒子人工救场（手动 `docker compose up -d`、改 `.env`、看日志）。这就是 frp 隧道在更新体系里的价值。
+> 🛟 **双重失败兜底**：若连回滚都失败（极罕见），盒子可能不可用——此时经 **frp SSH** 进盒子人工救场（手动 `docker compose up -d --no-build server web`、改 `.env`、看日志）。这就是 frp 隧道在更新体系里的价值。
 
 ---
 
@@ -199,18 +194,18 @@
 ```yaml
 services:
   server:
-    image: lot-agent-app:${APP_TAG:-1.0}
-  worker:
-    image: lot-agent-app:${APP_TAG:-1.0}
+    image: lot-agent-app:${APP_TAG:-local}
+    pull_policy: never
   web:
-    image: lot-agent-web:${WEB_TAG:-1.0}
+    image: lot-agent-web:${WEB_TAG:-local}
+    pull_policy: never
 ```
 
 `.env` 需含（updater 会改写这两行切版/回滚）：
 
 ```
-APP_TAG=1.0
-WEB_TAG=1.0
+APP_TAG=local
+WEB_TAG=local
 ```
 
 ---
@@ -219,7 +214,7 @@ WEB_TAG=1.0
 
 **盒子侧** `frpc.toml`（frp ≥ 0.52 TOML 格式，见本目录模板）建立反向隧道；由 `frpc.service` 开机自启、`Restart=always` 守护。
 
-**你方 frps（服务端）** 需放通对应 `remotePort`（如 60022 / 60080），并与盒子共享 `auth.token`。一盒一隧道，`remotePort` 按盒子编号区分（如 `6XX22`）。
+**你方 frps（服务端）** 需放通对应 `remotePort`（如 60022），并与盒子共享 `auth.token`。一盒一隧道，`remotePort` 按盒子编号区分（如 `6XX22`）。
 
 排错示例：`ssh -p 60022 user@frps.example.com` 即进入对应盒子。
 
@@ -231,7 +226,7 @@ WEB_TAG=1.0
 
 1. **Docker 本体**：`systemctl enable docker` → 开机起 Docker。
 2. **容器自恢复**：compose 服务 `restart: unless-stopped`（现有 compose 已配）→ Docker 起来后容器自动回来。
-3. **栈兜底拉起**：`lot-agent.service`（oneshot `docker compose up -d`，`enabled`）→ 处理「容器被删 / compose 变更 / 首启次序」边角情况。
+3. **栈兜底拉起**：`lot-agent.service`（oneshot `docker compose up -d --no-build server web`，`enabled`）→ 处理「容器被删 / compose 变更 / 首启次序」边角情况。
 4. **隧道与 updater**：`frpc.service`（enabled）+ `lot-updater.timer`（enabled，`OnBootSec` + `OnUnitActiveSec`）。
 
 重启后顺序：网络就绪 → docker → 容器自恢复 + lot-agent 兜底 → frpc 建隧道 → updater timer 开始轮询。
@@ -273,7 +268,7 @@ docker save lot-agent-web:$VER | gzip > lot-agent-web-$VER.tar.gz
 ```bash
 # 0) 前置：已装 Docker / docker compose；盒子可出网
 # 1) 拷贝部署文件到盒子 /opt/lot-agent（含 docker-compose.yml、Dockerfile 产出的镜像或首版 tar）
-# 2) 准备 .env（含 PG_PASSWORD / REDIS_PASSWORD / APP_TAG=1.0 / WEB_TAG=1.0 等）
+# 2) 准备 .env（含 APP_TAG=local / WEB_TAG=local 等）
 # 3) 准备 box.env（更新服务端地址、BOX_ID、BOX_TOKEN，由 box.env.example 复制）
 # 4) 配置 frpc.toml（serverAddr / auth.token / remotePort）
 # 5) 一键安装：放置脚本+systemd单元、装依赖(jq/curl)、装frpc、启用自启、首次拉起
@@ -285,7 +280,7 @@ sudo bash /opt/lot-agent/ota/install-box.sh
 ```bash
 systemctl is-enabled docker frpc lot-agent lot-updater.timer   # 均应 enabled
 systemctl status frpc lot-updater.timer --no-pager
-docker compose -f /opt/lot-agent/docker-compose.yml ps          # app+data 容器 Up/healthy
+docker compose -f /opt/lot-agent/docker-compose.yml ps          # server 和 web 均为 healthy
 ssh -p 60022 user@frps.example.com                              # 隧道可达
 ```
 
@@ -315,10 +310,9 @@ docker compose ps                     # 容器回到上一版且 healthy
 
 ## 13. 范围与后续演进
 
-**本方案做**：`server`/`worker`/`web` 三容器的镜像化远程更新（定时+手动、自愈回滚、状态上报）、frp 隧道、开机自启。
+**本方案做**：`server` 和 `web` 两个容器的镜像化远程更新（定时+手动、自愈回滚、状态上报）、frp 隧道、开机自启。
 
 **后续（不在本期）**：
-- **数据库上云**：postgres/redis 迁云后从盒子 compose 移除，app 改连云端连接串；盒子只剩 app + updater，本模型不变。
 - **updater 自更新**：首版假定 `update-run.sh` 不变；自替换机制列二期。
 - **灰度/分批发布**：`/update/check` 已带 `box_id`/`channel`，可扩展按盒子放量、强制升级。
 - **清单签名验签**：见 §11，建议二期。
@@ -336,7 +330,7 @@ docker compose ps                     # 容器回到上一版且 healthy
 | `docker-compose.override.yml` | 盒子 compose 目录 | 镜像 tag 参数化（`${APP_TAG}` / `${WEB_TAG}`） |
 | `frpc.toml` | 盒子 `/opt/lot-agent/ota/` | frp 客户端隧道配置模板 |
 | `systemd/frpc.service` | `/etc/systemd/system/` | frpc 原生服务，开机自启 |
-| `systemd/lot-agent.service` | `/etc/systemd/system/` | 开机 `docker compose up -d` 兜底 |
+| `systemd/lot-agent.service` | `/etc/systemd/system/` | 开机 `docker compose up -d --no-build server web` 兜底 |
 | `systemd/lot-updater.service` | `/etc/systemd/system/` | oneshot：跑 `update-run.sh` |
 | `systemd/lot-updater.timer` | `/etc/systemd/system/` | 每 ~5min + 开机后触发 updater |
 | `release.sh` | **构建机**（非盒子） | 发布：build→save→sha256→manifest→上传 |

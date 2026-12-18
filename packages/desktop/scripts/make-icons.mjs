@@ -1,36 +1,27 @@
-/**
- * Convert the supplied brand artwork without cropping or stretching it.
- * Run on macOS: pnpm --filter @lot-agent/desktop run icons
- * Generated PNGs are committed, so packaging on Windows needs no image tools.
- * electron-builder converts icon.png into native ICNS / ICO resources.
- */
-import fs from "node:fs";
+// pnpm --filter @lot-agent/desktop run icons
+// Use the server's existing sharp installation only when regenerating the
+// checked-in PNGs. Packaging converts icon.png into native ICNS / ICO files.
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawnSync } from "node:child_process";
 
-const outDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "build");
-const source = path.join(outDir, "icon-source.jpg");
-const icon = path.join(outDir, "icon.png");
-const tray = path.join(outDir, "tray-icon.png");
+const sharp = createRequire(new URL("../../server/package.json", import.meta.url))("sharp");
+const outDir = fileURLToPath(new URL("../build/", import.meta.url));
+const source = fileURLToPath(new URL("../../web/src/assets/lot/app-icon.svg", import.meta.url));
 
-if (process.platform !== "darwin") {
-  throw new Error("Icon regeneration uses macOS sips. Use the committed build/*.png files to package on other platforms.");
+// Keep the SVG's rounded silhouette within the macOS Dock icon grid.
+await sharp(source)
+  .resize(824, 824)
+  .extend({ top: 100, right: 100, bottom: 100, left: 100, background: "transparent" })
+  .png()
+  .toFile(path.join(outDir, "icon.png"));
+await sharp(source).resize(32, 32).png().toFile(path.join(outDir, "tray-icon.png"));
+
+// macOS tints the template's alpha mask according to the menu bar background.
+for (const scale of [1, 2]) {
+  const name = scale === 1 ? "tray-iconTemplate.png" : "tray-iconTemplate@2x.png";
+  await sharp(path.join(outDir, "tray-iconTemplate.svg"), { density: 72 * scale })
+    .png()
+    .toFile(path.join(outDir, name));
 }
-function sips(args) {
-  const result = spawnSync("sips", args, { encoding: "utf8" });
-  if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error(result.stderr || "sips failed");
-  return result.stdout;
-}
-fs.mkdirSync(outDir, { recursive: true });
-const metadata = sips(["-g", "pixelWidth", "-g", "pixelHeight", source]);
-const width = Number(metadata.match(/pixelWidth:\s*(\d+)/)?.[1]);
-const height = Number(metadata.match(/pixelHeight:\s*(\d+)/)?.[1]);
-if (!width || !height) throw new Error("Cannot read source artwork dimensions");
-const side = String(Math.max(width, height));
-// Keep the complete original composition on a white square canvas.
-sips(["-s", "format", "png", "--padToHeightWidth", side, side, "--padColor", "FFFFFF", source, "--out", icon]);
-sips(["--resampleHeightWidth", "1024", "1024", icon]);
-sips(["--resampleHeightWidth", "32", "32", icon, "--out", tray]);
 console.log("Brand icons written to", outDir);

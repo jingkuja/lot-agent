@@ -50,6 +50,8 @@ function upstreamHandler(
       res.writeHead(200, {
         "content-type": req.headers["content-type"] ?? "application/octet-stream",
         "x-echo-authorization": String(req.headers.authorization ?? ""),
+        "x-echo-session": String(req.headers["x-lot-desktop-session"] ?? ""),
+        "x-echo-token": String(req.headers["x-lot-local-token"] ?? ""),
         "x-echo-desktop-capability": String(req.headers["x-lot-desktop-capability"] ?? ""),
       });
       res.end(Buffer.concat(chunks));
@@ -250,18 +252,18 @@ describe("proxy", () => {
   });
 });
 
-describe("setup flow", () => {
-  // fetch normalizes Host, so use the HTTP client to exercise rebinding.
-  const controlRequest = (pathname: string, method: string, headers: Record<string, string>, body?: string) =>
-    new Promise<number>((resolve, reject) => {
-      const request = http.request(`${base}${pathname}`, { method, headers }, response => {
-        response.resume();
-        response.on("end", () => resolve(response.statusCode ?? 0));
-      });
-      request.on("error", reject);
-      request.end(body);
+// fetch normalizes Host, so use the HTTP client to exercise rebinding.
+const controlRequest = (pathname: string, method: string, headers: Record<string, string>, body?: string) =>
+  new Promise<number>((resolve, reject) => {
+    const request = http.request(`${base}${pathname}`, { method, headers }, response => {
+      response.resume();
+      response.on("end", () => resolve(response.statusCode ?? 0));
     });
+    request.on("error", reject);
+    request.end(body);
+  });
 
+describe("setup flow", () => {
   it("serves the setup page on / when no server is configured", async () => {
     serverUrl = null;
     const res = await fetch(`${base}/`);
@@ -379,5 +381,37 @@ describe("desktop agent transport", () => {
     await reader.cancel().catch(() => {});
     for (let i = 0; i < 50 && !cancelledUpstream; i++) await new Promise(resolve => setTimeout(resolve, 10));
     expect(cancelledUpstream).toBe(true);
+  });
+});
+
+describe("standalone proxy", () => {
+  it("authenticates the renderer and forwards only the backend credential to its exact origin", async () => {
+    await handle?.close();
+    const backend = { url: upstreamUrl, token: "server-token" };
+    handle = await startLocalServer({
+      webDistDir: distDir,
+      getServerUrl: () => upstreamUrl,
+      onServerUrlChange: async () => ({ ok: true }),
+      session: "window-secret",
+      backend,
+    });
+    base = `http://127.0.0.1:${handle.port}`;
+    const headers = { "x-lot-desktop-session": "window-secret", "x-lot-local-token": "forged" };
+    expect((await fetch(base)).status).toBe(403);
+    expect((await fetch(`${base}/health`)).status).toBe(403);
+    expect((await fetch(`${base}/api/echo`, { method: "POST", headers: { ...headers, origin: "https://example.com" } })).status).toBe(403);
+    expect(await controlRequest("/api/echo", "POST", { ...headers, host: "untrusted.example" }, "test")).toBe(403);
+    const send = () => fetch(`${base}/api/echo`, { method: "POST", headers: { ...headers, origin: base }, body: "test" });
+    const response = await send();
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-echo-token")).toBe("server-token");
+    expect(response.headers.get("x-echo-session")).toBe("");
+    await response.text();
+    backend.url = "http://127.0.0.1:1234";
+    const remote = await send();
+    expect(remote.status).toBe(200);
+    expect(remote.headers.get("x-echo-token")).toBe("");
+    expect(remote.headers.get("x-echo-session")).toBe("");
+    await remote.text();
   });
 });

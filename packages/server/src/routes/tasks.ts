@@ -96,11 +96,10 @@ export function createTaskRoutes(service: AgentService) {
     const userId = c.get("userId");
     const id = c.req.param("id");
     const job = await service.jobQueue.get(id);
-    if (!job || (job as unknown as { userId?: string }).userId !== userId) {
+    if (!job || job.userId !== userId) {
       return c.json({ error: "Task not found" }, 404);
     }
-    const changed = await service.jobQueue.cancel(id);
-    if (changed) {
+    const changed = await service.jobQueue.cancel(id, async () => {
       // Reflect the cancel on the linked chat message right away (a job that
       // never starts — cancelled while queued — has no worker to do it).
       // Ids come from the task input, which only the server writes.
@@ -116,7 +115,7 @@ export function createTaskRoutes(service: AgentService) {
         await service.db.updateGenerationMetadata(input.redoMessageId, { conversationId: input.conversationId, userId },
           (metadata) => settleImageRedo(metadata, id));
       }
-    }
+    });
     const current = changed ? "cancelled" : (await service.jobQueue.get(id))?.status ?? job.status;
     return c.json({ ok: changed, status: current, cancellationRequested: current === "cancelled" });
   });
@@ -126,11 +125,7 @@ export function createTaskRoutes(service: AgentService) {
     const userId = c.get("userId");
     const id = c.req.param("id");
     const job = await service.jobQueue.get(id);
-    if (!job) {
-      return c.json({ error: "Task not found" }, 404);
-    }
-    // Ownership check — job.userId may or may not exist depending on JobQueue impl
-    if ((job as unknown as { userId?: string }).userId && (job as unknown as { userId?: string }).userId !== userId) {
+    if (!job || job.userId !== userId) {
       return c.json({ error: "Task not found" }, 404);
     }
     return c.json(job);

@@ -1,4 +1,5 @@
-import pg from "pg";
+import { resolve } from "node:path";
+import { SqliteDatabase } from "./sqlite.js";
 import {
   DEFAULT_INSTALLED_AGENT_IDS,
   GENERAL_AGENT_ID,
@@ -47,8 +48,7 @@ export interface StoredMessage {
   status: string;
   metadata: Record<string, unknown>;
   created_at: string;
-  /** Conversation-scoped, monotonically increasing order key (report #20).
-   * BIGINT — pg returns it as a string, converted to number in getMessages. */
+  /** Conversation-scoped, monotonically increasing order key. */
   seq: number;
 }
 
@@ -201,63 +201,39 @@ export interface StoredPublishRecord {
 }
 
 export interface DBConfig {
-  max?: number;
-  host: string;
-  port: number;
-  user: string;
-  password: string;
-  database: string;
+  path?: string;
 }
 
-const DEFAULT_CONFIG: DBConfig = {
-  host: "localhost",
-  port: 5432,
-  user: "postgres",
-  // No default password — must be supplied via config
-  password: "",
-  database: "lot",
-};
-
-function parsePgBigInt(value: number | string, column: string): number {
+function parseInteger(value: number | string, column: string): number {
   const parsed = Number(value);
   if (!Number.isSafeInteger(parsed)) {
-    throw new Error(`invalid ${column} returned by PostgreSQL`);
+    throw new Error(`invalid ${column} returned by SQLite`);
   }
   return parsed;
 }
 
 export class DB {
-  readonly pool: pg.Pool;
+  readonly pool: SqliteDatabase;
   private readonly secretBox: SecretBox;
 
-  /**
-   * `secretBox` defaults to `createSecretBox()` (reads `SECRET_MASTER_KEY`
-   * from the environment) so both the server and worker process — which
-   * construct `DB` independently but share the same env — encrypt/decrypt
-   * consistently with zero extra wiring. Tests that don't care about
-   * encryption can pass an explicit passthrough `new SecretBox(undefined)`
-   * to avoid depending on env state.
-   */
-  constructor(config?: Partial<DBConfig>, secretBox: SecretBox = createSecretBox()) {
-    const cfg = { ...DEFAULT_CONFIG, ...config };
-    this.pool = new pg.Pool({
-      host: cfg.host,
-      port: cfg.port,
-      user: cfg.user,
-      password: cfg.password,
-      database: cfg.database,
-      max: cfg.max ?? 20,
-      idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 5000,
-    });
+  constructor(config: DBConfig = {}, secretBox: SecretBox = createSecretBox()) {
+    const path = config.path ?? (process.env.VITEST ? ":memory:" : resolve(process.env.LOT_DATA_DIR || "data", "agent.db"));
+    this.pool = new SqliteDatabase(path);
     this.secretBox = secretBox;
   }
 
-  /** Normalizes/decrypts a user row in place (mutates and returns `row`).
-   * PostgreSQL BIGINT values are strings in `pg`; convert the user/token ids
-   * here so callers do not accidentally serialize them as JSON strings.
-   * Single choke point so every read path (getUserById, upsertUserByExternalId, …)
-   * returns normalized plaintext consistently. */
+  /** Only this repository returns these columns as structured objects. Other repositories decode their own schemas. */
+  private async query<T = any>(sql: string, params?: unknown[]) {
+    const result = await this.pool.query(sql, params);
+    for (const row of result.rows ?? []) {
+      for (const column of ["metadata", "api_keys", "tool_input", "attributes", "events", "input", "output", "focus", "context"]) {
+        if (typeof row[column] === "string") row[column] = JSON.parse(row[column]);
+      }
+      if (row.is_private != null) row.is_private = Boolean(row.is_private);
+    }
+    return { rows: result.rows as T[], rowCount: result.rowCount };
+  }
+
   private openUserRow<T extends {
     external_user_id?: number | string | null;
     managed_token_id?: number | string | null;
@@ -266,10 +242,10 @@ export class DB {
     managed_api_key?: string | null;
   }>(row: T): T {
     if (row.external_user_id != null) {
-      row.external_user_id = parsePgBigInt(row.external_user_id, "external_user_id") as T["external_user_id"];
+      row.external_user_id = parseInteger(row.external_user_id, "external_user_id") as T["external_user_id"];
     }
     if (row.managed_token_id != null) {
-      row.managed_token_id = parsePgBigInt(row.managed_token_id, "managed_token_id") as T["managed_token_id"];
+      row.managed_token_id = parseInteger(row.managed_token_id, "managed_token_id") as T["managed_token_id"];
     }
     if (row.api_key) {
       row.api_key = this.secretBox.open(row.api_key) as T["api_key"];
@@ -286,45 +262,48 @@ export class DB {
     return row;
   }
 
-  /**
-   * Run idempotent schema migrations. Owned by the SERVER process ONLY — the
-   * worker must not call this (see workers/index.ts). Keeping a single migration
-   * owner avoids two containers issuing concurrent DDL on startup, and means a
-   * worker never depends on / waits for the server to finish migrating: it just
-   * uses the pool created in the constructor.
-   */
   async migrate(): Promise<void> {
     await runMigrations(this.pool, migrations);
+  }
 
-    // Keep the physical schema as the source of truth during rolling upgrades.
-    // A previous deployment can have recorded migration 19 while its DDL was
-    // interrupted or applied to a different database; managed login writes
-    // this column, so repair that drift before the server accepts requests.
-    await this.pool.query(`
-      ALTER TABLE users ADD COLUMN IF NOT EXISTS phone VARCHAR(32)
-    `);
+  /** Only at startup, after obtaining exclusive database ownership and before accepting requests. */
+  async recoverInterruptedRuns(): Promise<void> {
+    await this.pool.transaction(async client => {
+      await client.exec(`
+        UPDATE agent_steps SET status=CASE WHEN effect='write' THEN 'unknown_outcome' ELSE 'failed' END, finished_at=now()
+          WHERE status='running';
+        UPDATE agent_runs SET finished_at=now(), status=CASE WHEN EXISTS (
+          SELECT 1 FROM agent_steps s WHERE s.run_id=agent_runs.id AND s.status='unknown_outcome'
+        ) THEN 'unknown_outcome' ELSE 'failed' END WHERE status='running';
+        UPDATE conversations SET active_run_id=NULL, run_started_at=NULL WHERE active_run_id IS NOT NULL;
+        UPDATE messages SET content=CASE WHEN content='飞书任务处理中…' THEN '' ELSE content || char(10,10) END
+          || '任务执行中断，结果待核实。', metadata=json_set(metadata,'$.feishuStatus','unknown')
+          WHERE id IN (SELECT result_message_id FROM feishu_inbox WHERE status='running');
+        UPDATE feishu_inbox SET status='unknown' WHERE status='running';
+      `);
+    });
   }
 
   async listConversationProjects(userId: string) {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "SELECT * FROM conversation_projects WHERE user_id = $1 ORDER BY created_at DESC, id DESC", [userId]);
     return rows;
   }
 
   async createConversationProject(id: string, userId: string, name: string) {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "INSERT INTO conversation_projects (id, user_id, name) VALUES ($1, $2, $3) RETURNING *", [id, userId, name]);
     return rows[0];
   }
 
   async ownsConversationProject(id: string, userId: string): Promise<boolean> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "SELECT id FROM conversation_projects WHERE id = $1 AND user_id = $2", [id, userId]);
     return rows.length > 0;
   }
 
   async setConversationProject(id: string, userId: string, projectId: string | null) {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "UPDATE conversations SET project_id = $3 WHERE id = $1 AND user_id = $2 RETURNING *", [id, userId, projectId]);
     return rows[0];
   }
@@ -341,9 +320,9 @@ export class DB {
     metadata?: Record<string, unknown>,
     projectId?: string | null
   ): Promise<Conversation> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `INSERT INTO conversations (id, title, model, provider, agent_id, user_id, metadata, project_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        RETURNING *`,
       [id, title, model ?? null, provider ?? null, agentId ?? "general", userId ?? "default", JSON.stringify(metadata ?? {}), projectId ?? null]
     );
@@ -351,7 +330,7 @@ export class DB {
   }
 
   async getConversationAgentId(id: string): Promise<string> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "SELECT agent_id FROM conversations WHERE id = $1",
       [id]
     );
@@ -359,7 +338,7 @@ export class DB {
   }
 
   async getConversation(id: string): Promise<Conversation | null> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "SELECT * FROM conversations WHERE id = $1",
       [id]
     );
@@ -428,26 +407,26 @@ export class DB {
       sql += ` LIMIT $${params.length}`;
     }
 
-    const { rows } = await this.pool.query(sql, params);
+    const { rows } = await this.query(sql, params);
     return rows;
   }
 
   async deleteConversation(id: string): Promise<boolean> {
-    const { rowCount } = await this.pool.query(
+    const { rowCount } = await this.query(
       "UPDATE conversations SET status = 'deleted' WHERE id = $1",
       [id]
     );
     return (rowCount ?? 0) > 0;
   }
 
-  /** Shallow-merge keys into a conversation's metadata JSONB. */
+  /** Shallow-merge keys into a conversation's metadata. */
   async mergeConversationMetadata(
     id: string,
     patch: Record<string, unknown>,
     runId?: string,
   ): Promise<void> {
-    const { rowCount } = await this.pool.query(
-      "UPDATE conversations SET metadata = metadata || $1::jsonb WHERE id = $2 AND ($3::uuid IS NULL OR active_run_id=$3)",
+    const { rowCount } = await this.query(
+      "UPDATE conversations SET metadata = merge_metadata(metadata, $1) WHERE id = $2 AND ($3 IS NULL OR active_run_id=$3)",
       [JSON.stringify(patch), id, runId]
     );
     if (runId && !rowCount) throw new Error("Conversation run no longer owns the execution lease");
@@ -457,7 +436,7 @@ export class DB {
     id: string,
     userId: string
   ): Promise<{ id: string; displayName: string } | null> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `SELECT metadata->'digitalEmployeeFocus' AS focus, metadata->'digitalEmployeeCurrentProfile' AS context
        FROM conversations WHERE id = $1 AND user_id = $2 AND status = 'active'`,
       [id, userId]
@@ -488,14 +467,14 @@ export class DB {
   /** Replaces the older customer-only field, so a conversation holds one object at a time. */
   async setConversationFocus(id: string, userId: string, focus: ConversationFocus | null): Promise<boolean> {
     const { rowCount } = focus
-      ? await this.pool.query(
+      ? await this.query(
           `UPDATE conversations
-           SET metadata = (metadata - 'digitalEmployeeCurrentProfile') || jsonb_build_object('digitalEmployeeFocus', $1::jsonb)
+           SET metadata = json_set(json_remove(metadata, '$.digitalEmployeeCurrentProfile'), '$.digitalEmployeeFocus', json($1))
            WHERE id = $2 AND user_id = $3 AND status = 'active'`,
           [JSON.stringify(focus), id, userId]
         )
-      : await this.pool.query(
-          `UPDATE conversations SET metadata = metadata - 'digitalEmployeeCurrentProfile' - 'digitalEmployeeFocus'
+      : await this.query(
+          `UPDATE conversations SET metadata = json_remove(metadata, '$.digitalEmployeeCurrentProfile', '$.digitalEmployeeFocus')
            WHERE id = $1 AND user_id = $2 AND status = 'active'`,
           [id, userId]
         );
@@ -503,43 +482,30 @@ export class DB {
   }
 
   async updateConversationTitle(id: string, title: string): Promise<void> {
-    await this.pool.query(
+    await this.query(
       "UPDATE conversations SET title = $1 WHERE id = $2",
       [title, id]
     );
   }
 
   async setConversationModel(id: string, modelId: string, providerId?: string): Promise<void> {
-    await this.pool.query(
+    await this.query(
       "UPDATE conversations SET model = $1, provider = $3 WHERE id = $2",
       [modelId, id, providerId ?? null]
     );
   }
 
-  /**
-   * Atomic run-lease claim (report #20 concurrency half / architecture #10).
-   * Two tabs/devices sending into the same conversation at once must not both
-   * start a turn — this is a plain CAS, not a queue: a caller that loses the
-   * race gets `false` back and the route turns that into an immediate 409,
-   * it never waits/retries.
-   *
-   * Succeeds (claims the lease) when the conversation has no active run, OR
-   * its existing lease is older than `staleMs`. The staleness branch exists
-   * purely as a crash/hang fallback for a holder process that died mid-turn
-   * without reaching its `finally`/release — a live request never needs it,
-   * since nothing refreshes `run_started_at` mid-stream. Returns whether THIS
-   * call won the claim (`false` also covers an unknown conversationId).
-   */
+  /** A concurrent sender loses the claim immediately. An expired heartbeat permits takeover. */
   async claimConversationRun(
     conversationId: string,
     runId: string,
     staleMs: number
   ): Promise<boolean> {
-    const { rowCount } = await this.pool.query(
+    const { rowCount } = await this.query(
       `UPDATE conversations
        SET active_run_id = $2, run_started_at = now()
        WHERE id = $1
-         AND (active_run_id IS NULL OR run_started_at < now() - make_interval(secs => $3::double precision / 1000.0))`,
+         AND (active_run_id IS NULL OR unixepoch(run_started_at, 'subsec') * 1000 < unixepoch('subsec') * 1000 - $3)`,
       [conversationId, runId, staleMs]
     );
     return (rowCount ?? 0) > 0;
@@ -552,7 +518,7 @@ export class DB {
    * ownership when it finally reaches its own (late) release.
    */
   async releaseConversationRun(conversationId: string, runId: string): Promise<void> {
-    await this.pool.query(
+    await this.query(
       `UPDATE conversations SET active_run_id = NULL, run_started_at = NULL
        WHERE id = $1 AND active_run_id = $2`,
       [conversationId, runId]
@@ -560,7 +526,7 @@ export class DB {
   }
 
   async renewConversationRun(conversationId: string, runId: string): Promise<boolean> {
-    const { rowCount } = await this.pool.query(
+    const { rowCount } = await this.query(
       `UPDATE conversations SET run_started_at=now() WHERE id=$1 AND active_run_id=$2`, [conversationId, runId]);
     return (rowCount ?? 0) > 0;
   }
@@ -586,44 +552,29 @@ export class DB {
       status?: string;
     } = {}
   ): Promise<void> {
-    // seq is allocated atomically via the `alloc` CTE: the UPDATE takes a row
-    // lock on the owning conversation, so concurrent inserts into the same
-    // conversation serialize on that lock and each gets a distinct,
-    // gap-free-per-writer next_seq (report #20). If the conversation row
-    // doesn't exist, `alloc` returns zero rows and the INSERT...SELECT
-    // inserts zero rows — stricter than the previous behavior (which would
-    // have silently inserted an orphaned message), and acceptable since a
-    // conversation_id with no owning row is already a caller bug.
-    const { rowCount } = await this.pool.query(
-      `WITH alloc AS (
-         UPDATE conversations SET next_seq = next_seq + 1,
-           metadata = CASE WHEN $12::jsonb IS NULL THEN metadata
-             WHEN $12::jsonb = 'null'::jsonb THEN metadata - 'mediaHold'
-             ELSE jsonb_set(COALESCE(metadata,'{}'::jsonb), '{mediaHold}', $12::jsonb) END
-         WHERE id = $2 AND ($11::uuid IS NULL OR active_run_id = $11) RETURNING next_seq
-       )
-       INSERT INTO messages (id, conversation_id, role, content, tool_call_id, token_count, model, latency_ms, metadata, status, seq)
-       SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, alloc.next_seq FROM alloc`,
-      [
-        id,
-        conversationId,
-        role,
-        content,
-        options.toolCallId ?? null,
-        options.tokenCount ?? null,
-        options.model ?? null,
-        options.latencyMs ?? null,
-        JSON.stringify(options.metadata ?? {}),
-        options.status ?? "completed",
-        options.runId ?? null,
-        role === "user" && options.mediaHold !== undefined ? JSON.stringify(options.mediaHold) : null,
-      ]
-    );
-    if (options.runId && !rowCount) throw new Error("Conversation execution lease lost before message persistence");
+    await this.pool.transaction(async client => {
+      const { rows } = await client.query(
+        `UPDATE conversations SET next_seq=next_seq+1,
+          metadata=CASE WHEN $3 IS NULL THEN metadata WHEN $3='null' THEN json_remove(metadata,'$.mediaHold')
+            ELSE json_set(metadata,'$.mediaHold',json($3)) END
+          WHERE id=$1 AND ($2 IS NULL OR active_run_id=$2) RETURNING next_seq`,
+        [conversationId, options.runId, role === "user" ? JSON.stringify(options.mediaHold) : null],
+      );
+      if (!rows.length) {
+        if (options.runId) throw new Error("Conversation execution lease lost before message persistence");
+        return;
+      }
+      await client.query(
+        `INSERT INTO messages (id, conversation_id, role, content, tool_call_id, token_count, model, latency_ms, metadata, status, seq)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+        [id, conversationId, role, content, options.toolCallId, options.tokenCount, options.model, options.latencyMs,
+          JSON.stringify(options.metadata ?? {}), options.status ?? "completed", rows[0].next_seq],
+      );
+    });
   }
 
   async updateChannelMessage(id: string, conversationId: string, content: string, metadata: Record<string, unknown>, runId: string) {
-    const result = await this.pool.query(`UPDATE messages m SET content=$3,metadata=m.metadata || $4::jsonb
+    const result = await this.query(`UPDATE messages AS m SET content=$3,metadata=merge_metadata(m.metadata,$4)
       FROM conversations c WHERE m.id=$1 AND m.conversation_id=$2 AND c.id=m.conversation_id AND c.active_run_id=$5`,
     [id,conversationId,content,JSON.stringify(metadata),runId]);
     if (!result.rowCount) throw new Error("Conversation execution lease lost before channel result persistence");
@@ -645,27 +596,17 @@ export class DB {
     // route's post-enqueue taskId write racing a cache-hit completion) can't
     // drag the message back to 'generating' and drop its assets. The image
     // submission receipt survives worker updates and later download retries.
-    await this.pool.query(
-      `UPDATE messages m SET status = $1, metadata = $2::jsonb ||
-         CASE WHEN m.metadata @> '{"chatGeneration":true}' THEN '{"chatGeneration":true}'::jsonb ELSE '{}'::jsonb END ||
-         CASE WHEN m.metadata ? 'chatSubmissionKey' THEN jsonb_build_object(
-           'chatSubmissionKey', m.metadata->'chatSubmissionKey', 'submissionTaskId', m.metadata->'submissionTaskId'
-         ) ELSE '{}'::jsonb END ||
-         CASE WHEN m.metadata ? 'providerId' THEN jsonb_build_object('providerId',m.metadata->'providerId') ELSE '{}'::jsonb END ||
-         CASE WHEN m.metadata ? 'requestId' THEN jsonb_build_object(
-           'requestId', m.metadata->'requestId',
-           'userMessageId', m.metadata->'userMessageId',
-           'imageInput', m.metadata->'imageInput',
-           'submissionTaskId', COALESCE(m.metadata->>'submissionTaskId', $2::jsonb->>'taskId')
-         ) ELSE '{}'::jsonb END
-       FROM conversations c
-       WHERE m.id = $3
-         AND m.conversation_id = $4
-         AND c.id = m.conversation_id
-         AND c.user_id = $5
-         AND m.status = 'generating'`,
-      [patch.status, JSON.stringify(patch.metadata), messageId, owner.conversationId, owner.userId]
-    );
+    await this.pool.transaction(async client => {
+      const current = await this.getGenerationMessage(messageId, owner.conversationId, owner.userId);
+      if (current?.status !== "generating") return;
+      const metadata = { ...patch.metadata };
+      for (const name of ["chatGeneration", "chatSubmissionKey", "submissionTaskId", "providerId", "requestId", "userMessageId", "imageInput"]) {
+        if (Object.hasOwn(current.metadata, name)) metadata[name] = current.metadata[name];
+      }
+      if (current.metadata.requestId) metadata.submissionTaskId ??= patch.metadata.taskId;
+      await client.query("UPDATE messages SET status=?,metadata=? WHERE id=? AND conversation_id=? AND status='generating'",
+        [patch.status, JSON.stringify(metadata), messageId, owner.conversationId]);
+    });
   }
 
   /**
@@ -677,9 +618,9 @@ export class DB {
     messageId: string,
     owner: { conversationId: string; userId: string }
   ): Promise<void> {
-    await this.pool.query(
-      `UPDATE messages m
-       SET status = 'cancelled', metadata = m.metadata || '{"status":"cancelled"}'::jsonb
+    await this.query(
+      `UPDATE messages AS m
+       SET status = 'cancelled', metadata = json_set(m.metadata, '$.status','cancelled')
        FROM conversations c
        WHERE m.id = $1
          AND m.conversation_id = $2
@@ -702,11 +643,10 @@ export class DB {
     error: string,
     owner: { conversationId: string; userId: string }
   ): Promise<void> {
-    await this.pool.query(
-      `UPDATE messages m
+    await this.query(
+      `UPDATE messages AS m
        SET status = 'failed',
-           metadata = COALESCE(m.metadata, '{}'::jsonb)
-             || jsonb_build_object('status', 'failed', 'error', $4::text)
+           metadata = json_set(m.metadata,'$.status','failed','$.error',$4)
        FROM conversations c
        WHERE m.id = $1
          AND m.conversation_id = $2
@@ -728,7 +668,7 @@ export class DB {
     conversationId: string,
     userId: string
   ): Promise<{ status: string; model?: string; metadata: Record<string, unknown> } | null> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `SELECT m.status, m.model, m.metadata
        FROM messages m
        JOIN conversations c ON c.id = m.conversation_id
@@ -752,32 +692,13 @@ export class DB {
     owner: { conversationId: string; userId: string },
     update: (metadata: Record<string, unknown>) => Record<string, unknown> | null
   ): Promise<boolean> {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
-      const { rows } = await client.query(
-        `SELECT m.metadata FROM messages m
-         JOIN conversations c ON c.id = m.conversation_id
-         WHERE m.id = $1 AND m.conversation_id = $2 AND c.user_id = $3
-         FOR UPDATE OF m`,
-        [messageId, owner.conversationId, owner.userId]
-      );
-      const current = rows[0]?.metadata;
-      const metadata = typeof current === "string" ? JSON.parse(current) : current;
-      const next = metadata && typeof metadata === "object" ? update(metadata as Record<string, unknown>) : null;
-      if (!next) {
-        await client.query("ROLLBACK");
-        return false;
-      }
-      await client.query("UPDATE messages SET metadata = $1 WHERE id = $2", [JSON.stringify(next), messageId]);
-      await client.query("COMMIT");
+    return this.pool.transaction(async client => {
+      const current = await this.getGenerationMessage(messageId, owner.conversationId, owner.userId);
+      const next = current && update(current.metadata);
+      if (!next) return false;
+      await client.query("UPDATE messages SET metadata = ? WHERE id = ?", [JSON.stringify(next), messageId]);
       return true;
-    } catch (error) {
-      await client.query("ROLLBACK").catch(() => {});
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   /** Add one composed picture to a finished generation message; the append is atomic, so two requests keep both. */
@@ -786,9 +707,9 @@ export class DB {
     composite: { url: string; mime: string; layout: string; gap: boolean },
     owner: { conversationId: string; userId: string }
   ): Promise<boolean> {
-    const { rowCount } = await this.pool.query(
-      `UPDATE messages m
-       SET metadata = jsonb_set(m.metadata, '{composites}', COALESCE(m.metadata->'composites', '[]'::jsonb) || $1::jsonb)
+    const { rowCount } = await this.query(
+      `UPDATE messages AS m
+       SET metadata = json_insert(m.metadata, '$.composites[#]', json($1))
        FROM conversations c
        WHERE m.id = $2
          AND m.conversation_id = $3
@@ -796,7 +717,7 @@ export class DB {
          AND c.user_id = $4
          AND m.metadata->>'status' = 'completed'
          AND COALESCE(m.metadata->'redo'->>'status', '') <> 'running'`,
-      [JSON.stringify([composite]), messageId, owner.conversationId, owner.userId]
+      [JSON.stringify(composite), messageId, owner.conversationId, owner.userId]
     );
     return (rowCount ?? 0) > 0;
   }
@@ -812,10 +733,10 @@ export class DB {
     messageId: string,
     owner: { conversationId: string; userId: string }
   ): Promise<boolean> {
-    const { rowCount } = await this.pool.query(
-      `UPDATE messages m
+    const { rowCount } = await this.query(
+      `UPDATE messages AS m
        SET status = 'generating',
-           metadata = COALESCE(m.metadata, '{}'::jsonb) || '{"status":"generating"}'::jsonb
+           metadata = json_set(m.metadata, '$.status','generating')
        FROM conversations c
        WHERE m.id = $1
          AND m.conversation_id = $2
@@ -828,7 +749,7 @@ export class DB {
   }
 
   async getImageSubmission(conversationId: string, requestId: string): Promise<StoredMessage | null> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `SELECT * FROM messages WHERE conversation_id = $1 AND role = 'assistant'
         AND metadata->>'kind' = 'generation' AND metadata->>'mediaType' = 'image'
         AND metadata->>'requestId' = $2 LIMIT 1`,
@@ -838,21 +759,11 @@ export class DB {
   }
 
   async getMessages(conversationId: string): Promise<StoredMessage[]> {
-    // NULLS FIRST is pure defense: every row should have a non-null seq after
-    // the 0002 migration's backfill + the atomic allocation in addMessage.
-    // created_at stays as the tiebreaker for defense-in-depth, not because
-    // seq can actually collide within a conversation (idx_messages_conv_seq
-    // enforces uniqueness).
-    const { rows } = await this.pool.query(
-      "SELECT * FROM messages WHERE conversation_id = $1 ORDER BY seq ASC NULLS FIRST, created_at ASC",
-      [conversationId]
-    );
-    // seq is BIGINT — pg returns it as a string; convert so callers get a number.
-    return rows.map((r) => ({ ...r, seq: Number(r.seq) }));
+    return (await this.query<StoredMessage>("SELECT * FROM messages WHERE conversation_id = ? ORDER BY seq", [conversationId])).rows;
   }
 
   async getToolCallsForConversation(conversationId: string): Promise<Map<string, StoredToolCall[]>> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `SELECT tc.* FROM message_tool_calls tc
        JOIN messages m ON m.id = tc.message_id
        WHERE m.conversation_id = $1
@@ -870,11 +781,11 @@ export class DB {
 
   /** Regeneration may replace only the latest user turn, never replay a submitted action. */
   async regenerationSource(conversationId: string, runId: string, userId: string, sourceId: string) {
-    const { rows } = await this.pool.query<Pick<StoredMessage, "content" | "metadata">>(
+    const { rows } = await this.query<Pick<StoredMessage, "content" | "metadata">>(
       `SELECT m.content, m.metadata FROM messages m JOIN conversations c ON c.id=m.conversation_id
        WHERE c.id=$1 AND c.active_run_id=$2 AND c.user_id=$3 AND m.id=$4 AND m.role='user'
          AND NOT EXISTS (SELECT 1 FROM messages later WHERE later.conversation_id=c.id AND later.seq>m.seq
-           AND (later.role='user' OR later.metadata @> '{"kind":"generation"}' OR later.metadata @> '{"chatGeneration":true}'))
+           AND (later.role='user' OR later.metadata->>'kind'='generation' OR later.metadata->>'chatGeneration'=1))
          AND NOT EXISTS (SELECT 1 FROM agent_runs r JOIN agent_steps s ON s.run_id=r.id
            WHERE r.conversation_id=c.id AND r.source_message_id=m.id AND s.effect='write'
            AND s.status IN ('running','succeeded','unknown_outcome'))`,
@@ -885,29 +796,25 @@ export class DB {
 
   /** Keep the source ID stable. Publish the replacement and retire the old reply together. */
   async retireRegeneratedTurn(conversationId: string, runId: string, sourceId: string) {
-    const { rowCount } = await this.pool.query(
-      `WITH boundary AS (
-         SELECT src.seq FROM conversations c JOIN messages src ON src.conversation_id=c.id
+    await this.pool.transaction(async client => {
+      const { rows } = await client.query(
+        `SELECT src.seq FROM conversations c JOIN messages src ON src.conversation_id=c.id
          WHERE c.id=$1 AND c.active_run_id=$2 AND src.id=$3 AND src.role='user'
            AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=c.id AND m.seq>src.seq AND m.role='user')
            AND NOT EXISTS (SELECT 1 FROM agent_runs r JOIN agent_steps s ON s.run_id=r.id
              WHERE r.conversation_id=c.id AND r.source_message_id=src.id AND r.id<>$2 AND s.effect='write'
-               AND s.status IN ('running','succeeded','unknown_outcome'))
-         FOR UPDATE OF c
-       ), accepted AS (
-         UPDATE messages m SET metadata=m.metadata-'replacementRunId'
-         FROM boundary b WHERE m.conversation_id=$1 AND m.seq>b.seq AND m.metadata->>'replacementRunId'=$2::uuid::text
-         RETURNING m.id
-       ), deleted AS (
-         DELETE FROM messages m USING boundary b WHERE m.conversation_id=$1 AND m.seq>b.seq AND m.role IN ('assistant','tool')
-           AND m.metadata->>'replacementRunId' IS DISTINCT FROM $2::uuid::text
-           AND m.metadata->>'kind' IS DISTINCT FROM 'generation' AND m.metadata->>'chatGeneration' IS DISTINCT FROM 'true'
-           AND EXISTS (SELECT 1 FROM accepted)
-       ) UPDATE conversations SET metadata=COALESCE(metadata,'{}'::jsonb)-'contextSummary'
-         WHERE id=$1 AND EXISTS (SELECT 1 FROM accepted)`,
-      [conversationId, runId, sourceId],
-    );
-    if (!rowCount) throw new Error("The original turn has changed. Refresh the conversation.");
+               AND s.status IN ('running','succeeded','unknown_outcome'))`,
+        [conversationId, runId, sourceId],
+      );
+      if (!rows.length) throw new Error("The original turn has changed. Refresh the conversation.");
+      const args = [conversationId, rows[0].seq, runId];
+      await client.query(`DELETE FROM messages WHERE conversation_id=? AND seq>? AND role IN ('assistant','tool')
+        AND metadata->>'replacementRunId' IS NOT ? AND metadata->>'kind' IS NOT 'generation' AND metadata->>'chatGeneration' IS NOT 1`, args);
+      const { rowCount } = await client.query(`UPDATE messages SET metadata=json_remove(metadata,'$.replacementRunId')
+        WHERE conversation_id=? AND seq>? AND metadata->>'replacementRunId'=?`, args);
+      if (!rowCount) throw new Error("The original turn has changed. Refresh the conversation.");
+      await client.query("UPDATE conversations SET metadata=json_remove(metadata,'$.contextSummary') WHERE id=?", [conversationId]);
+    });
   }
 
   /**
@@ -923,44 +830,27 @@ export class DB {
    * replaying that part of the conversation could submit another paid request.
    */
   async deleteMessagesFromAndAfter(conversationId: string, messageId: string): Promise<boolean | "paid_generation" | "write_operation"> {
-    const { rowCount } = await this.pool.query(
-      `WITH deleted AS (
-         DELETE FROM messages
-         WHERE conversation_id = $1
-           AND NOT EXISTS (
-             SELECT 1 FROM agent_runs r JOIN agent_steps s ON s.run_id=r.id
-             WHERE r.conversation_id=$1 AND r.source_message_id=$2 AND s.effect='write'
-               AND s.status IN ('running','succeeded','unknown_outcome')
-           )
-           AND seq >= (SELECT seq FROM messages WHERE id = $2 AND conversation_id = $1 AND role='user')
-           AND NOT EXISTS (SELECT 1 FROM messages WHERE conversation_id=$1 AND role='user'
-             AND seq > (SELECT seq FROM messages WHERE id = $2 AND conversation_id = $1))
-           AND NOT EXISTS (
-             SELECT 1 FROM messages WHERE conversation_id = $1 AND (metadata @> '{"kind":"generation"}' OR metadata @> '{"chatGeneration":true}')
-               AND seq >= (SELECT seq FROM messages WHERE id = $2 AND conversation_id = $1)
-           )
-         RETURNING id
-       )
-       UPDATE conversations SET metadata = COALESCE(metadata, '{}'::jsonb) - 'contextSummary' -
-         CASE WHEN metadata->'mediaHold'->>'sourceMessageId'=$2::uuid::text THEN ARRAY['mediaHold'] ELSE ARRAY[]::text[] END
-       WHERE id = $1 AND EXISTS (SELECT 1 FROM deleted)`,
-      [conversationId, messageId]
-    );
-    if (rowCount) return true;
-    const blocked = await this.pool.query(
-      `SELECT 1 FROM messages WHERE conversation_id = $1 AND (metadata @> '{"kind":"generation"}' OR metadata @> '{"chatGeneration":true}')
-         AND seq >= (SELECT seq FROM messages WHERE id = $2 AND conversation_id = $1) LIMIT 1`,
-      [conversationId, messageId],
-    );
-    if (blocked.rowCount) return "paid_generation";
-    const writes = await this.pool.query(`SELECT 1 FROM agent_runs r JOIN agent_steps s ON s.run_id=r.id
-      WHERE r.conversation_id=$1 AND r.source_message_id=$2 AND s.effect='write'
-        AND s.status IN ('running','succeeded','unknown_outcome') LIMIT 1`, [conversationId, messageId]);
-    return writes.rowCount ? "write_operation" : false;
+    return this.pool.transaction(async client => {
+      const source = await client.query("SELECT seq FROM messages WHERE id = $2 AND conversation_id = $1 AND role='user'", [conversationId, messageId]);
+      if (!source.rows.length) return false;
+      const args = [conversationId, source.rows[0].seq];
+      const blocked = await client.query(`SELECT 1 FROM messages WHERE conversation_id=? AND seq>=?
+        AND (metadata->>'kind'='generation' OR metadata->>'chatGeneration'=1) LIMIT 1`, args);
+      if (blocked.rowCount) return "paid_generation";
+      const writes = await client.query(`SELECT 1 FROM agent_runs r JOIN agent_steps s ON s.run_id=r.id
+        WHERE r.conversation_id=? AND r.source_message_id=? AND s.effect='write'
+          AND s.status IN ('running','succeeded','unknown_outcome') LIMIT 1`, [conversationId, messageId]);
+      if (writes.rowCount) return "write_operation";
+      if ((await client.query("SELECT 1 FROM messages WHERE conversation_id=? AND seq>? AND role='user' LIMIT 1", args)).rowCount) return false;
+      await client.query("DELETE FROM messages WHERE conversation_id=? AND seq>=?", args);
+      await client.query(`UPDATE conversations SET metadata=json_remove(CASE WHEN metadata->>'$.mediaHold.sourceMessageId'=?
+        THEN json_remove(metadata,'$.mediaHold') ELSE metadata END,'$.contextSummary') WHERE id=?`, [messageId, conversationId]);
+      return true;
+    });
   }
 
   async getRatingsForConversation(conversationId: string): Promise<Map<string, number>> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `SELECT mr.message_id, mr.rating
        FROM message_ratings mr
        JOIN messages m ON m.id = mr.message_id
@@ -982,7 +872,7 @@ export class DB {
     toolName: string,
     toolInput: unknown
   ): Promise<void> {
-    await this.pool.query(
+    await this.query(
       `INSERT INTO message_tool_calls (message_id, tool_call_id, tool_name, tool_input)
        VALUES ($1, $2, $3, $4)`,
       [messageId, toolCallId, toolName, JSON.stringify(toolInput)]
@@ -990,7 +880,7 @@ export class DB {
   }
 
   async getToolCalls(messageId: string): Promise<StoredToolCall[]> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "SELECT * FROM message_tool_calls WHERE message_id = $1 ORDER BY created_at",
       [messageId]
     );
@@ -1005,7 +895,7 @@ export class DB {
   async getMessageOwner(
     messageId: string
   ): Promise<{ conversationId: string; userId: string | null } | null> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `SELECT m.conversation_id, c.user_id
        FROM messages m
        JOIN conversations c ON c.id = m.conversation_id
@@ -1023,7 +913,7 @@ export class DB {
     rating: number,
     feedback?: string
   ): Promise<MessageRating> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `INSERT INTO message_ratings (message_id, rating, feedback)
        VALUES ($1, $2, $3)
        ON CONFLICT (message_id) DO UPDATE SET rating = $2, feedback = $3, updated_at = now()
@@ -1034,7 +924,7 @@ export class DB {
   }
 
   async getRating(messageId: string): Promise<MessageRating | null> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "SELECT * FROM message_ratings WHERE message_id = $1",
       [messageId]
     );
@@ -1042,7 +932,7 @@ export class DB {
   }
 
   async removeRating(messageId: string): Promise<boolean> {
-    const { rowCount } = await this.pool.query(
+    const { rowCount } = await this.query(
       "DELETE FROM message_ratings WHERE message_id = $1",
       [messageId]
     );
@@ -1062,7 +952,7 @@ export class DB {
     error_message?: string;
     metadata?: Record<string, unknown>;
   }): Promise<void> {
-    await this.pool.query(
+    await this.query(
       `INSERT INTO traces (id, conversation_id, model, provider, total_tokens, total_latency_ms, status, error_message, metadata)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
       [
@@ -1081,20 +971,20 @@ export class DB {
 
   async getTraces(conversationId?: string): Promise<StoredTrace[]> {
     if (conversationId) {
-      const { rows } = await this.pool.query(
+      const { rows } = await this.query(
         "SELECT * FROM traces WHERE conversation_id = $1 ORDER BY created_at DESC",
         [conversationId]
       );
       return rows;
     }
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "SELECT * FROM traces ORDER BY created_at DESC LIMIT 50"
     );
     return rows;
   }
 
   async getTrace(traceId: string): Promise<StoredTrace | null> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "SELECT * FROM traces WHERE id = $1",
       [traceId]
     );
@@ -1114,7 +1004,7 @@ export class DB {
     start_time: string;
     end_time?: string;
   }): Promise<void> {
-    await this.pool.query(
+    await this.query(
       `INSERT INTO spans (id, trace_id, parent_span_id, name, status, attributes, events, start_time, end_time)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
       [
@@ -1132,7 +1022,7 @@ export class DB {
   }
 
   async getSpans(traceId: string): Promise<StoredSpan[]> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "SELECT * FROM spans WHERE trace_id = $1 ORDER BY start_time ASC",
       [traceId]
     );
@@ -1142,7 +1032,7 @@ export class DB {
   // ── Assets ──
 
   async getOwnedImageShare(storageKey: string, userId: string): Promise<{ token: string | null } | null> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `SELECT share_token AS token FROM assets WHERE storage_key = $1 AND user_id = $2
        AND (material_purpose = 'output' OR share_token IS NOT NULL OR EXISTS(
          SELECT 1 FROM generation_asset_references r WHERE r.asset_id = assets.id AND r.role = 'output'))
@@ -1153,7 +1043,7 @@ export class DB {
   }
 
   async createImageShare(storageKey: string, userId: string, token: string, title: string): Promise<{ token: string; title: string; url: string } | null> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `UPDATE assets SET share_token = COALESCE(share_token, $3), share_title = $4
        WHERE storage_key = $1 AND user_id = $2
          AND (material_purpose = 'output' OR share_token IS NOT NULL OR EXISTS(
@@ -1166,7 +1056,7 @@ export class DB {
   }
 
   async getSharedImage(token: string): Promise<{ title: string; url: string; mime: string } | null> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `SELECT share_title AS title, url, mime FROM assets WHERE share_token = $1
        AND ((type = 'image' AND mime IN ('image/png', 'image/jpeg', 'image/webp', 'image/gif')) OR (type = 'video' AND mime = 'video/mp4'))`,
       [token]
@@ -1175,7 +1065,7 @@ export class DB {
   }
 
   async revokeImageShare(token: string, userId: string): Promise<boolean> {
-    const { rowCount } = await this.pool.query(
+    const { rowCount } = await this.query(
       "UPDATE assets SET share_token = NULL, share_title = NULL WHERE share_token = $1 AND user_id = $2",
       [token, userId]
     );
@@ -1199,7 +1089,7 @@ export class DB {
     idempotent?: boolean;
     materialPurpose?: "output" | "dependency" | "version";
   }): Promise<void> {
-    await this.pool.query(
+    await this.query(
       `INSERT INTO assets (id, task_id, user_id, type, storage_key, url, mime, size_bytes, width, height, duration_sec,
          original_name, is_private, material_purpose)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)${a.idempotent ? " ON CONFLICT (id) DO NOTHING" : ""}`,
@@ -1223,7 +1113,7 @@ export class DB {
   }
 
   async getAsset(id: string): Promise<StoredAsset | null> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "SELECT * FROM assets WHERE id = $1",
       [id]
     );
@@ -1233,27 +1123,27 @@ export class DB {
   /** The rows of `ids` that exist, in one query; ids must be UUIDs. */
   async getAssets(ids: string[]): Promise<StoredAsset[]> {
     if (!ids.length) return [];
-    return (await this.pool.query("SELECT * FROM assets WHERE id = ANY($1::uuid[])", [ids])).rows;
+    return (await this.query("SELECT * FROM assets WHERE id IN (SELECT value FROM json_each(?))", [JSON.stringify(ids)])).rows;
   }
 
   async getUploadByStorageKey(key: string): Promise<StoredAsset | null> {
-    const { rows } = await this.pool.query("SELECT * FROM assets WHERE type='upload' AND storage_key=$1", [key]);
+    const { rows } = await this.query("SELECT * FROM assets WHERE type='upload' AND storage_key=$1", [key]);
     return rows[0] ?? null;
   }
 
   /** A generated file (not an upload) by its storage key, for the /static/assets access check. */
   async getGeneratedByStorageKey(key: string): Promise<StoredAsset | null> {
-    const { rows } = await this.pool.query("SELECT * FROM assets WHERE type<>'upload' AND storage_key=$1 ORDER BY is_private DESC LIMIT 1", [key]);
+    const { rows } = await this.query("SELECT * FROM assets WHERE type<>'upload' AND storage_key=$1 ORDER BY is_private DESC LIMIT 1", [key]);
     return rows[0] ?? null;
   }
 
   /** Privacy is monotonic. Removing material from a draft never republishes it. */
   async protectMarketingUpload(id: string, userId: string): Promise<void> {
-    await this.pool.query("UPDATE assets SET is_private=true WHERE id=$1 AND user_id=$2 AND type='upload' AND NOT is_private", [id, userId]);
+    await this.query("UPDATE assets SET is_private=true WHERE id=$1 AND user_id=$2 AND type='upload' AND NOT is_private", [id, userId]);
   }
 
   async listUserUploads(userId: string): Promise<StoredAsset[]> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "SELECT * FROM assets WHERE user_id = $1 AND type = 'upload' ORDER BY created_at DESC, id DESC",
       [userId]
     );
@@ -1265,13 +1155,13 @@ export class DB {
     opts?: { before?: string; beforeId?: string; limit?: number },
   ): Promise<Array<StoredAsset & { cursor_time: string }>> {
     const limit = Math.min(100, Math.max(1, opts?.limit ?? 30));
-    const { rows } = await this.pool.query(
-      `SELECT a.*, a.created_at::text AS cursor_time
+    const { rows } = await this.query(
+      `SELECT a.*, a.created_at AS cursor_time
        FROM assets a
        WHERE a.user_id = $1 AND a.type = 'image'
          AND (a.material_purpose = 'output' OR a.share_token IS NOT NULL
            OR EXISTS (SELECT 1 FROM generation_asset_references r WHERE r.asset_id = a.id AND r.role = 'output'))
-         AND ($2::timestamptz IS NULL OR (a.created_at, a.id) < ($2::timestamptz, COALESCE($3::uuid, '00000000-0000-0000-0000-000000000000'::uuid)))
+         AND ($2 IS NULL OR (a.created_at, a.id) < ($2, COALESCE($3, '00000000-0000-0000-0000-000000000000')))
        ORDER BY a.created_at DESC, a.id DESC LIMIT $4`,
       [userId, opts?.before ?? null, opts?.beforeId ?? null, limit],
     );
@@ -1279,7 +1169,7 @@ export class DB {
   }
 
   async deleteUserUpload(id: string, userId: string): Promise<StoredAsset | null> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "DELETE FROM assets WHERE id = $1 AND user_id = $2 AND type = 'upload' RETURNING *",
       [id, userId]
     );
@@ -1289,7 +1179,7 @@ export class DB {
   // ── Users ──
 
   async upsertUserByEmail(email: string, name?: string): Promise<StoredUser> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `INSERT INTO users (email, name) VALUES ($1, $2)
        ON CONFLICT (email) DO UPDATE SET name = COALESCE($2, users.name)
        RETURNING *`,
@@ -1299,7 +1189,7 @@ export class DB {
   }
 
   async getUserById(id: string): Promise<StoredUser | null> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "SELECT * FROM users WHERE id = $1",
       [id]
     );
@@ -1307,7 +1197,7 @@ export class DB {
   }
 
   async getUserByWechatOpenid(openid: string): Promise<StoredUser | null> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "SELECT * FROM users WHERE wechat_openid = $1",
       [openid]
     );
@@ -1324,7 +1214,7 @@ export class DB {
     if (user.wechat_openid && user.wechat_openid !== openid) return "conflict";
     if (user.wechat_openid === openid) {
       if (unionid && !user.wechat_unionid) {
-        await this.pool.query(
+        await this.query(
           "UPDATE users SET wechat_unionid = $2 WHERE id = $1",
           [userId, unionid]
         );
@@ -1334,7 +1224,7 @@ export class DB {
     const existing = await this.getUserByWechatOpenid(openid);
     if (existing && existing.id !== userId) return "taken";
     try {
-      await this.pool.query(
+      await this.query(
         `UPDATE users
             SET wechat_openid = $2,
                 wechat_unionid = COALESCE($3, wechat_unionid)
@@ -1343,7 +1233,7 @@ export class DB {
       );
       return "ok";
     } catch (err) {
-      if ((err as { code?: string }).code === "23505") return "taken";
+      if ((err as { errcode?: number }).errcode === 2067) return "taken";
       throw err;
     }
   }
@@ -1353,7 +1243,7 @@ export class DB {
     openid: string,
     unionid?: string | null
   ): Promise<"ok" | "taken" | "conflict"> {
-    await this.pool.query(
+    await this.query(
       `UPDATE users
           SET wechat_openid = NULL,
               wechat_unionid = NULL
@@ -1371,7 +1261,7 @@ export class DB {
     const activePlain = args.apiKeys[0]?.apiKey ?? null;
     const active = activePlain ? this.secretBox.seal(activePlain) : null;
     const sealedKeys = args.apiKeys.map((k) => ({ ...k, apiKey: this.secretBox.seal(k.apiKey) }));
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `INSERT INTO users (external_user_id, username, name, api_key, api_keys, email)
          VALUES ($1, $2, $2, $3, $4, $5)
        ON CONFLICT (external_user_id)
@@ -1394,7 +1284,7 @@ export class DB {
     status?: string;
   }): Promise<StoredUser> {
     const sealedManagedKey = this.secretBox.seal(args.apiKey);
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `INSERT INTO users (
          external_user_id, username, name, email, phone, managed_token_id,
          managed_api_key, credential_version, managed_key_status, managed_key_provisioned_at
@@ -1426,7 +1316,7 @@ export class DB {
   }
 
   async updateUserPhone(id: string, phone: string): Promise<StoredUser | null> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "UPDATE users SET phone = $2 WHERE id = $1 RETURNING *",
       [id, maskPhone(phone)]
     );
@@ -1434,7 +1324,7 @@ export class DB {
   }
 
   async updateUserDisplayName(id: string, name: string): Promise<StoredUser | null> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "UPDATE users SET name = $2 WHERE id = $1 RETURNING *",
       [id, name]
     );
@@ -1442,7 +1332,7 @@ export class DB {
   }
 
   async getUserByExternalId(externalUserId: number): Promise<StoredUser | null> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "SELECT * FROM users WHERE external_user_id = $1",
       [externalUserId]
     );
@@ -1450,11 +1340,11 @@ export class DB {
   }
 
   async countUserOwnedRecords(userId: string): Promise<{ conversations: number; assets: number; tasks: number }> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `SELECT
-         (SELECT COUNT(*)::int FROM conversations WHERE user_id = $1) AS conversations,
-         (SELECT COUNT(*)::int FROM assets WHERE user_id = $1) AS assets,
-         (SELECT COUNT(*)::int FROM tasks WHERE user_id = $1) AS tasks`,
+         (SELECT COUNT(*) FROM conversations WHERE user_id = $1) AS conversations,
+         (SELECT COUNT(*) FROM assets WHERE user_id = $1) AS assets,
+         (SELECT COUNT(*) FROM tasks WHERE user_id = $1) AS tasks`,
       [userId]
     );
     return {
@@ -1466,48 +1356,33 @@ export class DB {
 
   async reassignUserOwnedData(fromUserId: string, toUserId: string): Promise<void> {
     if (!fromUserId || !toUserId || fromUserId === toUserId) return;
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
+    await this.pool.transaction(async client => {
       await client.query(
         `INSERT INTO user_balance (user_id, balance, daily_limit, monthly_limit)
          SELECT $1, balance, daily_limit, monthly_limit FROM user_balance WHERE user_id = $2
-         ON CONFLICT (user_id) DO UPDATE SET
-           balance = user_balance.balance + EXCLUDED.balance,
-           updated_at = now()`,
+         ON CONFLICT (user_id) DO UPDATE SET balance = user_balance.balance + EXCLUDED.balance, updated_at = now()`,
         [toUserId, fromUserId]
       );
-      await client.query("DELETE FROM user_balance WHERE user_id = $1", [fromUserId]);
-      const { rows } = await client.query<{ table_name: string; column_name: string }>(
-        `SELECT c.table_name, c.column_name
-           FROM information_schema.columns c
-           JOIN information_schema.tables t
-             ON t.table_schema = c.table_schema AND t.table_name = c.table_name
-          WHERE c.table_schema = 'public'
-            AND t.table_type = 'BASE TABLE'
-            AND c.column_name IN ('user_id', 'owner_user_id')
-            AND c.table_name NOT IN ('users', 'sessions', 'schema_migrations', 'user_balance')`
-      );
-      for (const row of rows) {
-        await reassignUserColumn(client, row.table_name, row.column_name, fromUserId, toUserId);
+      await client.query("DELETE FROM user_balance WHERE user_id = ?", [fromUserId]);
+      const { rows } = await client.query(`SELECT t.name AS table_name FROM sqlite_schema t, pragma_table_info(t.name) col
+        WHERE t.type='table' AND col.name='user_id' AND t.name NOT IN ('users','sessions','user_balance')
+        ORDER BY t.name='conversation_projects' DESC`);
+      for (const { table_name } of rows) {
+        if (!/^[a-z_][a-z0-9_]*$/.test(table_name)) throw new Error("Invalid table name");
+        await client.query(`UPDATE OR IGNORE "${table_name}" SET user_id=? WHERE user_id=?`, [toUserId, fromUserId]);
+        await client.query(`DELETE FROM "${table_name}" WHERE user_id=?`, [fromUserId]);
       }
-      await client.query("DELETE FROM sessions WHERE user_id = $1", [fromUserId]);
-      await client.query("COMMIT");
-    } catch (err) {
-      await client.query("ROLLBACK");
-      throw err;
-    } finally {
-      client.release();
-    }
+      await client.query("DELETE FROM sessions WHERE user_id = ?", [fromUserId]);
+    });
   }
 
   async deleteLocalUser(userId: string): Promise<void> {
-    await this.pool.query("DELETE FROM sessions WHERE user_id = $1", [userId]);
-    await this.pool.query("DELETE FROM users WHERE id = $1", [userId]);
+    await this.query("DELETE FROM sessions WHERE user_id = $1", [userId]);
+    await this.query("DELETE FROM users WHERE id = $1", [userId]);
   }
 
   async getUserApiKey(userId: string, managedOnly = false): Promise<string | null> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "SELECT managed_api_key, api_key FROM users WHERE id = $1",
       [userId]
     );
@@ -1516,7 +1391,7 @@ export class DB {
   }
 
   async getUserRuntimeApiKeys(userId: string, managedOnly = false): Promise<RawApiKeyEntry[]> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "SELECT managed_api_key, api_keys FROM users WHERE id = $1",
       [userId]
     );
@@ -1532,7 +1407,7 @@ export class DB {
   }
 
   async getUserApiKeys(userId: string): Promise<RawApiKeyEntry[]> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "SELECT api_keys FROM users WHERE id = $1",
       [userId]
     );
@@ -1550,7 +1425,7 @@ export class DB {
       throw new Error("index_out_of_range");
     }
     const active = keys[index].apiKey;
-    await this.pool.query("UPDATE users SET api_key = $1 WHERE id = $2", [
+    await this.query("UPDATE users SET api_key = $1 WHERE id = $2", [
       this.secretBox.seal(active),
       userId,
     ]);
@@ -1565,14 +1440,14 @@ export class DB {
    * token; hashing is entirely internal to this class.
    */
   async createSession(userId: string, token: string, expiresAt: Date): Promise<void> {
-    await this.pool.query(
+    await this.query(
       `INSERT INTO sessions (user_id, token_hash, expires_at) VALUES ($1, $2, $3)`,
       [userId, sha256Hex(token), expiresAt.toISOString()]
     );
   }
 
   async getSessionByToken(token: string): Promise<{ user_id: string; expires_at: string } | null> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "SELECT user_id, expires_at FROM sessions WHERE token_hash = $1",
       [sha256Hex(token)]
     );
@@ -1580,14 +1455,14 @@ export class DB {
   }
 
   async touchSession(token: string): Promise<void> {
-    await this.pool.query(
+    await this.query(
       "UPDATE sessions SET last_seen_at = now() WHERE token_hash = $1",
       [sha256Hex(token)]
     );
   }
 
   async deleteSession(token: string): Promise<void> {
-    await this.pool.query("DELETE FROM sessions WHERE token_hash = $1", [sha256Hex(token)]);
+    await this.query("DELETE FROM sessions WHERE token_hash = $1", [sha256Hex(token)]);
   }
 
   /**
@@ -1598,7 +1473,7 @@ export class DB {
    * report), this is cleanup only. Returns the number of rows removed.
    */
   async deleteExpiredSessions(): Promise<number> {
-    const { rowCount } = await this.pool.query("DELETE FROM sessions WHERE expires_at < now()");
+    const { rowCount } = await this.query("DELETE FROM sessions WHERE expires_at < now()");
     return rowCount ?? 0;
   }
 
@@ -1611,7 +1486,7 @@ export class DB {
     verdict: string;
     detail: Record<string, unknown>;
   }): Promise<void> {
-    await this.pool.query(
+    await this.query(
       `INSERT INTO review_logs (user_id, task_id, content_type, verdict, detail)
        VALUES ($1, $2, $3, $4, $5)`,
       [r.userId, r.taskId ?? null, r.contentType, r.verdict, JSON.stringify(r.detail)]
@@ -1626,7 +1501,7 @@ export class DB {
     accessToken: string;
     expiresAt?: Date | null;
   }): Promise<void> {
-    await this.pool.query(
+    await this.query(
       `INSERT INTO platform_accounts (user_id, platform, access_token, expires_at)
        VALUES ($1, $2, $3, $4)
        ON CONFLICT (user_id, platform) DO UPDATE SET access_token = EXCLUDED.access_token, expires_at = EXCLUDED.expires_at`,
@@ -1635,7 +1510,7 @@ export class DB {
   }
 
   async getPlatformAccount(userId: string, platform: string): Promise<StoredPlatformAccount | null> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "SELECT * FROM platform_accounts WHERE user_id = $1 AND platform = $2",
       [userId, platform]
     );
@@ -1652,7 +1527,7 @@ export class DB {
     status: string;
     publishedUrl: string;
   }): Promise<StoredPublishRecord> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `INSERT INTO publish_records (user_id, platform, title, status, published_url)
        VALUES ($1, $2, $3, $4, $5)
        RETURNING *`,
@@ -1662,7 +1537,7 @@ export class DB {
   }
 
   async getPublishRecords(userId: string, limit = 100): Promise<StoredPublishRecord[]> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `SELECT * FROM publish_records WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2`,
       [userId, limit]
     );
@@ -1686,12 +1561,12 @@ export class DB {
     idempotencyKey?: string;
   }): Promise<void> {
     if (u.idempotencyKey) {
-      await this.pool.query(`INSERT INTO usage_logs (user_id,task_id,model_id,model_type,input_count,output_count,total_cost,idempotency_key)
+      await this.query(`INSERT INTO usage_logs (user_id,task_id,model_id,model_type,input_count,output_count,total_cost,idempotency_key)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (user_id,idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING`,
       [u.userId, u.taskId ?? null, u.modelId, u.modelType, u.inputCount, u.outputCount, u.totalCost, u.idempotencyKey]);
       return;
     }
-    await this.pool.query(
+    await this.query(
       `INSERT INTO usage_logs (user_id, task_id, model_id, model_type, input_count, output_count, total_cost)
        VALUES ($1, $2, $3, $4, $5, $6, $7)`,
       [
@@ -1707,9 +1582,9 @@ export class DB {
   }
 
   async getUsageLogs(userId: string, limit = 100): Promise<StoredUsageLog[]> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `SELECT id, user_id, task_id, model_id, model_type, input_count, output_count,
-              total_cost::float8 AS total_cost, created_at
+              total_cost AS total_cost, created_at
        FROM usage_logs WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2`,
       [userId, limit]
     );
@@ -1732,10 +1607,10 @@ export class DB {
       groupExpr = "model_id";
       keyExpr = "model_id";
     } else {
-      groupExpr = "date_trunc('day', created_at)::date";
-      keyExpr = "date_trunc('day', created_at)::date::text";
+      groupExpr = "date(created_at)";
+      keyExpr = "date(created_at)";
     }
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `SELECT ${keyExpr} AS key, COALESCE(SUM(total_cost), 0) AS total_cost, COUNT(*) AS count
        FROM usage_logs WHERE user_id = $1 GROUP BY ${groupExpr} ORDER BY total_cost DESC`,
       [userId]
@@ -1748,7 +1623,7 @@ export class DB {
   }
 
   async ensureUserBalance(userId: string): Promise<UserBalance> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `INSERT INTO user_balance (user_id) VALUES ($1)
        ON CONFLICT (user_id) DO UPDATE SET updated_at = now()
        RETURNING *`,
@@ -1766,25 +1641,25 @@ export class DB {
   }
 
   async getDailySpend(userId: string): Promise<number> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `SELECT COALESCE(SUM(total_cost), 0) AS total
-       FROM usage_logs WHERE user_id = $1 AND created_at >= date_trunc('day', now())`,
+       FROM usage_logs WHERE user_id = $1 AND created_at >= date('now')`,
       [userId]
     );
     return Number(rows[0].total);
   }
 
   async getMonthlySpend(userId: string): Promise<number> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `SELECT COALESCE(SUM(total_cost), 0) AS total
-       FROM usage_logs WHERE user_id = $1 AND created_at >= date_trunc('month', now())`,
+       FROM usage_logs WHERE user_id = $1 AND created_at >= date('now', 'start of month')`,
       [userId]
     );
     return Number(rows[0].total);
   }
 
   async getTotalSpend(userId: string): Promise<number> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `SELECT COALESCE(SUM(total_cost), 0) AS total
        FROM usage_logs WHERE user_id = $1`,
       [userId]
@@ -1797,7 +1672,7 @@ export class DB {
   async getUserAgents(userId: string): Promise<Map<string, number>> {
     const read = async () =>
       (
-        await this.pool.query(
+        await this.query(
           `SELECT agent_id, sort_order FROM user_agents
            WHERE user_id = $1 ORDER BY sort_order ASC`,
           [userId]
@@ -1808,7 +1683,7 @@ export class DB {
     if (rows.length === 0) {
       // 懒播种默认安装集(image/video/ppt),sort_order 按数组下标。
       for (let i = 0; i < DEFAULT_INSTALLED_AGENT_IDS.length; i++) {
-        await this.pool.query(
+        await this.query(
           `INSERT INTO user_agents (user_id, agent_id, sort_order) VALUES ($1, $2, $3)
            ON CONFLICT (user_id, agent_id) DO NOTHING`,
           [userId, DEFAULT_INSTALLED_AGENT_IDS[i], i]
@@ -1820,12 +1695,12 @@ export class DB {
   }
 
   async installUserAgent(userId: string, agentId: string): Promise<void> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `SELECT sort_order FROM user_agents WHERE user_id = $1`,
       [userId]
     );
     const order = nextSortOrder(rows.map((r) => Number(r.sort_order)));
-    await this.pool.query(
+    await this.query(
       `INSERT INTO user_agents (user_id, agent_id, sort_order) VALUES ($1, $2, $3)
        ON CONFLICT (user_id, agent_id) DO NOTHING`,
       [userId, agentId, order]
@@ -1833,26 +1708,26 @@ export class DB {
   }
 
   async uninstallUserAgent(userId: string, agentId: string): Promise<void> {
-    await this.pool.query(
+    await this.query(
       `DELETE FROM user_agents WHERE user_id = $1 AND agent_id = $2`,
       [userId, agentId]
     );
   }
 
   async promoteUserAgent(userId: string, agentId: string): Promise<void> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `SELECT sort_order FROM user_agents WHERE user_id = $1 AND agent_id <> $2`,
       [userId, GENERAL_AGENT_ID]
     );
     const order = promotedSortOrder(rows.map((r) => Number(r.sort_order)));
-    await this.pool.query(
+    await this.query(
       `UPDATE user_agents SET sort_order = $3 WHERE user_id = $1 AND agent_id = $2`,
       [userId, agentId, order]
     );
   }
 
   async isUserAgentInstalled(userId: string, agentId: string): Promise<boolean> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `SELECT 1 FROM user_agents WHERE user_id = $1 AND agent_id = $2`,
       [userId, agentId]
     );
@@ -1866,60 +1741,52 @@ export class DB {
     approval?: { sourceMessageId: string; count: number };
     taskId: string; messageId: string; conversationId: string; userId: string; runId: string;
     agentId: string; type: string; model: string; job: Record<string, unknown>; metadata: Record<string, unknown>;
-  }): Promise<boolean | { taskId: string; status: string }> {
-    const { rowCount } = await this.pool.query(
-      `WITH alloc AS (
-         SELECT next_seq + 1 AS next_seq, COALESCE((metadata->'mediaHold'->>'acceptedCount')::int, 0) AS accepted
-         FROM conversations
-         WHERE id = $3 AND user_id = $4 AND active_run_id = $5 AND agent_id = $6
-           AND metadata->'mediaHold'->>'sourceMessageId' IS NOT DISTINCT FROM $11::text
-           AND ($11 IS NULL OR (
-             metadata->'mediaHold'->>($10::jsonb->>'mediaType')='true'
-             AND COALESCE((metadata->'mediaHold'->>(($10::jsonb->>'mediaType') || 'Count'))::int, 1)=$12::int
-             AND COALESCE((metadata->'mediaHold'->>'acceptedCount')::int, 0)<$12
-           )) FOR UPDATE
-       ), receipt AS (
-         INSERT INTO messages (id, conversation_id, role, content, model, metadata, status, seq)
-         SELECT $2::uuid, $3, 'assistant', '', $8, $10::jsonb, 'generating', next_seq FROM alloc
-         ON CONFLICT (conversation_id, (metadata->>'chatSubmissionKey')) WHERE metadata ? 'chatSubmissionKey'
-           DO NOTHING RETURNING seq
-       ), advanced AS (
-         UPDATE conversations SET next_seq = receipt.seq,
-           metadata = CASE WHEN $11 IS NULL THEN metadata
-             WHEN alloc.accepted + 1 >= $12 THEN metadata - 'mediaHold'
-             ELSE jsonb_set(metadata, '{mediaHold,acceptedCount}', to_jsonb(alloc.accepted + 1)) END
-         FROM receipt, alloc WHERE conversations.id = $3 RETURNING conversations.id
-       )
-       INSERT INTO tasks (id, type, user_id, input) SELECT $1::uuid, $7, $4, $9::jsonb FROM advanced`,
-      [input.taskId, input.messageId, input.conversationId, input.userId, input.runId, input.agentId,
-        input.type, input.model, JSON.stringify(input.job), JSON.stringify(input.metadata),
-        input.approval?.sourceMessageId ?? null, input.approval?.count ?? null],
-    );
-    if (rowCount === 1) return true;
-    const key = input.metadata.chatSubmissionKey;
-    if (!key) return false;
-    // A separate statement sees a concurrent winner after ON CONFLICT waited for its commit.
-    const { rows } = await this.pool.query(
-      `SELECT m.metadata->>'submissionTaskId' AS "taskId", m.status FROM messages m JOIN conversations c ON c.id=m.conversation_id
-       WHERE c.id=$1 AND c.user_id=$2 AND c.active_run_id=$3 AND c.agent_id=$4
-         AND m.metadata ? 'chatSubmissionKey' AND m.metadata->>'chatSubmissionKey'=$5`,
-      [input.conversationId, input.userId, input.runId, input.agentId, key],
-    );
-    return rows[0] ?? false;
+  }, signal?: AbortSignal): Promise<boolean | { taskId: string; status: string }> {
+    return this.pool.transaction(async client => {
+      const { conversationId, userId, runId, agentId, metadata, approval } = input;
+      const { rows } = await this.query(
+        "SELECT metadata FROM conversations WHERE id=? AND user_id=? AND active_run_id=? AND agent_id=?",
+        [conversationId, userId, runId, agentId],
+      );
+      if (!rows.length) return false;
+      if (metadata.chatSubmissionKey) {
+        const previous = await client.query(
+          `SELECT metadata->>'submissionTaskId' AS taskId, status FROM messages WHERE conversation_id=? AND metadata->>'chatSubmissionKey'=?`,
+          [conversationId, metadata.chatSubmissionKey],
+        );
+        if (previous.rows.length) return previous.rows[0];
+      }
+      const hold = rows[0].metadata.mediaHold;
+      if (hold?.sourceMessageId !== approval?.sourceMessageId) return false;
+      if (approval) {
+        const kind = metadata.mediaType;
+        if (kind !== "image" && kind !== "video") return false;
+        const accepted = hold.acceptedCount ?? 0;
+        if (hold[kind] !== true || (hold[kind + "Count"] ?? 1) !== approval.count || accepted >= approval.count) return false;
+        if (accepted + 1 === approval.count) delete rows[0].metadata.mediaHold;
+        else hold.acceptedCount = accepted + 1;
+        await client.query("UPDATE conversations SET metadata=? WHERE id=?", [JSON.stringify(rows[0].metadata), conversationId]);
+      }
+      await this.addMessage(input.messageId, conversationId, "assistant", "", {
+        model: input.model, metadata, runId, status: "generating",
+      });
+      await this.createTask(input.taskId, input.type, input.job, userId);
+      return true;
+    }, signal);
   }
 
-  /** If Redis delivery failed, fence off late delivery unless a worker already claimed the task. */
   async failUnpublishedChatGeneration(taskId: string, messageId: string, error: string): Promise<boolean> {
-    const { rowCount } = await this.pool.query(
-      `WITH failed AS (
-         UPDATE tasks SET status = 'failed', error = $3, updated_at = now()
-         WHERE id = $1 AND status = 'pending' AND attempts = 0 RETURNING id
-       )
-       UPDATE messages SET status = 'failed', metadata = metadata || jsonb_build_object('status', 'failed', 'error', $3::text)
-       WHERE id = $2 AND metadata->>'taskId' = $1::uuid::text AND status = 'generating' AND EXISTS (SELECT 1 FROM failed)`,
-      [taskId, messageId, error],
-    );
-    return rowCount === 1;
+    return this.pool.transaction(async client => {
+      const failed = await client.query(
+        "UPDATE tasks SET status='failed',error=?,updated_at=now() WHERE id=? AND status='pending' AND attempts=0", [error, taskId],
+      );
+      if (!failed.rowCount) return false;
+      const message = await client.query(
+        `UPDATE messages SET status='failed',metadata=json_set(metadata,'$.status','failed','$.error',?)
+         WHERE id=? AND metadata->>'taskId'=? AND status='generating'`, [error, messageId, taskId],
+      );
+      return message.rowCount === 1;
+    });
   }
 
   async createTask(
@@ -1927,17 +1794,16 @@ export class DB {
     type: string,
     input: unknown,
     userId: string,
-    queueName = "lot-tasks"
   ): Promise<void> {
-    await this.pool.query(
-      `INSERT INTO tasks (id, type, input, user_id, queue_name)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [id, type, JSON.stringify(input), userId, queueName]
+    await this.query(
+      `INSERT INTO tasks (id, type, input, user_id)
+       VALUES ($1, $2, $3, $4)`,
+      [id, type, JSON.stringify(input), userId]
     );
   }
 
   async findOriginalImageTask(conversationId: string, messageId: string, userId: string): Promise<StoredTask | null> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       `SELECT * FROM tasks WHERE user_id = $1 AND type = 'image.generate'
        AND input->>'conversationId' = $2 AND input->>'assistantMessageId' = $3
        ORDER BY created_at DESC LIMIT 1`,
@@ -1947,7 +1813,7 @@ export class DB {
   }
 
   async getTask(id: string): Promise<StoredTask | null> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "SELECT * FROM tasks WHERE id = $1",
       [id]
     );
@@ -1955,72 +1821,24 @@ export class DB {
   }
 
   async updateTaskStatus(id: string, status: string): Promise<void> {
-    await this.pool.query(
+    await this.query(
       "UPDATE tasks SET status = $1, updated_at = now() WHERE id = $2",
       [status, id]
     );
   }
 
-  /**
-   * Mark a task running and record which attempt this is (jobs v2 retries).
-   * Terminal tasks require explicit recovery. Permitted automatic retries
-   * stay pending, and stalled workers may reclaim running tasks. A false
-   * means the worker must skip execution.
-   */
+  /** Only pending tasks are claimable. Recovery first verifies that resuming is safe. */
   async markTaskRunning(id: string, attempts: number): Promise<boolean> {
-    const { rowCount } = await this.pool.query(
+    const { rowCount } = await this.query(
       `UPDATE tasks SET status = 'running', attempts = $2, stage = NULL, error = NULL, error_code = NULL, updated_at = now()
-       WHERE id = $1 AND status IN ('pending','running')`,
+       WHERE id = $1 AND status = 'pending'`,
       [id, attempts]
     );
     return (rowCount ?? 0) > 0;
   }
 
-  /**
-   * markTaskRunning with a per-owner queue cap. Only rows still active in
-   * the caller's BullMQ queue count, so an orphaned running row cannot block the owner.
-   * The owner lock makes the check and the claim one step across workers.
-   */
-  async claimTaskWithinOwnerLimit(
-    id: string, attempts: number, userId: string, readLiveIds: () => Promise<string[]>, limit: number,
-  ): Promise<"claimed" | "busy" | "stopped"> {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
-      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`task-owner:${userId}`]);
-      // Read Redis after taking the owner lock. An earlier snapshot can omit a job that has just claimed the other slot.
-      const liveIds = await readLiveIds();
-      const busy = await client.query(
-        `SELECT count(*)::int AS n FROM tasks WHERE user_id=$2 AND status='running' AND id<>$1 AND id::text=ANY($3::text[])`,
-        [id, userId, liveIds]
-      );
-      if (busy.rows[0].n >= limit) {
-        await client.query(`UPDATE tasks SET stage='排队中：同账号已有视频在制作', updated_at=now() WHERE id=$1 AND status='pending'`, [id]);
-        await client.query("COMMIT");
-        return "busy";
-      }
-      const { rowCount } = await client.query(
-        `UPDATE tasks SET status = 'running', attempts = $2, stage = NULL, error = NULL, error_code = NULL, updated_at = now()
-         WHERE id=$1 AND user_id=$3 AND status IN ('pending','running')`,
-        [id, attempts, userId]
-      );
-      await client.query("COMMIT");
-      return rowCount ? "claimed" : "stopped";
-    } catch (error) { await client.query("ROLLBACK"); throw error; } finally { client.release(); }
-  }
-
-  /** A configured BullMQ retry is still live, never a user-visible failure. */
-  async markTaskRetryPending(id: string, attempts: number): Promise<void> {
-    await this.pool.query(
-      `UPDATE tasks SET status = 'pending', stage = '等待自动重试', error = NULL, error_code = NULL, updated_at = now()
-       WHERE id = $1 AND status = 'running' AND attempts = $2`,
-      [id, attempts]
-    );
-  }
-
-  /** Current status of a task row (workers poll this to observe cross-process cancellation). */
   async getTaskStatus(id: string): Promise<string | null> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "SELECT status FROM tasks WHERE id = $1",
       [id]
     );
@@ -2029,7 +1847,7 @@ export class DB {
 
   /** Cancel a task if it hasn't already reached a terminal state. Returns whether a row changed. */
   async cancelTask(id: string): Promise<boolean> {
-    const { rowCount } = await this.pool.query(
+    const { rowCount } = await this.query(
       "UPDATE tasks SET status = 'cancelled', stage = '已请求取消', updated_at = now() WHERE id = $1 AND status IN ('pending','running')",
       [id]
     );
@@ -2037,47 +1855,29 @@ export class DB {
   }
 
   async getTaskVendorId(id: string): Promise<string | null> {
-    const { rows } = await this.pool.query(
+    const { rows } = await this.query(
       "SELECT vendor_task_id FROM tasks WHERE id = $1",
       [id]
     );
     return rows[0]?.vendor_task_id ?? null;
   }
 
-  /** Age triggers a queue diagnostic, not an execution failure. */
-  async findStalePendingTasks(staleMs: number): Promise<StoredTask[]> {
-    const { rows } = await this.pool.query(
-      `SELECT * FROM tasks
-       WHERE status = 'pending' AND attempts = 0
-         AND queue_name = 'lot-tasks'
-         AND created_at < now() - make_interval(secs => $1::double precision / 1000)
-       ORDER BY updated_at, id LIMIT 100`,
-      [staleMs]
-    );
-    return rows as StoredTask[];
-  }
-
-  async setPendingTaskDiagnostic(id: string, stage: string): Promise<void> {
-    await this.pool.query(`UPDATE tasks SET stage=$2, updated_at=now()
-      WHERE id=$1 AND status='pending' AND attempts=0`, [id, stage]);
-  }
-
   /**
    * A NULL vendor ID is unclaimed. The empty string records a committed intent
    * until we receive a nonempty vendor ID. Never reset this on worker restart.
    */
-  async claimChatVideoSubmission(id: string, userId: string): Promise<boolean> {
-    const { rowCount } = await this.pool.query(
+  async claimVideoSubmission(id: string, userId: string): Promise<boolean> {
+    const { rowCount } = await this.query(
       `UPDATE tasks SET vendor_task_id = '', updated_at = now()
        WHERE id = $1 AND user_id = $2 AND type = 'video.generate' AND status = 'running'
-         AND input @> '{"chatGeneration":true}' AND vendor_task_id IS NULL`,
+         AND vendor_task_id IS NULL`,
       [id, userId]
     );
     return rowCount === 1;
   }
 
   async setTaskVendorId(id: string, vendorTaskId: string): Promise<void> {
-    await this.pool.query(
+    await this.query(
       "UPDATE tasks SET vendor_task_id = $1, updated_at = now() WHERE id = $2",
       [vendorTaskId, id]
     );
@@ -2086,20 +1886,20 @@ export class DB {
   /** Progress of a render that is resumed and runs clips in parallel: a lower value (a clip
    * restarting, a vendor reporting less) never moves the shown bar back. */
   async raiseTaskProgress(id: string, progress: number, stage: string): Promise<void> {
-    await this.pool.query(
-      "UPDATE tasks SET progress = GREATEST(COALESCE(progress, 0), $1), stage = $3, updated_at = now() WHERE id = $2",
+    await this.query(
+      "UPDATE tasks SET progress = MAX(COALESCE(progress, 0), $1), stage = $3, updated_at = now() WHERE id = $2",
       [progress, id, stage]
     );
   }
 
   async updateTaskProgress(id: string, progress: number, stage?: string): Promise<void> {
     if (stage === undefined) {
-      await this.pool.query(
+      await this.query(
         "UPDATE tasks SET progress = $1, updated_at = now() WHERE id = $2",
         [progress, id]
       );
     } else {
-      await this.pool.query(
+      await this.query(
         "UPDATE tasks SET progress = $1, stage = $3, updated_at = now() WHERE id = $2",
         [progress, id, stage]
       );
@@ -2109,7 +1909,7 @@ export class DB {
   // Success/failure only apply to live tasks: 'cancelled' (and any other
   // terminal state) must survive a slower worker finishing after the cancel.
   async setTaskResult(id: string, output: unknown): Promise<void> {
-    await this.pool.query(
+    await this.query(
       `UPDATE tasks SET output = $1, status = 'succeeded', progress = 100, updated_at = now()
        WHERE id = $2 AND status IN ('pending','running')`,
       [JSON.stringify(output), id]
@@ -2118,58 +1918,30 @@ export class DB {
 
   /** `errorCode` is always written, so a later failure never shows an earlier cause. */
   async setTaskError(id: string, error: string, errorCode?: string): Promise<void> {
-    await this.pool.query(
-      `WITH failed AS (
-         UPDATE tasks SET error = $1, error_code = $3, status = 'failed', updated_at = now()
-         WHERE id = $2 AND status IN ('pending','running') RETURNING id, input, user_id
-       )
-       UPDATE messages m SET status = 'failed', metadata = m.metadata || jsonb_build_object('status', 'failed', 'error', '生成任务失败')
-       FROM failed f, conversations c
-       WHERE m.id::text = f.input->>'assistantMessageId' AND m.conversation_id::text = f.input->>'conversationId'
-         AND m.conversation_id = c.id AND c.user_id = f.user_id
-         AND m.metadata @> '{"chatGeneration":true}' AND m.metadata->>'taskId' = f.id::text AND m.status = 'generating'`,
-      [error, id, errorCode ?? null]
-    );
-  }
-}
-
-function quoteIdent(name: string): string {
-  if (!/^[a-z_][a-z0-9_]*$/.test(name)) {
-    throw new Error(`unsafe sql identifier: ${name}`);
-  }
-  return `"${name}"`;
-}
-
-async function reassignUserColumn(
-  client: pg.PoolClient,
-  table: string,
-  column: string,
-  fromUserId: string,
-  toUserId: string
-): Promise<void> {
-  const tableIdent = quoteIdent(table);
-  const columnIdent = quoteIdent(column);
-  try {
-    await client.query(
-      `UPDATE ${tableIdent} SET ${columnIdent} = $1 WHERE ${columnIdent} = $2`,
-      [toUserId, fromUserId]
-    );
-  } catch (err) {
-    if ((err as { code?: string }).code !== "23505") throw err;
-    const { rows } = await client.query(
-      `SELECT ctid FROM ${tableIdent} WHERE ${columnIdent} = $1`,
-      [fromUserId]
-    );
-    for (const row of rows as Array<{ ctid: unknown }>) {
-      try {
+    await this.pool.transaction(async client => {
+      const { rows } = await this.query(
+        `UPDATE tasks SET error=?,error_code=?,status='failed',updated_at=now()
+         WHERE id=? AND status IN ('pending','running') RETURNING type,input,user_id`, [error, errorCode, id],
+      );
+      const task = rows[0];
+      if (!task?.input?.conversationId) return;
+      if (task.type === "image.set_redo" && task.input.redoMessageId) {
+        // A provider deleted while queued can fail before the redo handler has a chance to clear its card.
         await client.query(
-          `UPDATE ${tableIdent} SET ${columnIdent} = $1 WHERE ctid = $2`,
-          [toUserId, row.ctid]
+          `UPDATE messages AS m SET metadata=json_set(m.metadata,'$.redo.status','failed','$.redo.error','生成任务失败')
+           FROM conversations c WHERE m.id=? AND m.conversation_id=? AND c.id=m.conversation_id AND c.user_id=?
+             AND m.metadata->>'$.redo.taskId'=? AND m.metadata->>'$.redo.status'='running'`,
+          [task.input.redoMessageId, task.input.conversationId, task.user_id, id],
         );
-      } catch (inner) {
-        if ((inner as { code?: string }).code !== "23505") throw inner;
+        return;
       }
-    }
-    await client.query(`DELETE FROM ${tableIdent} WHERE ${columnIdent} = $1`, [fromUserId]);
+      if (!task.input.assistantMessageId) return;
+      await client.query(
+        `UPDATE messages AS m SET status='failed',metadata=json_set(m.metadata,'$.status','failed','$.error','生成任务失败')
+         FROM conversations c WHERE m.id=? AND m.conversation_id=? AND m.conversation_id=c.id AND c.user_id=?
+         AND m.metadata->>'taskId'=? AND m.status='generating'`,
+        [task.input.assistantMessageId, task.input.conversationId, task.user_id, id],
+      );
+    });
   }
 }

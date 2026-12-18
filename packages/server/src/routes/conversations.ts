@@ -348,7 +348,7 @@ export function createConversationRoutes(service: AgentService) {
     if (!conversation || conversation.user_id !== userId) {
       return c.json({ error: "Not found" }, 404);
     }
-    // PostgreSQL accepts multiple spellings of a UUID. Use the stored identity in hashes, leases and history comparisons.
+    // Use the stored identity in hashes, leases and history comparisons.
     const id = conversation.id;
     if (conversation.channel === "feishu") return c.json({ error: "请在飞书中发送或取消任务，此处保留完整记录" },409);
     try {
@@ -747,7 +747,7 @@ export function createGenerationRoutes(service: AgentService, deps: { assets?: O
       }
       const type = mediaType === "image" ? "image.generate" : "video.generate";
 
-      let posterReference;
+      let posterReference: ReturnType<PosterLibrary["select"]>;
       if (scene === "poster_remix") {
         const raw = frozen ? frozen.posterReference : body.posterReference;
         const reference = parsePosterReference(raw);
@@ -855,58 +855,52 @@ export function createGenerationRoutes(service: AgentService, deps: { assets?: O
         }
       }
 
-      // Persist user message.
+      // The card, both messages and the durable job either all survive a restart or all roll back.
       const userMessageId = randomUUID();
-      const imageInput = mediaType === "image" ? { scene, realText, references } : undefined;
-      await service.db.addMessage(userMessageId, conversationId, "user", prompt, imageInput ? { metadata: { imageInput } } : undefined);
-
-      // Persist pending assistant generation message, born 'generating' (the
-      // status column would otherwise default to 'completed'). Setting it at
-      // insert time closes the race where a cache-hit worker completes the
-      // message before a follow-up status write could land.
       const assistantMessageId = randomUUID();
+      const imageInput = mediaType === "image" ? { scene, realText, references } : undefined;
       const supportsProgress = service.generationSupportsProgress[mediaType];
-      const baseMeta = {
-        ...binding, kind: "generation", mediaType, prompt, settings, supportsProgress, ...(scene !== "free" ? { scene } : {}), ...(poster ? { poster } : {}),
-        ...(requestId ? { requestId, userMessageId, imageInput } : {}),
-      };
-      await service.db.addMessage(assistantMessageId, conversationId, "assistant", "", {
-        metadata: { ...baseMeta, status: "generating" },
-        model: modelId,
-        status: "generating",
-      });
-
-      // Enqueue, then record the taskId on the message so a client that reloads
-      // mid-generation can re-poll the task to resume progress / completion.
-      // Identity fields are spread LAST: they are server-created and must win
-      // over anything a client could try to smuggle into the payload.
-      const taskId = await service.jobQueue.enqueue(
-        type,
-        {
-          ...settings,
-          ...videoReferences,
-          ...(media ? { media } : {}),
-          ...(resolvedModel ? { modelId: resolvedModel } : {}), ...binding,
-          prompt: modelPrompts[0],
-          // Set scenes: one image per prompt, each its own model request. The card keeps showing the user's text.
-          ...(modelPrompts.length > 1 ? { prompts: modelPrompts } : {}),
-          ...(scene !== "free" ? { scene, displayPrompt: prompt } : {}),
-          ...(posterReference ? { posterReference } : {}),
-          ...(poster ? { poster, displayPrompt: prompt } : {}),
-          ...(mediaType === "image" ? { fresh: true } : {}),
-          ...(frozen ? { displayPrompt: prompt } : {}),
-          conversationId,
-          assistantMessageId,
-          requireUserModelKey: agentExtension(conv.agent_id)?.ownerKeyOnly === true,
-        },
-        userId
-      );
-      const metadata = { ...baseMeta, status: "generating", taskId };
-      await service.db.updateMessageGeneration(
-        assistantMessageId,
-        { status: "generating", metadata },
-        { conversationId, userId }
-      );
+      const submitted = await service.db.pool.transaction(async () => {
+        const current = await service.db.getConversation(conversationId);
+        if (!current || current.user_id !== userId) return null;
+        await service.db.addMessage(userMessageId, conversationId, "user", prompt, {
+          runId: submissionLease ?? undefined,
+          ...(imageInput ? { metadata: { imageInput } } : {}),
+        });
+        // Identity fields come last so user settings cannot override them.
+        const taskId = await service.jobQueue.enqueue(
+          type,
+          {
+            ...settings,
+            ...videoReferences,
+            ...(media ? { media } : {}),
+            ...(resolvedModel ? { modelId: resolvedModel } : {}), ...binding,
+            prompt: modelPrompts[0],
+            // Set scenes: one image per prompt, each its own model request. The card keeps showing the user's text.
+            ...(modelPrompts.length > 1 ? { prompts: modelPrompts } : {}),
+            ...(scene !== "free" ? { scene, displayPrompt: prompt } : {}),
+            ...(posterReference ? { posterReference } : {}),
+            ...(poster ? { poster, displayPrompt: prompt } : {}),
+            ...(mediaType === "image" ? { fresh: true } : {}),
+            ...(frozen ? { displayPrompt: prompt } : {}),
+            conversationId,
+            assistantMessageId,
+            requireUserModelKey: agentExtension(conv.agent_id)?.ownerKeyOnly === true,
+          },
+          userId
+        );
+        const metadata = {
+          ...binding, kind: "generation", mediaType, prompt, settings, supportsProgress, status: "generating", taskId,
+          ...(scene !== "free" ? { scene } : {}), ...(poster ? { poster } : {}),
+          ...(requestId ? { requestId, userMessageId, imageInput, submissionTaskId: taskId } : {}),
+        };
+        await service.db.addMessage(assistantMessageId, conversationId, "assistant", "", {
+          metadata, model: modelId, status: "generating", runId: submissionLease ?? undefined,
+        });
+        return { taskId, metadata };
+      }, c.req.raw.signal);
+      if (!submitted) return c.json({ error: "Conversation not found" }, 404);
+      const { taskId, metadata } = submitted;
 
       // Auto-title the conversation from the prompt (first message only, gated
       // inside generateTitle). The chat SSE path does this too; without it,
@@ -975,33 +969,34 @@ export function createGenerationRoutes(service: AgentService, deps: { assets?: O
       ...(typeof meta.missing === "number" && meta.missing > 0 ? { missing: meta.missing } : {}),
     };
 
-    // Reopen before enqueuing (guarded on the 'download_failed' status) so a
-    // double-click / concurrent retry only ever spawns one job.
-    const reopened = await service.db.resetGenerationForRedownload(messageId, { conversationId, userId });
-    if (!reopened) return c.json({ error: "Retry already in progress" }, 409);
-
     // The scene decides the role labels on the card, so it survives the retry.
     const scene = {
       ...(typeof meta.scene === "string" && meta.scene ? { scene: meta.scene } : {}),
       // 真实字体: the planned wording goes with the retry, so the downloaded picture is still typeset.
       ...(parsePosterLayout(meta.poster) ? { poster: meta.poster } : {}),
     };
-    // Identity fields spread LAST so nothing stored in settings can override them.
-    const taskId = await service.jobQueue.enqueue(
-      "generation.redownload",
-      {
-        ...settings, mediaType, sourceUrl, ...sourceUrls, prompt, ...scene, ...originalContext, conversationId, assistantMessageId: messageId,
-        ...(typeof meta.providerId === "string" && msg.model ? { modelId: msg.model, providerId: meta.providerId } : {}),
-        ...(meta.chatGeneration === true && msg.model ? { modelId: msg.model, requireUserModelKey: true } : {}),
-      },
-      userId
-    );
-    const metadata = { kind: "generation", mediaType, prompt, settings, ...scene, ...originalContext, status: "generating", taskId };
-    await service.db.updateMessageGeneration(
-      messageId,
-      { status: "generating", metadata },
-      { conversationId, userId }
-    );
+    const taskId = await service.db.pool.transaction(async () => {
+      const reopened = await service.db.resetGenerationForRedownload(messageId, { conversationId, userId });
+      if (!reopened) return null;
+      // Identity fields spread LAST so nothing stored in settings can override them.
+      const taskId = await service.jobQueue.enqueue(
+        "generation.redownload",
+        {
+          ...settings, mediaType, sourceUrl, ...sourceUrls, prompt, ...scene, ...originalContext, conversationId, assistantMessageId: messageId,
+          ...(typeof meta.providerId === "string" && msg.model ? { modelId: msg.model, providerId: meta.providerId } : {}),
+          ...(meta.chatGeneration === true && msg.model ? { modelId: msg.model, requireUserModelKey: true } : {}),
+        },
+        userId
+      );
+      const metadata = { kind: "generation", mediaType, prompt, settings, ...scene, ...originalContext, status: "generating", taskId };
+      await service.db.updateMessageGeneration(
+        messageId,
+        { status: "generating", metadata },
+        { conversationId, userId }
+      );
+      return taskId;
+    }, c.req.raw.signal);
+    if (!taskId) return c.json({ error: "Retry already in progress" }, 409);
     return c.json({ taskId }, 202);
   });
 
@@ -1532,14 +1527,13 @@ export function createGenerationRoutes(service: AgentService, deps: { assets?: O
     const keep = assets.find((asset, index) => !indexes.includes(index) && typeof asset?.url === "string");
     const setReference = !media.length && typeof keep?.url === "string" ? keep.url : undefined;
 
-    const claimed = await service.db.updateGenerationMetadata(messageId, owner, (current) =>
-      current.status === "completed" && current.unknownResult !== true && (current.redo as { status?: unknown } | undefined)?.status !== "running"
-        ? { ...current, redo: { status: "running", indexes } } : null);
-    if (!claimed) return c.json({ error: "这组图正在重做，请稍候" }, 409);
-    let taskId: string;
-    try {
+    const submitted = await service.db.pool.transaction(async () => {
+      const current = (await service.db.getGenerationMessage(messageId, conversationId, userId))?.metadata;
+      if (current?.status !== "completed" || current.unknownResult === true || (current.redo as { status?: unknown })?.status === "running") {
+        return null;
+      }
       // Identity fields spread LAST: only the server writes them.
-      taskId = await service.jobQueue.enqueue(IMAGE_REDO_TASK, {
+      const taskId = await service.jobQueue.enqueue(IMAGE_REDO_TASK, {
         ...Object.fromEntries(["size", "quality", "ratio", "resolution", "modelId", "providerId", "requireUserModelKey"].map((key) => [key, input[key]])),
         n: 1,
         ...(media.length ? { media } : {}),
@@ -1551,18 +1545,13 @@ export function createGenerationRoutes(service: AgentService, deps: { assets?: O
         redoMessageId: messageId,
         conversationId,
       }, userId);
-    } catch (error) {
-      await service.db.updateGenerationMetadata(messageId, owner, (current) => {
-        const { redo: _redo, ...rest } = current;
-        return rest;
-      });
-      throw error;
-    }
-    const redo = { status: "running", indexes, taskId };
-    await service.db.updateGenerationMetadata(messageId, owner, (current) =>
-      (current.redo as { status?: unknown } | undefined)?.status === "running" && !(current.redo as { taskId?: unknown }).taskId
-        ? { ...current, redo } : null);
-    return c.json({ taskId, redo }, 202);
+      const redo = { status: "running", indexes, taskId };
+      const linked = await service.db.updateGenerationMetadata(messageId, owner, (metadata) => ({ ...metadata, redo }));
+      if (!linked) throw new Error("Image set no longer available");
+      return { taskId, redo };
+    }, c.req.raw.signal);
+    if (!submitted) return c.json({ error: "这组图正在重做，请稍候" }, 409);
+    return c.json(submitted, 202);
   });
 
   return app;

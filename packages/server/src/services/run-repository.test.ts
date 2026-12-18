@@ -1,31 +1,29 @@
-import type { Pool } from "pg";
+import type { SqliteDatabase } from "../db/sqlite.js";
 import { expect, it, vi } from "vitest";
 import { RunRepository } from "./run-repository.js";
 
-it("shares a single deadline across pool acquisition, BEGIN and all journal statements", async () => {
+it("shares a single deadline across queueing and all journal statements, including synchronous work", async () => {
   vi.useFakeTimers();
   try {
-    const delay = () => new Promise<void>(resolve => setTimeout(resolve, 5));
-    const timeouts: number[] = [];
-    const query = vi.fn(async (sql: string, params?: unknown[]) => {
-      if (sql.includes("set_config")) timeouts.push(Number(params?.[0]));
-      await delay();
+    const advance = () => vi.setSystemTime(Date.now() + 5);
+    const query = vi.fn(async (_sql: string) => {
+      advance();
       return { rows: [{ id: "conversation" }] };
     });
-    const release = vi.fn();
-    const pool = { connect: async () => { await delay(); return { query, release }; } };
-    const repository = new RunRepository(pool as unknown as Pool);
-    const begin = repository.begin("run", "conversation", "user", "source", "goal", Date.now() + 33);
-    const rejected = expect(begin).rejects.toThrow("Journal deadline exceeded");
-    await vi.advanceTimersByTimeAsync(33);
-    await rejected;
-    expect(timeouts).toEqual([23, 13, 3]);
-    expect(release).toHaveBeenCalledOnce();
-    expect(release).toHaveBeenCalledWith(true);
-    const count = query.mock.calls.length;
-    await vi.runAllTimersAsync();
-    expect(query).toHaveBeenCalledTimes(count);
-    expect(query.mock.calls.some(([sql]) => /INSERT INTO agent_runs|COMMIT/.test(sql))).toBe(false);
+    const commit = vi.fn();
+    const pool = {
+      transaction: async (work: (client: { query: typeof query }) => Promise<void>) => {
+        advance();
+        await work({ query });
+        commit();
+      },
+    };
+    const repository = new RunRepository(pool as unknown as SqliteDatabase);
+    const begin = repository.begin("run", "conversation", "user", "source", "goal", Date.now() + 18);
+    await expect(begin).rejects.toThrow("Journal deadline exceeded");
+    expect(query).toHaveBeenCalledTimes(3);
+    expect(query.mock.calls.some(([sql]) => /INSERT INTO agent_runs/.test(sql))).toBe(false);
+    expect(commit).not.toHaveBeenCalled();
   } finally {
     vi.useRealTimers();
   }

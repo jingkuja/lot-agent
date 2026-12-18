@@ -1,7 +1,6 @@
 # 媒体 Worker 的 Linux 安全策略
 
-新机器从零安装请先读[部署手册](../../docs/deployment.md#4-新服务器首次部署)；
-下面也包含已有镜像的离线修复流程。
+> 历史归档。当前单机版已移除媒体分析服务，无需套用本目录的安全策略。新部署请阅读[部署手册](../../docs/deployment.md)。
 
 适用目标：Ubuntu 22.04、Docker Engine、非 root 媒体 Worker。本目录策略限制
 amd64 / arm64；2026-10-16 已在 Ubuntu 22.04、内核 5.15.0-194-generic、

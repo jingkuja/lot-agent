@@ -111,7 +111,7 @@ function fakeService(opts: {
       anthropic: { model: "m-env-anthropic" },
     },
     toolRegistry: registry,
-    pgAdapter: {
+    memoryAdapter: {
       async get() { return undefined; },
       async set() {},
       async delete() {},

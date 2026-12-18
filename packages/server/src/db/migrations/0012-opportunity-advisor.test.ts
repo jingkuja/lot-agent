@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { QueryClient } from "../migration-runner.js";
-import { migrations } from "./index.js";
+import { migrations } from "./legacy.js";
 import { opportunityAdvisor } from "./0012-opportunity-advisor.js";
 
 describe("opportunity advisor migration", () => {

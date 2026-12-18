@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { QueryClient } from "../migration-runner.js";
-import { migrations } from "./index.js";
+import { migrations } from "./legacy.js";
 import { marketingMaterials } from "./0011-marketing-materials.js";
 
 describe("marketing materials migration", () => {

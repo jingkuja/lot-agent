@@ -11,9 +11,9 @@ describe("parseDotEnv", () => {
 
   it("accepts export prefix and quoted values", () => {
     expect(
-      parseDotEnv(`export REDIS_URL='redis://localhost:6379/1'\nNAME="a b"\n`),
+      parseDotEnv(`export LOT_DATA_DIR='/home/user/lot data'\nNAME="a b"\n`),
     ).toEqual({
-      REDIS_URL: "redis://localhost:6379/1",
+      LOT_DATA_DIR: "/home/user/lot data",
       NAME: "a b",
     });
   });

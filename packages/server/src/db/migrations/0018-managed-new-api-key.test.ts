@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { managedNewApiKey } from "./0018-managed-new-api-key.js";
-import { migrations } from "./index.js";
+import { migrations } from "./legacy.js";
 
 describe("managed New API key migration", () => {
   it("adds encrypted managed credential columns", async () => {

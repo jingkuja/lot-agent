@@ -11,8 +11,8 @@
 - Before starting, check `git status --short` and preserve the user's existing changes; modify only what the current task requires.
 - Use pnpm, retain `.js` extensions in TypeScript / ESM imports, and use 2-space indentation.
 - Keep new and changed TypeScript / JavaScript lines within 160 code characters (string contents do not count); wrap older long lines when you change them.
-- Define interfaces for DB / Redis-dependent capabilities in core and implement them in server; do not add `pg` / `ioredis` to core.
-- Add database changes to `packages/server/src/db/migrations/` and register them in `index.ts`; do not modify historical migrations that have already run. Explicitly convert PG `NUMERIC` values before calculations.
+- Define storage and queue interfaces in core. Implement them in server and keep `node:sqlite` out of core.
+- Add SQLite migrations to `packages/server/src/db/migrations/` and register them in `index.ts`. Keep historical migrations unchanged. Keep write transactions short and free of network requests.
 - Use existing CSS variables for web colors instead of hardcoded hex / rgba values; check the dark theme and both Chinese and English copy.
 - Interactive tools that wait for a user reply must use `endsTurn: true`; update the frontend cards and message persistence together.
 

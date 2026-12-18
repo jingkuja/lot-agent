@@ -11,7 +11,7 @@ import { renderSetupPage } from "./setup-page.js";
  *    `http://127.0.0.1:<port>` — a secure context, so WebCrypto (RSA login)
  *    works and the renderer never touches `file://`.
  * 2. Reverse-proxies `/api/*`, `/static/*` and `/health` to the configured
- *    remote Lot Agent server, streaming in both directions (SSE responses and
+ *    local or remote server, streaming in both directions (SSE responses and
  *    multipart uploads are piped, never buffered).
  *
  * Because the page and the API share one origin, the web app needs **zero**
@@ -44,6 +44,9 @@ export interface LocalServerOptions {
   /** Validates + persists a new server url (the loopback server itself is
    * stateless w.r.t. config; the caller owns the config store). */
   onServerUrlChange: (url: string) => Promise<{ ok: boolean; error?: string }>;
+  /** Main-process credentials. Neither may be supplied by a renderer or sent to a remote origin. */
+  session?: string;
+  backend?: { url: string; token: string } | null;
   host?: string;
   port?: number;
 }
@@ -102,7 +105,8 @@ function sendHtml(res: http.ServerResponse, status: number, html: string): void 
 function proxyRequest(
   req: http.IncomingMessage,
   res: http.ServerResponse,
-  base: string
+  base: string,
+  backend: LocalServerOptions["backend"],
 ): void {
   const target = `${base}${req.url}`;
   let targetUrl: URL;
@@ -122,6 +126,9 @@ function proxyRequest(
   };
   delete headers.origin;
   delete headers.referer;
+  delete headers["x-lot-desktop-session"];
+  delete headers["x-lot-local-token"];
+  if (targetUrl.origin === backend?.url) headers["x-lot-local-token"] = backend.token;
 
   const upstream = transport.request(
     targetUrl,
@@ -216,6 +223,15 @@ export async function startLocalServer(
 
   const server = http.createServer((req, res) => {
     void (async () => {
+      if (options.session) {
+        const authority = `${host}:${req.socket.localPort}`;
+        const origin = req.headers.origin;
+        if (req.headers.host !== authority || (origin !== undefined && origin !== `http://${authority}`)
+          || req.headers["x-lot-desktop-session"] !== options.session) {
+          sendJson(res, 403, { error: "Forbidden" });
+          return;
+        }
+      }
       const url = new URL(req.url ?? "/", `http://${host}`);
       const pathname = url.pathname;
 
@@ -273,7 +289,7 @@ export async function startLocalServer(
           sendJson(res, 502, { error: "服务器地址未配置" });
           return;
         }
-        proxyRequest(req, res, base);
+        proxyRequest(req, res, base, options.backend);
         return;
       }
 

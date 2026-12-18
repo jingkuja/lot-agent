@@ -31,7 +31,7 @@ export function DesktopUpdate() {
       dialog.current?.showModal();
     }
   }, [state?.status, state?.version]);
-  if (!bridge?.getUpdateState || !state) return null;
+  if (!bridge?.getUpdateState || !state || state.status === "disabled") return null;
   const busy = requesting || ["checking", "downloading", "installing"].includes(state.status);
   const request = async (action: () => Promise<DesktopUpdateState>) => {
     setRequesting(true);
@@ -61,7 +61,9 @@ export function DesktopUpdate() {
       {blocked && <p role="alert">{t("请先等待任务结束，并发送或清空未发送的草稿和附件，再重启更新。")}</p>}
       {bridge.platform === "darwin" && state.manualAvailable && <p>{t("若系统阻止打开，请在系统设置的隐私与安全性中允许。手动安装时请将应用拖到应用程序文件夹。")}</p>}
       <footer>
-        <button disabled={busy || state.status === "disabled" || state.status === "ready"} onClick={() => void request(() => bridge.checkForUpdates())}>{t("检查更新")}</button>
+        <button disabled={busy || state.status === "ready"} onClick={() => void request(() => bridge.checkForUpdates())}>
+          {t("检查更新")}
+        </button>
         {state.manualAvailable && <button disabled={busy} onClick={() => void request(() => bridge.openUpdateInstaller())}>{t(bridge.platform === "darwin" ? "下载 DMG 手动安装" : "下载安装包")}</button>}
         {state.status === "ready" && <button disabled={busy} onClick={install}>{t("重启并更新")}</button>}
         <button disabled={state.status === "installing" || requesting} onClick={() => dialog.current?.close()}>{t("稍后")}</button>

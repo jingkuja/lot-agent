@@ -2,7 +2,7 @@
  * Three-tier memory system:
  *   Ephemeral — in-memory, cleared per agent run (tool intermediate results)
  *   Session   — in-memory, 20-min TTL (conversation state, pending confirmations)
- *   User      — PostgreSQL, permanent (user preferences, historical summaries)
+ *   User      — durable adapter (user preferences, historical summaries)
  */
 
 import type { SessionMemoryBackend } from "./session-backend.js";

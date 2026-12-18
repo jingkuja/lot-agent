@@ -1,5 +1,6 @@
-import { describe, it, expect } from "vitest";
-import { genCacheKey } from "./gen-cache.js";
+import { describe, it, expect, vi } from "vitest";
+import { DB } from "../db/database.js";
+import { GenCache, genCacheKey } from "./gen-cache.js";
 
 describe("genCacheKey", () => {
   it("produces the same key regardless of object key insertion order", () => {
@@ -35,5 +36,28 @@ describe("genCacheKey", () => {
     const key1 = genCacheKey("batch", [1, 2, 3]);
     const key2 = genCacheKey("batch", [1, 2, 3]);
     expect(key1).toBe(key2);
+  });
+});
+
+describe("GenCache", () => {
+  it("shares completed results across instances until the renewed expiry", async () => {
+    const db = new DB({ path: ":memory:" });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
+    try {
+      await db.migrate();
+      const cache = new GenCache(db.pool, 60);
+      await cache.set("video", { assetIds: ["first"] });
+      clock.mockReturnValue(2000);
+      await cache.set("video", { assetIds: ["second"] });
+      clock.mockReturnValue(61_000);
+      expect(await new GenCache(db.pool).get("video")).toEqual({ assetIds: ["second"] });
+      clock.mockReturnValue(62_000);
+      expect(await cache.get("video")).toBeNull();
+      await cache.set("other", {});
+      expect((await db.pool.query("SELECT key FROM generation_cache")).rows).toEqual([{ key: "other" }]);
+    } finally {
+      clock.mockRestore();
+      await db.close();
+    }
   });
 });

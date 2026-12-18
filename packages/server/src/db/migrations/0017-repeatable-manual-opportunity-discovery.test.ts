@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { repeatableManualOpportunityDiscovery } from "./0017-repeatable-manual-opportunity-discovery.js";
-import { migrations } from "./index.js";
+import { migrations } from "./legacy.js";
 
 describe("repeatable manual opportunity discovery migration", () => {
   it("removes daily uniqueness while retaining a scan-date lookup index", async () => {

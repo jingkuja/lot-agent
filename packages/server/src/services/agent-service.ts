@@ -30,7 +30,6 @@ import {
   MCPClientManager,
   loadMCPConfig,
   AgentMemoryStore,
-  PgMemoryAdapter,
   InMemoryAgentRegistry,
   copywritingDefinition,
   imageDefinition,
@@ -63,17 +62,17 @@ import type {
   LLMProvider,
   AgentDefinition,
   ModelConfig,
-  ModelType,
-  JobQueue,
   ReviewProvider,
   PlatformConnector,
   ContentPart,
 } from "@lot-agent/core";
 import { extractAttachment, type AttachmentRef } from "./attachment-extractor.js";
 import { DB } from "../db/database.js";
-import { createRedisConnection, getRedis } from "../jobs/redis.js";
-import { BullmqJobQueue } from "../jobs/bullmq-queue.js";
-import { RedisSessionBackend } from "../memory/redis-session-backend.js";
+import { dataDir } from "../paths.js";
+import { LocalJobQueue } from "../jobs/local-queue.js";
+import { LocalSessionBackend } from "../memory/local-session-backend.js";
+import { SqliteMemoryAdapter } from "../memory/sqlite-adapter.js";
+import { registerWorkers } from "../workers/index.js";
 import { RunUsage } from "../billing/run-usage.js";
 import { UsageMeter } from "../billing/meter.js";
 import { makePricingLookup } from "../billing/pricing-lookup.js";
@@ -85,7 +84,7 @@ import {
   type MiniprogramConfig,
 } from "../miniprogram/models.js";
 import { createSecretBox } from "../auth/secret-box.js";
-import { PgModelSettingsRepository } from "../model-settings/repository.js";
+import { SqliteModelSettingsRepository } from "../model-settings/repository.js";
 import { ModelSettingsError, ModelSettingsService, type DynamicModelCatalog } from "../model-settings/service.js";
 
 /**
@@ -158,19 +157,6 @@ export function resolveConversationModel(
   return explicit ?? conversationModelId ?? agentDefault;
 }
 
-/** Synthesize a ModelConfig (for the UsageMeter) for a dynamically-discovered
- * model id that isn't in the static config, using the catalog's pricing table
- * with per-type default fallback. */
-export function catalogModelConfig(
-  cfg: ModelCatalogConfig,
-  id: string,
-  type: ModelType
-): ModelConfig {
-  const p = resolvePricing(cfg, id, type);
-  const billingUnit = type === "llm" ? "token" : type === "video" ? "second" : "image";
-  return { id, type, provider: "", billingUnit, ...p, enabled: true };
-}
-
 export interface ServiceConfig {
   llm: LLMConfig;
   models: ModelConfig[];
@@ -182,14 +168,7 @@ export interface ServiceConfig {
   debug?: boolean;
   /** Mini program slot→model mapping and dedicated LLM. */
   miniprogram?: MiniprogramConfig;
-  db?: {
-    host?: string;
-    port?: number;
-    user?: string;
-    password?: string;
-    database?: string;
-    max?: number;
-  };
+  db?: { path?: string };
 }
 
 async function getStrictRuntimeApiKey(
@@ -212,11 +191,9 @@ export class AgentService {
   readonly modelRegistry: InMemoryModelRegistry;
   readonly reviewProvider: ReviewProvider;
   readonly connectors: Map<string, PlatformConnector>;
-  /** Persistent memory adapter — kept for per-request AgentMemoryStore construction */
-  pgAdapter!: import("@lot-agent/core").PgMemoryAdapter;
-  /** Redis-backed session memory backend — shared; per-request stores reference it */
-  sessionBackend!: RedisSessionBackend;
-  jobQueue!: JobQueue;
+  readonly memoryAdapter: SqliteMemoryAdapter;
+  readonly sessionBackend = new LocalSessionBackend();
+  readonly jobQueue: LocalJobQueue;
   usageMeter!: UsageMeter;
   /** Per-model provider/pricing config for the catalog. */
   readonly modelCatalog: ModelCatalogConfig;
@@ -224,8 +201,6 @@ export class AgentService {
   readonly debug: boolean;
   /** Id of the seeded local user (set in index.ts on startup). */
   localUserId?: string;
-  /** Shared Redis connection. */
-  redis!: import("ioredis").Redis;
   /** Resolved image/video generation config (base url/adapter per media type). */
   generationConfig!: GenerationConfig;
   /** Builds per-user LLM/image/video providers bound to a caller's api_key. */
@@ -245,12 +220,13 @@ export class AgentService {
   private mcpConfigPath: string;
   private skillsDir: string;
   private llmProvider: LLMProvider | null = null;
-  private bullmqQueue: BullmqJobQueue | null = null;
   private messageRepo!: MessageRepository;
   private traceRecorderFactory!: (modelId?: string, provider?: string) => TraceRecorder;
 
   constructor(config: ServiceConfig) {
     this.db = new DB(config.db);
+    this.memoryAdapter = new SqliteMemoryAdapter(this.db.pool);
+    this.jobQueue = new LocalJobQueue(this.db);
     this.runRepository = new RunRepository(this.db.pool);
     this.traceManager = new TraceManager();
     this.traceManager.addSink(new ConsoleSink());
@@ -274,25 +250,9 @@ export class AgentService {
     this.debug = config.debug ?? false;
   }
 
-  async init(options: { background?: boolean } = {}): Promise<void> {
-    // Server owns schema migration; the worker process does not migrate
-    // (see workers/index.ts) so DDL runs exactly once, from here.
-    if (!options.background) await this.db.migrate();
-
-    // Initialize job queue (server enqueues; separate Worker process consumes)
-    const conn = createRedisConnection(process.env.REDIS_URL);
-    this.redis = conn;
-    const queue = new BullmqJobQueue(this.db, conn);
-    this.bullmqQueue = queue;
-    this.jobQueue = queue;
-
-    // Initialize persistent user memory adapter (shared; per-request stores created in streamAgentResponse)
-    const pgAdapter = new PgMemoryAdapter(this.db.pool);
-    await pgAdapter.init();
-    this.pgAdapter = pgAdapter;
-
-    // Session memory backend (Redis, per-conversation, 20min TTL)
-    this.sessionBackend = new RedisSessionBackend(getRedis());
+  async init(): Promise<void> {
+    await this.db.migrate();
+    await this.db.recoverInterruptedRuns();
 
     registerBuiltinTools(this.toolRegistry, { includeHostTools: false, extractPdfText: extractWebPdfText });
 
@@ -302,6 +262,7 @@ export class AgentService {
     // data/assets, which is reserved for image/video generation material.
     // Stays usable even though execute_command is disabled on the box.
     const root = dirname(this.skillsDir);
+    const data = dataDir(root);
 
     // Resolve per-media-type progress capability from the generation config so
     // the generation route can tell the client whether to show a percentage.
@@ -318,14 +279,14 @@ export class AgentService {
       imageBase: genConfig.image,
       videoBase: genConfig.video,
     });
-    this.modelSettings = new ModelSettingsService(new PgModelSettingsRepository(this.db.pool, createSecretBox()));
+    this.modelSettings = new ModelSettingsService(new SqliteModelSettingsRepository(this.db.pool, createSecretBox()));
 
     // 用户上传文件的独立存储，服务于 /static/uploads（与 data/assets 生成物分开）
-    this.uploadStorage = new LocalStorage(resolve(root, "data/uploads"), staticPrefix("/static/uploads"));
+    this.uploadStorage = new LocalStorage(resolve(data, "uploads"), staticPrefix("/static/uploads"));
 
     this.toolRegistry.register(
       createDocTool({
-        storage: new LocalStorage(resolve(root, "data/documents"), staticPrefix("/static/documents")),
+        storage: new LocalStorage(resolve(data, "documents"), staticPrefix("/static/documents")),
         db: this.db,
         fontPath: resolve(root, "assets/fonts/NotoSansSC-Regular.otf"),
       })
@@ -335,13 +296,13 @@ export class AgentService {
     this.toolRegistry.register(
       createPptTool({
         renderPreview: (buffer, count, signal) => renderPptPreview(buffer, count, signal, resolve(root, "assets/fonts")),
-        storage: new LocalStorage(resolve(root, "data/documents"), staticPrefix("/static/documents")),
+        storage: new LocalStorage(resolve(data, "documents"), staticPrefix("/static/documents")),
         uploadStorage: this.uploadStorage,
         db: this.db,
       })
     );
     this.toolRegistry.register(proposeOutlineTool);
-    for (const tool of createMediaGenerationTools(this, (id, type) => queue.publishNewTask(id, type))) this.toolRegistry.register(tool);
+    for (const tool of createMediaGenerationTools(this, async (_id, type) => this.jobQueue.wake(type))) this.toolRegistry.register(tool);
 
     // Load skills
     await this.skillLoader.loadFromDirectory(this.skillsDir);
@@ -353,7 +314,7 @@ export class AgentService {
     this.toolRegistry.register(createLoadSkillTool(this.skillLoader));
 
     // Connect MCP servers (non-fatal if fails). No background agent uses them.
-    if (!options.background) try {
+    try {
       const mcpConfigs = await loadMCPConfig(this.mcpConfigPath);
       for (const cfg of mcpConfigs) {
         try {
@@ -376,7 +337,7 @@ export class AgentService {
     // Initialize usage meter
     // Dynamically-discovered LLM models aren't in the static registry; fall back
     // to the catalog's pricing so their chat usage is still metered. Shared
-    // with the worker's UsageMeter (see workers/index.ts) so both processes
+    // with the background handlers (see workers/index.ts) so both paths
     // resolve a given dynamic model id to the same price (#18).
     this.usageMeter = new UsageMeter(
       this.db,
@@ -412,6 +373,9 @@ export class AgentService {
     this.agentRegistry.register(videoDefinition);
     this.agentRegistry.register(pptDefinition);
     this.agentRegistry.register(contractDefinition);
+
+    registerWorkers(this, this.llmConfig, data);
+    await this.jobQueue.start();
   }
 
   private getLLMProvider(): import("@lot-agent/core").LLMProvider {
@@ -940,7 +904,7 @@ export class AgentService {
       // Fresh per-request memory store — ephemeral/session state is request-scoped,
       // so concurrent users/sessions never clobber each other.
       const memory = new AgentMemoryStore({
-        persistent: this.pgAdapter,
+        persistent: this.memoryAdapter,
         userId: userId ?? "default",
         sessionBackend: this.sessionBackend,
         conversationId,
@@ -1181,9 +1145,7 @@ export class AgentService {
 
   async shutdown(): Promise<void> {
     await this.mcpManager.disconnectAll();
-    if (this.bullmqQueue) {
-      await this.bullmqQueue.close();
-    }
+    await this.jobQueue.close();
     await this.db.close();
   }
 }

@@ -10,7 +10,7 @@ function fakeDb(row: Record<string, unknown>) {
 }
 
 describe("user row normalization", () => {
-  it("converts pg BIGINT user and managed-token ids to numbers", async () => {
+  it("converts integer user and managed-token ids to numbers", async () => {
     const user = await fakeDb({
       id: "local-1",
       external_user_id: "7",
@@ -38,7 +38,7 @@ describe("user row normalization", () => {
     });
 
     await expect(db.getUserById("local-1")).rejects.toThrow(
-      "invalid external_user_id returned by PostgreSQL"
+      "invalid external_user_id returned by SQLite"
     );
   });
 });

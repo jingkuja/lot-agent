@@ -1,14 +1,15 @@
-import { BullmqJobQueue } from "./jobs/bullmq-queue.js";
+import "./load-env.js";
+import { dataDir } from "./paths.js";
+import { ensureMasterKey } from "./auth/local-key.js";
 import { createDesktopToolRoutes } from "./desktop/routes.js";
 import { isFeishuEnabled } from "./feishu/client.js";
-import { PgFeishuRepository } from "./feishu/repository.js";
+import { SqliteFeishuRepository } from "./feishu/repository.js";
 import { FeishuService } from "./feishu/service.js";
 import { FeishuChannel } from "./feishu/channel.js";
 import { createFeishuRoutes, createFeishuPublicRoutes } from "./feishu/routes.js";
 import { SecretBox } from "./auth/secret-box.js";
 import { createVideoDraftRoutes } from "./routes/video-drafts.js";
 import { createModelSettingsRoutes } from "./model-settings/routes.js";
-import "./load-env.js";
 import { enqueueVolcGroup, startVolcAssetSync } from "./volc-assets/sync.js";
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
@@ -40,26 +41,26 @@ import { createProductRoutes } from "./routes/product.js";
 import { createImageShareRoutes, createPublicImageShareRoutes } from "./routes/image-shares.js";
 import { initializePosterFonts } from "./generation/poster-render.js";
 import { rateLimit, clientIp } from "./middleware/rate-limit.js";
-import { RedisRateLimitStore } from "./middleware/redis-rate-limit-store.js";
+import { LocalRateLimitStore } from "./middleware/local-rate-limit-store.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const ROOT = resolve(__dirname, "../../..");
-const ASSETS_DIR = resolve(ROOT, "data/assets");
+const ROOT = process.env.LOT_ROOT || resolve(__dirname, "../../..");
+const DATA = dataDir(ROOT);
+const ASSETS_DIR = resolve(DATA, "assets");
 // Skill-generated documents live in their own store, separate from the
 // image/video material in data/assets.
-const DOCS_DIR = resolve(ROOT, "data/documents");
+const DOCS_DIR = resolve(DATA, "documents");
 // User-uploaded files, served at /static/uploads.
-const UPLOADS_DIR = resolve(ROOT, "data/uploads");
-const DEFAULT_CORS_ORIGINS = ["http://localhost:5173", "https://aigc.todoucloud.com"];
+const UPLOADS_DIR = resolve(DATA, "uploads");
+const DEFAULT_CORS_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"];
 
 async function main() {
   initializePosterFonts();
   const serviceConfig = await loadServiceConfig(ROOT);
 
-  if (!serviceConfig.llm.openai.apiKey && !serviceConfig.llm.anthropic.apiKey) {
-    console.warn("WARNING: No LLM API key configured. Set OPENAI_API_KEY or ANTHROPIC_API_KEY");
-  }
-
+  const token = process.env.LOT_LOCAL_TOKEN;
+  delete process.env.LOT_LOCAL_TOKEN;
+  process.env.SECRET_MASTER_KEY ||= ensureMasterKey(DATA);
   const service = new AgentService(serviceConfig);
   await service.init();
   const localUser = await service.db.upsertUserByExternalId({
@@ -73,37 +74,30 @@ async function main() {
   }).catch(() => {});
   const stopVolcAssetSync = startVolcAssetSync(service.db, () => service.modelSettings.resolveVolcAssetConfig());
   const posterLibrary = new PosterLibrary();
-  const stopPosterRefresh = startPosterLibraryRefresh(posterLibrary);
-  const feishu = isFeishuEnabled() ? new FeishuService(new PgFeishuRepository(service.db.pool), new SecretBox(process.env.SECRET_MASTER_KEY)) : null;
+  // The desktop gallery can load its remote index on first use, without contacting it at startup.
+  const stopPosterRefresh = token ? () => posterLibrary.stop() : startPosterLibraryRefresh(posterLibrary);
+  const feishu = isFeishuEnabled() ? new FeishuService(new SqliteFeishuRepository(service.db.pool), new SecretBox(process.env.SECRET_MASTER_KEY)) : null;
   service.feishuService = feishu;
   const feishuChannel = feishu ? new FeishuChannel(feishu, service) : null;
   feishuChannel?.start(process.env.FEISHU_LONG_CONNECTION !== "0");
 
-  // Long waits trigger diagnostics, never terminal failures. A queue entry may
-  // legitimately wait behind long renders; Redis outages are not missing jobs.
-  let diagnosingTasks = false;
-  const diagnosePendingTasks = async () => {
-    if (diagnosingTasks) return;
-    diagnosingTasks = true;
-    try {
-      if (service.jobQueue instanceof BullmqJobQueue) {
-        await service.jobQueue.diagnosePending(3 * 60 * 1000);
-      }
-    } catch {
-      console.warn("[task-queue] pending diagnostics unavailable");
-    } finally { diagnosingTasks = false; }
-  };
-  void diagnosePendingTasks();
-  setInterval(diagnosePendingTasks, 60 * 1000).unref();
-
   const app = new Hono<{ Variables: { userId: string } }>();
+  const origins = (process.env.CORS_ORIGIN ?? DEFAULT_CORS_ORIGINS.join(",")).split(",");
+  const hostname = token ? "127.0.0.1" : process.env.LOT_HOST || "127.0.0.1";
+  app.use("*", async (c, next) => {
+    if (token) {
+      if (c.req.header("x-lot-local-token") !== token) return c.json({ error: "Forbidden" }, 403);
+    } else if (hostname === "127.0.0.1") {
+      const origin = c.req.header("Origin");
+      const host = c.req.header("Host") ?? "";
+      if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host) || (origin && !origins.includes(origin) && origin !== "http://" + host)) {
+        return c.json({ error: "Forbidden" }, 403);
+      }
+    }
+    return next();
+  });
 
-  // ── Rate limiting (report.md #21) ──────────────────────────────────────
-  // Fixed-window counters on the shared Redis connection (same one used for
-  // the model-catalog cache / session memory — see agent-service.ts `init`).
-  // A single centralized table of limits so every endpoint's quota is
-  // reviewable at a glance; store failures fail OPEN (see rate-limit.ts).
-  const rateLimitStore = new RedisRateLimitStore(service.redis);
+  const rateLimitStore = new LocalRateLimitStore();
   const RATE_LIMITS = {
     feishuPublic: { prefix: "rl:feishu-public", limit: 30, windowMs: 60 * 1000 },
     upload: { prefix: "rl:upload", limit: 30, windowMs: 60 * 1000 },
@@ -135,7 +129,7 @@ async function main() {
   const UNLOGGED_PATHS = ["/static/", "/api/public/feishu/"];
   app.use("*", (c, next) => UNLOGGED_PATHS.some((path) => c.req.path.startsWith(path)) ? next() : requestLogger(c, next));
   app.use("*", cors({
-    origin: (process.env.CORS_ORIGIN ?? DEFAULT_CORS_ORIGINS.join(",")).split(","),
+    origin: origins,
     credentials: true,
   }));
 
@@ -215,9 +209,16 @@ async function main() {
   app.get("/static/documents/:filename", staticFileHandler(DOCS_DIR, { authorize: createDocumentAccessGuard(service.db, undefined, { localUserId: localUser.id }) }));
   app.get("/static/uploads/:filename", staticFileHandler(UPLOADS_DIR, { authorize: createUploadAccessGuard(service.db, undefined, { localUserId: localUser.id }) }));
 
-  const port = Number(process.env.PORT) || 3000;
+  const port = process.env.PORT === "0" ? 0 : Number(process.env.PORT) || 3000;
+  const server = serve({ fetch: app.fetch, port, hostname }, (info) => {
+    console.log("LOT_AGENT_READY=" + info.port);
+  });
+  let stopping = false;
 
   const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
+    server.close();
     console.log("\nShutting down...");
     stopPosterRefresh();
     await feishuChannel?.stop();
@@ -228,9 +229,10 @@ async function main() {
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
 
-  serve({ fetch: app.fetch, port, hostname: "0.0.0.0" }, (info) => {
-    console.log(`Server listening on 0.0.0.0:${info.port}`);
-  });
+  if (process.send) {
+    process.once("disconnect", shutdown);
+    if (!process.connected) await shutdown();
+  }
 }
 
 main().catch((error) => {

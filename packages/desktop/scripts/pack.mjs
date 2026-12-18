@@ -7,10 +7,10 @@ const desktopDir = fileURLToPath(new URL("../", import.meta.url));
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const args = process.argv.slice(2).filter(arg => arg !== "--");
 if (args.includes("--help") || args.includes("-h")) {
-  console.log("Usage: pnpm dist:desktop[:mac|:win] [--server-url https://todoucloud.com] [electron-builder options]\nAlways builds current Core, Web and Electron before packaging. --server-url sets the bundled default.");
+  console.log("Usage: pnpm dist:desktop[:mac|:win] [--server-url https://todoucloud.com] [electron-builder options]\nBuilds Core, Server, Web and Electron. --server-url opts in to a remote default.");
   process.exit(0);
 }
-let serverUrl = process.env.LOT_DESKTOP_DEFAULT_SERVER_URL ?? "https://todoucloud.com";
+let serverUrl = process.env.LOT_DESKTOP_DEFAULT_SERVER_URL ?? "";
 let supplied = false;
 const builderArgs = [];
 for (let i = 0; i < args.length; i++) {
@@ -23,11 +23,17 @@ for (let i = 0; i < args.length; i++) {
   } else builderArgs.push(arg);
 }
 // Fail before running any builds; tsup also validates the complete URL policy.
-let normalized;
-try { normalized = new URL(serverUrl.includes("://") ? serverUrl : `http://${serverUrl}`); }
-catch { throw new Error("--server-url must be a valid HTTP(S) origin"); }
-if (!["https:", "http:"].includes(normalized.protocol) || normalized.username || normalized.password || normalized.search || normalized.hash || normalized.pathname !== "/") throw new Error("--server-url must be an HTTP(S) origin without credentials, paths or query parameters");
-const env = { ...process.env, LOT_DESKTOP_DEFAULT_SERVER_URL: normalized.origin };
+if (serverUrl) {
+  let normalized;
+  try { normalized = new URL(serverUrl.includes("://") ? serverUrl : `http://${serverUrl}`); }
+  catch { throw new Error("--server-url must be a valid HTTP(S) origin"); }
+  if (!["https:", "http:"].includes(normalized.protocol) || normalized.username || normalized.password
+    || normalized.search || normalized.hash || normalized.pathname !== "/") {
+    throw new Error("--server-url must be an HTTP(S) origin without credentials, paths or query parameters");
+  }
+  serverUrl = normalized.origin;
+}
+const env = { ...process.env, LOT_DESKTOP_DEFAULT_SERVER_URL: serverUrl };
 if (env.LOT_DESKTOP_UPDATE_PUBLIC_KEY_FILE) env.LOT_DESKTOP_UPDATE_PUBLIC_KEY = readFileSync(env.LOT_DESKTOP_UPDATE_PUBLIC_KEY_FILE, "utf8");
 if (env.LOT_DESKTOP_UPDATE_URL || env.LOT_DESKTOP_UPDATE_PUBLIC_KEY) {
   const url = new URL(env.LOT_DESKTOP_UPDATE_URL);
@@ -38,7 +44,7 @@ if (env.LOT_DESKTOP_UPDATE_URL || env.LOT_DESKTOP_UPDATE_PUBLIC_KEY) {
   // Never embed a private PEM even if the operator supplied the wrong key file.
   env.LOT_DESKTOP_UPDATE_PUBLIC_KEY = key.export({ type: "spki", format: "pem" }).toString();
 } else console.log("Updates disabled: set LOT_DESKTOP_UPDATE_URL and LOT_DESKTOP_UPDATE_PUBLIC_KEY_FILE for release builds.");
-console.log(`Packaging current Web UI with default server ${normalized.origin}`);
+console.log(`Packaging desktop with ${serverUrl || "embedded local server"}`);
 function pnpm(arguments_, cwd) {
   // npm_execpath points at pnpm's JS entry on every platform, avoiding cmd.exe
   // quoting and shell interpolation of a supplied server URL on Windows.
@@ -49,6 +55,7 @@ function pnpm(arguments_, cwd) {
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
 pnpm(["--filter", "@lot-agent/core", "run", "build"], root);
+pnpm(["--filter", "@lot-agent/server", "run", "build"], root);
 pnpm(["--filter", "@lot-agent/web", "run", "build"], root);
 pnpm(["run", "build"], desktopDir);
 pnpm(["exec", "electron-builder", ...builderArgs], desktopDir);

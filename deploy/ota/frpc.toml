@@ -26,10 +26,4 @@ localIP = "127.0.0.1"
 localPort = 22
 remotePort = 60022
 
-# ── （可选）web 直达，便于现场调试盒子内 UI ──
-[[proxies]]
-name = "box-0001-web"
-type = "tcp"
-localIP = "127.0.0.1"
-localPort = 80
-remotePort = 60080
+# Web 无账号认证，只通过上方 SSH 隧道做本地端口转发。

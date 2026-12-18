@@ -48,3 +48,10 @@ data/backups/
 
 # Desktop release private keys must stay outside Git.
 *update-private*.pem
+
+# Local database key and journal files
+.master-key
+master-key.enc
+*.db-shm
+*.db-wal
+*.db-journal

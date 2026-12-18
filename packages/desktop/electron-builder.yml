@@ -12,14 +12,25 @@ files:
   - dist/**
   - package.json
 
+afterPack: scripts/pack-backend.mjs
+
 extraResources:
+  - from: ../../assets/fonts
+    to: runtime/assets/fonts
+    filter: ["*.otf", "*.ttf", "*.conf", "*.txt"]
+  - from: ../../config/default.json
+    to: runtime/config/default.json
+  - from: ../../skills
+    to: runtime/skills
+    filter: ["**/*.md"]
   - from: scripts/mac-update-helper.sh
     to: updater/mac-update-helper.sh
   # The built web app, served by the main process's loopback server.
   - from: ../web/dist
     to: web-dist
-  - from: build/tray-icon.png
-    to: icons/tray-icon.png
+  - from: build
+    to: icons
+    filter: ["tray-icon*.png"]
 
 asar: true
 npmRebuild: false

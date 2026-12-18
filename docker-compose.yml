@@ -1,169 +1,76 @@
-# ─────────────────────────────────────────────────────────────
-# Lot Agent — single-host deployment (standalone Model Settings edition).
-#
-# Services:
-#   postgres              business data (named volume pg_data)
-#   redis                 BullMQ queue / gen-cache / progress pub-sub (requirepass)
-#   server                Hono HTTP API            (Node image, ROLE=server)
-#   worker                BullMQ job consumer       (same Node image, ROLE=worker)
-#   web                   nginx: serves web/dist + reverse-proxies /api and /static
-#
-# server & worker share the SAME built image (lot-agent-app) and the SAME
-# `app_data` volume — the worker writes generated assets, the server serves
-# them at /static, so they MUST see the same files.
-#
-# Secrets come from `.env` (copy from deploy/.env.example). Nothing secret is
-# hard-coded here. Local development without Docker uses the root .env.example.
-# ─────────────────────────────────────────────────────────────
-
-# Shared app environment for server & worker (YAML anchor, merged per service).
-# Every variable here is read by the app; defaults match the code. Template: deploy/.env.example.
-x-app-env: &app-env
-  NODE_ENV: production
-  LOG_LEVEL: ${LOG_LEVEL:-info}
-  globle: ${globle:-0}
-  PG_HOST: postgres
-  PG_PORT: "5432"
-  PG_USER: ${PG_USER:-postgres}
-  PG_PASSWORD: ${PG_PASSWORD:?PG_PASSWORD is required}
-  PG_DATABASE: ${PG_DATABASE:-lot}
-  # Worker PG pool (4–200).
-  PG_POOL_MAX: ${PG_POOL_MAX:-20}
-  REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379
-  SECRET_MASTER_KEY: ${SECRET_MASTER_KEY:-}
-  MODEL_ALLOW_PRIVATE_URLS: ${MODEL_ALLOW_PRIVATE_URLS:-0}
-  MODEL_ALLOWED_PRIVATE_HOSTS: ${MODEL_ALLOWED_PRIVATE_HOSTS:-}
-  # Standalone 3-category Model Settings env fallbacks
-  LLM_DEFAULT: ${LLM_DEFAULT:-openai}
-  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-  OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
-  OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1}
-  OPENAI_PROTOCOL: ${OPENAI_PROTOCOL:-responses}
-  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-  ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-https://api.anthropic.com}
-  ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-4-20250514}
-  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-  GEMINI_BASE_URL: ${GEMINI_BASE_URL:-https://generativelanguage.googleapis.com}
-  DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
-  DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com/v1}
-  MOONSHOT_API_KEY: ${MOONSHOT_API_KEY:-}
-  MOONSHOT_BASE_URL: ${MOONSHOT_BASE_URL:-https://api.moonshot.cn/v1}
-  DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
-  DASHSCOPE_LLM_BASE_URL: ${DASHSCOPE_LLM_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
-  ARK_API_KEY: ${ARK_API_KEY:-}
-  ARK_BASE_URL: ${ARK_BASE_URL:-https://ark.cn-beijing.volces.com/api/v3}
-  OPENAI_IMAGE_BASE_URL: ${OPENAI_IMAGE_BASE_URL:-https://api.openai.com/v1}
-  IMAGE_GEN_API_KEY: ${IMAGE_GEN_API_KEY:-}
-  SEEDREAM_BASE_URL: ${SEEDREAM_BASE_URL:-https://ark.cn-beijing.volces.com/api/v3}
-  IMAGE_GEN_TIMEOUT_MS: ${IMAGE_GEN_TIMEOUT_MS:-900000}
-  SEEDANCE_BASE_URL: ${SEEDANCE_BASE_URL:-https://ark.cn-beijing.volces.com/api/v3}
-  VIDEO_GEN_API_KEY: ${VIDEO_GEN_API_KEY:-}
-  SEEDANCE_USE_ASSET_URLS: ${SEEDANCE_USE_ASSET_URLS:-0}
-  BIGMODEL_API_KEY: ${BIGMODEL_API_KEY:-}
-  DEBUG_LLM: ${DEBUG_LLM:-}
-  # Hosts web_fetch may reach on private addresses (comma-separated); empty keeps them blocked.
-  WEB_FETCH_ALLOW_HOSTS: ${WEB_FETCH_ALLOW_HOSTS:-}
-  # Public addresses
-  CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost}
-  # Absolute base for static file URLs (assets/documents/uploads).
-  PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
-  # PPT thumbnails
-  PPT_PREVIEW: ${PPT_PREVIEW:-1}
-  PPT_SOFFICE_PATH: ${PPT_SOFFICE_PATH:-soffice}
-  PPT_PDFTOPPM_PATH: ${PPT_PDFTOPPM_PATH:-pdftoppm}
-
+# Optional single-user deployment. Run docker compose up -d --build.
+# Only nginx publishes a loopback port. Keep one server per SQLite volume.
 services:
-  postgres:
-    # Runtime no longer uses pgvector/RAG/embeddings; this image is retained so
-    # historical migration 0026-knowledge-index.ts replays cleanly on fresh volumes.
-    image: pgvector/pgvector:pg16
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: ${PG_USER:-postgres}
-      POSTGRES_PASSWORD: ${PG_PASSWORD:?PG_PASSWORD is required}
-      POSTGRES_DB: ${PG_DATABASE:-lot}
-      TZ: UTC
-      PGTZ: UTC
-    command: ["postgres", "-c", "timezone=UTC"]
-    volumes:
-      - pg_data:/var/lib/postgresql/data
-      # Runs only on first init of an empty data volume.
-      - ./deploy/postgres/init.sql:/docker-entrypoint-initdb.d/10-init.sql:ro
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${PG_USER:-postgres} -d ${PG_DATABASE:-lot}"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
-
-  redis:
-    image: redis:7-alpine
-    restart: unless-stopped
-    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD is required}", "--appendonly", "yes"]
-    volumes:
-      - redis_data:/data
-    healthcheck:
-      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 5s
-    environment:
-      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
-
   server:
-    # Image built separately from `Dockerfile` (see docs/deployment.md):
-    #   docker build -t lot-agent-app:1.0 -f Dockerfile .
-    image: lot-agent-app:1.0
+    image: lot-agent-app:local
+    build:
+      context: .
+      dockerfile: Dockerfile
     restart: unless-stopped
+    stop_grace_period: 60s
     environment:
-      <<: *app-env
+      LOT_HOST: 0.0.0.0
+      PORT: "3000"
+      LOT_DATA_DIR: /app/data
       FEISHU_ENABLED: ${FEISHU_ENABLED:-1}
       FEISHU_LONG_CONNECTION: ${FEISHU_LONG_CONNECTION:-1}
-      ROLE: server
-      PORT: "3000"
+      NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      globle: ${globle:-0}
+      SECRET_MASTER_KEY: ${SECRET_MASTER_KEY:-}
+      MODEL_ALLOW_PRIVATE_URLS: ${MODEL_ALLOW_PRIVATE_URLS:-0}
+      MODEL_ALLOWED_PRIVATE_HOSTS: ${MODEL_ALLOWED_PRIVATE_HOSTS:-}
+      # Standalone 3-category Model Settings env fallbacks
+      LLM_DEFAULT: ${LLM_DEFAULT:-openai}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1}
+      OPENAI_PROTOCOL: ${OPENAI_PROTOCOL:-responses}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-https://api.anthropic.com}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-4-20250514}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_BASE_URL: ${GEMINI_BASE_URL:-https://generativelanguage.googleapis.com}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com/v1}
+      MOONSHOT_API_KEY: ${MOONSHOT_API_KEY:-}
+      MOONSHOT_BASE_URL: ${MOONSHOT_BASE_URL:-https://api.moonshot.cn/v1}
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      DASHSCOPE_LLM_BASE_URL: ${DASHSCOPE_LLM_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      ARK_API_KEY: ${ARK_API_KEY:-}
+      ARK_BASE_URL: ${ARK_BASE_URL:-https://ark.cn-beijing.volces.com/api/v3}
+      OPENAI_IMAGE_BASE_URL: ${OPENAI_IMAGE_BASE_URL:-https://api.openai.com/v1}
+      IMAGE_GEN_API_KEY: ${IMAGE_GEN_API_KEY:-}
+      SEEDREAM_BASE_URL: ${SEEDREAM_BASE_URL:-https://ark.cn-beijing.volces.com/api/v3}
+      IMAGE_GEN_TIMEOUT_MS: ${IMAGE_GEN_TIMEOUT_MS:-900000}
+      SEEDANCE_BASE_URL: ${SEEDANCE_BASE_URL:-https://ark.cn-beijing.volces.com/api/v3}
+      VIDEO_GEN_API_KEY: ${VIDEO_GEN_API_KEY:-}
+      SEEDANCE_USE_ASSET_URLS: ${SEEDANCE_USE_ASSET_URLS:-0}
+      BIGMODEL_API_KEY: ${BIGMODEL_API_KEY:-}
+      # Hosts web_fetch may reach on private addresses (comma-separated); empty keeps them blocked.
+      WEB_FETCH_ALLOW_HOSTS: ${WEB_FETCH_ALLOW_HOSTS:-}
+      # Browser and media addresses
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost}
+      # Absolute base for static file URLs (assets/documents/uploads).
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      # PPT thumbnails
+      PPT_PREVIEW: ${PPT_PREVIEW:-1}
+      PPT_SOFFICE_PATH: ${PPT_SOFFICE_PATH:-soffice}
+      PPT_PDFTOPPM_PATH: ${PPT_PDFTOPPM_PATH:-pdftoppm}
     volumes:
       - app_data:/app/data
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    # Uncomment to reach the API directly (bypassing nginx) for debugging:
-    # ports:
-    #   - "3000:3000"
-
-  worker:
-    # Same image as `server` (one build, two roles via ROLE).
-    image: lot-agent-app:1.0
-    restart: unless-stopped
-    environment:
-      <<: *app-env
-      ROLE: worker
-    # The shared image's HEALTHCHECK probes :3000/health, which only the server
-    # serves. The worker has no HTTP port, so disable it to avoid a false
-    # "unhealthy" status (the process staying up is the liveness signal here).
-    healthcheck:
-      disable: true
-    volumes:
-      - app_data:/app/data
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
 
   web:
-    # Image built separately from `Dockerfile.web` (see docs/deployment.md):
-    #   docker build -t lot-agent-web:1.0 -f Dockerfile.web .
-    image: lot-agent-web:1.0
+    image: lot-agent-web:local
+    build:
+      context: .
+      dockerfile: Dockerfile.web
     restart: unless-stopped
     ports:
-      - "${WEB_PORT:-80}:80"
+      - "127.0.0.1:${WEB_PORT:-80}:80"
     depends_on:
-      - server
+      server:
+        condition: service_healthy
 
 volumes:
-  pg_data:
-  redis_data:
   app_data:

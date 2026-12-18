@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { HttpVideoGenerationProvider, OpenaiVideoAdapter, ProviderError } from "@lot-agent/core";
 import sharp from "sharp";
+import { QUEUE_STOPPED } from "../jobs/local-queue.js";
 import {
   applyImageRedo,
   runGenerationJob,
@@ -22,7 +23,7 @@ function fakeDeps(provider: JobGenerationProvider, over: Partial<RunJobDeps> = {
       createAsset: vi.fn(async (a) => { calls.asset = a; }),
       updateMessageGeneration: vi.fn(async (id, patch) => { calls.message.push({ id, ...patch }); }),
       getTaskVendorId: vi.fn(async () => null),
-      claimChatVideoSubmission: vi.fn(async () => true),
+      claimVideoSubmission: vi.fn(async () => true),
       setTaskVendorId: vi.fn(async (_id, v) => { calls.vendorIdSet = v; }),
       getTaskStatus: vi.fn(async () => "running"),
       getAsset: vi.fn(async () => ({ user_id: "u1" })),
@@ -54,7 +55,7 @@ describe("chat video submission", () => {
     const { deps, calls } = fakeDeps(provider);
     const stored = new Map<string, string>();
     vi.mocked(deps.db.getTaskVendorId).mockImplementation(async id => stored.get(id) ?? null);
-    vi.mocked(deps.db.claimChatVideoSubmission).mockImplementation(async id => {
+    vi.mocked(deps.db.claimVideoSubmission).mockImplementation(async id => {
       if (stored.has(id)) return false;
       stored.set(id, "");
       return true;
@@ -70,7 +71,7 @@ describe("chat video submission", () => {
     await runGenerationJob(deps, chat, "video");
     expect(deps.cache.get).not.toHaveBeenCalled();
     expect(deps.cache.set).not.toHaveBeenCalled();
-    expect(deps.db.claimChatVideoSubmission).toHaveBeenCalledWith("job1", "u1");
+    expect(deps.db.claimVideoSubmission).toHaveBeenCalledWith("job1", "u1");
     expect(provider.create).toHaveBeenCalledTimes(2);
     expect(provider.poll.mock.calls).toEqual([["video-1"], ["video-2"], ["video-1"]]);
   });
@@ -88,6 +89,29 @@ describe("chat video submission", () => {
     expect(provider.poll).not.toHaveBeenCalled();
   });
 
+  it("does not resubmit a standalone video with a missing vendor receipt or mask it with cached output", async () => {
+    const { provider, deps, stored } = setup();
+    stored.set(job.id, "");
+    await expect(runGenerationJob(deps, job, "video")).rejects.toMatchObject({ errorCode: "VIDEO_RESULT_UNKNOWN" });
+    expect(provider.create).not.toHaveBeenCalled();
+    expect(deps.cache.get).not.toHaveBeenCalled();
+  });
+
+  it("leaves the message live when shutdown interrupts polling, then resumes using the same vendor ID", async () => {
+    const { provider, deps, calls } = setup();
+    const controller = new AbortController();
+    provider.poll.mockImplementationOnce(async () => {
+      controller.abort(QUEUE_STOPPED);
+      throw new Error("shutdown");
+    });
+    await expect(runGenerationJob({ ...deps, signal: controller.signal }, job, "video")).rejects.toThrow("shutdown");
+    expect(calls.message).toEqual([]);
+    await runGenerationJob(deps, job, "video");
+    expect(provider.create).toHaveBeenCalledOnce();
+    expect(provider.poll.mock.calls.map(([id]) => id)).toEqual(["video-1", "video-1"]);
+    expect(calls.message.at(-1).status).toBe("completed");
+  });
+
   it("distinguishes confirmed rejection from an uncertain submission", async () => {
     const { deps, provider, calls } = setup();
     const denied = new ProviderError("generation", "create", "REAL_PERSON_REJECTED", { httpStatus: 400 });
@@ -98,7 +122,7 @@ describe("chat video submission", () => {
 
   it("checks cancellation again after the durable claim and before spending", async () => {
     const { deps, provider } = setup();
-    vi.mocked(deps.db.claimChatVideoSubmission).mockImplementationOnce(async () => {
+    vi.mocked(deps.db.claimVideoSubmission).mockImplementationOnce(async () => {
       vi.mocked(deps.db.getTaskStatus).mockResolvedValue("cancelled");
       return true;
     });
@@ -128,7 +152,8 @@ describe("runGenerationJob", () => {
       try { diagnostic = (await runGenerationJob(deps, job, "video")).error ?? ""; }
       catch (error) { diagnostic = (error as Error).message; }
       const visibleErrors = calls.message.map((message: { metadata: { error?: string } }) => message.metadata.error).join(" ");
-      expect(diagnostic).toMatch(/HTTP_ERROR|TASK_FAILED|TRANSPORT_ERROR/);
+      if (phase === "create") expect(diagnostic).toBe("VIDEO_RESULT_UNKNOWN");
+      else expect(diagnostic).toMatch(/TASK_FAILED|TRANSPORT_ERROR/);
       expect(diagnostic + visibleErrors + JSON.stringify(log.mock.calls)).not.toMatch(/SENTINEL|private\.example|material_token|Bearer/);
       expect(fetcher.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(phase === "resume" ? 0 : 1);
     } finally { log.mockRestore(); vi.unstubAllGlobals(); }
@@ -178,7 +203,7 @@ describe("runGenerationJob", () => {
       await runGenerationJob(deps, { ...job, input }, "video");
       expect(resolveReferenceUrl).toHaveBeenCalledOnce();
       expect(provider.create).toHaveBeenCalledOnce();
-      expect(vi.mocked(deps.cache.get).mock.calls[0][0]).toBe(vi.mocked(deps.cache.get).mock.calls[1][0]);
+      expect(deps.cache.get).toHaveBeenCalledOnce();
     } finally { log.mockRestore(); }
   });
 
@@ -338,17 +363,18 @@ describe("runGenerationJob", () => {
     expect(deps.meter.record).not.toHaveBeenCalled();
   });
 
-  it("marks the message failed and preserves the create response for the UI tooltip", async () => {
+  it("marks a missing video receipt as uncertain without exposing a raw vendor response", async () => {
     const rawResponse = '{"id":"task_1","object":"video","status":"queued","progress":0}';
     const provider: JobGenerationProvider = {
       create: vi.fn(async () => { throw new Error(`未返回任务ID：${rawResponse}`); }),
       poll: vi.fn(),
     };
     const { deps, calls } = fakeDeps(provider);
-    await expect(runGenerationJob(deps, job, "video")).rejects.toThrow(rawResponse);
+    await expect(runGenerationJob(deps, job, "video")).rejects.toThrow("VIDEO_RESULT_UNKNOWN");
     expect(provider.poll).not.toHaveBeenCalled();
     expect(calls.message.at(-1)).toMatchObject({ id: "m1", status: "failed" });
-    expect(calls.message.at(-1).metadata.error).toContain(rawResponse);
+    expect(calls.message.at(-1).metadata).toMatchObject({ errorCode: "VIDEO_RESULT_UNKNOWN", unknownResult: true });
+    expect(calls.message.at(-1).metadata.error).not.toContain(rawResponse);
     expect(deps.meter.record).not.toHaveBeenCalled();
   });
 
@@ -484,6 +510,17 @@ describe("runGenerationJob", () => {
     expect(deps.db.setTaskVendorId).toHaveBeenCalledWith("job1", "vendor_abc");
     expect(calls.vendorIdSet).toBe("vendor_abc");
     expect(provider.poll).toHaveBeenCalledWith("vendor_abc");
+  });
+
+  it("resumes from an image receipt committed before the vendor task ID was saved", async () => {
+    const provider = {
+      create: vi.fn(),
+      poll: vi.fn(async () => ({ status: "completed", progress: 100, url: "https://vendor.example/result.png" })),
+    };
+    const { deps } = fakeDeps(provider, { hasImageReceipts: async () => true });
+    await runGenerationJob(deps, job, "image");
+    expect(provider.create).not.toHaveBeenCalled();
+    expect(provider.poll).toHaveBeenCalledWith("receipt:0");
   });
 
   it("resumes polling with the stored vendor task id without re-creating", async () => {

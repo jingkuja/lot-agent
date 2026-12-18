@@ -16,6 +16,24 @@ afterEach(() => {
 
 const prompt: DisplayMessage = { id: "prompt", role: "user", content: "生成一段 15 秒的短视频" };
 
+it.each(["general", "image", "video"] as const)("offers setup for %s on a fresh installation", (id) => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const chatRoot = createRoot(host);
+  root = chatRoot;
+  const onOpenModelSettings = vi.fn();
+  const onSend = vi.fn();
+  act(() => chatRoot.render(createElement(ChatPanel, {
+    agent: { id, type: id, name: id, description: "", defaultModelId: "", toolNames: [] },
+    messages: [], activeConversationId: null, isStreaming: false, onSend, onStop: vi.fn(),
+    modelCatalog: { llm: [], image: [], video: [] }, onModelChange: vi.fn(), onOpenModelSettings,
+  })));
+  expect(host.querySelector(".chat-mascot")).not.toBeNull();
+  act(() => host.querySelector<HTMLButtonElement>(".model-setup-trigger")!.click());
+  expect(onOpenModelSettings).toHaveBeenCalledWith(id === "general" ? "llm" : id);
+  expect(onSend).not.toHaveBeenCalled();
+});
+
 function renderVideoChat() {
   const host = document.createElement("div");
   document.body.append(host);

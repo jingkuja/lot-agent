@@ -6,7 +6,7 @@ import path from "node:path";
 import { defineConfig, type Connect, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 
-const FALLBACK_TARGET = "http://localhost:3000";
+const FALLBACK_TARGET = "http://127.0.0.1:3000";
 
 /**
  * Desktop development reads the Electron server setting per request, just
@@ -93,6 +93,11 @@ function devProxyPlugin(mode: string): Plugin {
           url.startsWith("/api/") ||
           url.startsWith("/static/")
         ) {
+          if (req.headers.origin && req.headers.origin !== "http://" + req.headers.host) {
+            res.writeHead(403);
+            res.end();
+            return;
+          }
           proxyRequest(req, res, mode === "desktop" ? desktopServerUrl() ?? FALLBACK_TARGET : FALLBACK_TARGET);
           return;
         }
@@ -107,12 +112,7 @@ export default defineConfig(({ mode }) => ({
   // Nginx and Electron both serve assets at the origin root, including on nested workspace deep links.
   base: "/",
   server: {
-    // Let a phone or another machine on the LAN open the dev workspace via
-    // this machine's IP address. The API remains behind the same Vite proxy.
-    host: "0.0.0.0",
-    // Vite rejects unknown Host headers by default. Permit the deployment
-    // domain when it is reverse-proxied to this local dev server.
-    allowedHosts: ["aigc.todoucloud.com","todoucloud.com"],
+    host: "127.0.0.1",
     port: 5173,
   },
 }));

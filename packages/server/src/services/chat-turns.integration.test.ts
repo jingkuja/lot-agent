@@ -1,11 +1,7 @@
 import { randomUUID } from "node:crypto";
-import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SkillLoader, ToolRegistry, type ChatChunk, type Message, type ToolCall } from "@lot-agent/core";
 import { DB } from "../db/database.js";
-import { agentRunState } from "../db/migrations/0034-agent-run-state.js";
-import { chatSubmissionKey } from "../db/migrations/0119-chat-submission-key.js";
-import { loadRepoEnv } from "../env-file.js";
 import { createMediaGenerationTools } from "../tools/generate-media.js";
 import { AgentService } from "./agent-service.js";
 import { MessageRepository } from "./message-repository.js";
@@ -16,42 +12,15 @@ const image = (outputIndex = 1, prompt = "kitten"): ToolCall => ({
 });
 const video = (): ToolCall => ({ id: randomUUID(), name: "generate_video", arguments: { prompt: "dancing cat" } });
 
-describe.skipIf(process.env.REACT_PG_TEST !== "1")("chat turn persistence and media permissions on PostgreSQL", () => {
-  const schema = `chat_media_test_${randomUUID().replaceAll("-", "")}`;
-  let pool: pg.Pool;
+describe("chat turn persistence and media permissions on SQLite", () => {
+  let pool: DB["pool"];
   let db: DB;
-  let created = false;
-
   beforeAll(async () => {
-    const env: NodeJS.ProcessEnv = { ...process.env, VITEST: undefined };
-    loadRepoEnv({ env });
-    const host = env.PG_HOST ?? "localhost";
-    if (!["localhost", "127.0.0.1", "::1"].includes(host)) throw new Error("Integration test requires a local PostgreSQL host");
-    pool = new pg.Pool({
-      host, port: Number(env.PG_PORT) || 5432, user: env.PG_USER ?? "postgres", password: env.PG_PASSWORD,
-      database: env.PG_DATABASE ?? "lot", options: `-c search_path=${schema}`, connectionTimeoutMillis: 3000,
-    });
-    await pool.query(`CREATE SCHEMA ${schema}`);
-    created = true;
-    await pool.query(`
-      CREATE TABLE conversations(id UUID PRIMARY KEY,user_id TEXT,active_run_id UUID,run_started_at TIMESTAMPTZ,
-        next_seq BIGINT DEFAULT 0,metadata JSONB DEFAULT '{}',agent_id TEXT DEFAULT 'general',model TEXT,provider TEXT);
-      CREATE TABLE messages(id UUID PRIMARY KEY,conversation_id UUID,role TEXT,content TEXT,tool_call_id TEXT,
-        token_count INTEGER,model TEXT,latency_ms INTEGER,metadata JSONB,status TEXT,seq BIGINT,created_at TIMESTAMPTZ DEFAULT now(),
-        UNIQUE(conversation_id,seq));
-      CREATE TABLE message_tool_calls(message_id UUID,tool_call_id TEXT,tool_name TEXT,tool_input JSONB,created_at TIMESTAMPTZ DEFAULT now());
-      CREATE TABLE tasks(id UUID PRIMARY KEY,type TEXT,user_id TEXT,input JSONB,status TEXT DEFAULT 'pending',
-        vendor_task_id TEXT,updated_at TIMESTAMPTZ DEFAULT now());
-    `);
-    await agentRunState.up(pool);
-    await chatSubmissionKey.up(pool);
-    db = Object.assign(Object.create(DB.prototype), { pool });
+    db = new DB({ path: ":memory:" });
+    await db.migrate();
+    pool = db.pool;
   });
-
-  afterAll(async () => {
-    if (created) await pool.query(`DROP SCHEMA ${schema} CASCADE`);
-    await pool?.end();
-  });
+  afterAll(async () => { await db?.close(); });
 
   async function conversation() {
     const cid = randomUUID();
@@ -74,7 +43,7 @@ describe.skipIf(process.env.REACT_PG_TEST !== "1")("chat turn persistence and me
       const service: AgentService = Object.assign(Object.create(AgentService.prototype), {
         agentConfig: {}, db, toolRegistry, messageRepo: new MessageRepository(db), runRepository: new RunRepository(pool),
         agentRegistry: { get: () => ({ id: "general", toolNames: ["generate_image", "generate_video"], systemPrompt: "sys" }) },
-        skillLoader: new SkillLoader(), pgAdapter: { list: async () => [] }, modelRegistry: { getConfig: () => undefined },
+        skillLoader: new SkillLoader(), memoryAdapter: { list: async () => [] }, modelRegistry: { getConfig: () => undefined },
         jobQueue: { enqueue: async () => {} }, generationSupportsProgress: { image: false, video: false },
         modelSettings: {
           resolveLlmProvider: async () => {
@@ -211,10 +180,10 @@ describe.skipIf(process.env.REACT_PG_TEST !== "1")("chat turn persistence and me
     await send("生成一段猫咪跳舞的视频");
     await expectSubmissions(1, "video");
     const [id] = published;
-    const claim = () => db.claimChatVideoSubmission(id, "owner");
+    const claim = () => db.claimVideoSubmission(id, "owner");
     expect(await claim()).toBe(false);
     await pool.query("UPDATE tasks SET status='running' WHERE id=$1", [id]);
-    expect(await db.claimChatVideoSubmission(id, "other")).toBe(false);
+    expect(await db.claimVideoSubmission(id, "other")).toBe(false);
     expect((await Promise.all([claim(), claim()])).sort()).toEqual([false, true]);
     expect(await claim()).toBe(false);
   });

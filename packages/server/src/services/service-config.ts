@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { AppConfigSchema } from "@lot-agent/core";
+import { dataDir } from "../paths.js";
 import { loadLlmConfig } from "../config.js";
 import { parseMiniprogramConfig } from "../miniprogram/models.js";
 import type { ServiceConfig } from "./agent-service.js";
@@ -17,24 +18,15 @@ export async function loadServiceConfig(root: string): Promise<ServiceConfig> {
   const modelCatalog = (raw as { modelCatalog: ServiceConfig["modelCatalog"] }).modelCatalog;
   const miniprogram = parseMiniprogramConfig((raw as { miniprogram?: unknown }).miniprogram);
 
-  const pgPassword = process.env.PG_PASSWORD;
-  if (!pgPassword) throw new Error("PG_PASSWORD is required");
-
   return {
     llm,
     models: config.models ?? [],
     modelCatalog,
     miniprogram,
-    debug: process.env.DEBUG === "1",
+    debug: process.env.NODE_ENV !== "production" && process.env.DEBUG === "1",
     agent: config.agent as ServiceConfig["agent"],
     mcpConfigPath: resolve(root, "config/mcp-servers.json"),
     skillsDir: resolve(root, "skills"),
-    db: {
-      host: process.env.PG_HOST ?? "localhost",
-      port: Number(process.env.PG_PORT) || 5432,
-      user: process.env.PG_USER ?? "postgres",
-      password: pgPassword,
-      database: process.env.PG_DATABASE ?? "lot",
-    },
+    db: { path: resolve(dataDir(root), "agent.db") },
   };
 }

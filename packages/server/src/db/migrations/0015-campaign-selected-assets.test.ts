@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { campaignSelectedAssets } from "./0015-campaign-selected-assets.js";
-import { migrations } from "./index.js";
+import { migrations } from "./legacy.js";
 
 describe("campaign selected assets migration", () => {
   it("adds selected_assets onto marketing campaigns", async () => {

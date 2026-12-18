@@ -1,4 +1,5 @@
 import { useI18n } from "../i18n/index.js";
+import appIcon from "../assets/lot/app-icon.svg";
 
 interface BrandHeaderProps {
   onCollapse?: () => void;
@@ -16,6 +17,10 @@ export function BrandHeader({
 
   return (
     <div className="sidebar-top-bar">
+      <div className="sidebar-wordmark">
+        <img src={appIcon} alt="" width="36" height="36" draggable={false} />
+        Lot Agent
+      </div>
       {onCollapse && (
         <button
           type="button"

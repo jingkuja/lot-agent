@@ -1,6 +1,6 @@
-.model-settings-dialog {
+.account-dialog.model-settings-dialog {
   width: min(980px, 100%);
-  max-height: min(860px, calc(100vh - 36px));
+  max-height: min(860px, calc(100vh - 48px));
 }
 
 .model-settings-body {
@@ -52,8 +52,8 @@
 }
 
 .model-settings-tab.active {
-  background: var(--bg-card);
-  color: var(--text);
+  background: var(--lot-gold);
+  color: var(--lot-ink);
   box-shadow: var(--shadow-sm);
 }
 
@@ -155,8 +155,8 @@
 }
 
 .ms-provider-item.active {
-  background: color-mix(in srgb, var(--accent) 10%, var(--bg-card));
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  background: var(--bg-active);
+  border-color: color-mix(in srgb, var(--lot-gold) 60%, var(--border));
 }
 
 .ms-status-dot {
@@ -584,11 +584,16 @@
 }
 
 .ms-editor-actions {
+  position: sticky;
+  bottom: 0;
+  background: var(--bg-card);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding-top: 4px;
+  padding-block: 10px;
+  border-top: 1px solid var(--border);
 }
 
 .ms-editor-actions-left,
@@ -715,11 +720,16 @@
   white-space: nowrap;
 }
 
-@media (max-width: 780px) {
+@media (max-width: 860px) {
   .ms-layout {
-    grid-template-columns: 1fr;
+    display: flex;
+    flex-direction: column;
     overflow-y: auto;
   }
+
+  .ms-rail, .ms-detail { flex-shrink: 0; overflow: visible; }
+  .ms-editor-head, .ms-editor-actions-right, .ms-field-label-row { flex-wrap: wrap; }
+  .ms-field-note, .ms-env-tag { overflow-wrap: anywhere; }
 
   .ms-rail {
     border-right: 0;

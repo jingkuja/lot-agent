@@ -13,7 +13,7 @@ Lot Agent 是一个面向个人直连模型生态的独立本地 AI 个人助理
 
 ## 三分类模型设置
 
-启动时系统自动初始化唯一本地用户，无需登录鉴权；所有 API Key 与可选火山引擎 IAM 凭据经 AES-256-GCM 加密后持久化到 PostgreSQL（由 `SECRET_MASTER_KEY` 保护）。
+启动时自动初始化唯一本地用户。模型 API Key 与可选火山引擎 IAM 凭据经 AES-256-GCM 加密后保存在 SQLite 中。对话和附件保存在本机。使用云端模型时，请求仍会发送到所选供应商。
 
 ### 内置 10 个官方预设与自定义协议（见 [presets.ts](packages/server/src/model-settings/presets.ts)）
 
@@ -38,10 +38,10 @@ TypeScript + ESM + pnpm workspace：
 
 | 包 | 职责边界 |
 | --- | --- |
-| [`@lot-agent/core`](packages/core) | Agent 循环、LLM 提供器（OpenAI / Responses / Anthropic / Gemini / Retry）、图片与视频适配器、工具契约、技能加载与上下文/记忆抽象（不依赖 `pg` 或 `ioredis`） |
-| [`@lot-agent/server`](packages/server) | Hono HTTP API、本地用户上下文注入、三分类 `model-settings`、火山方舟 IAM 签名、PostgreSQL 仓储、文件生成、飞书与 BullMQ Worker |
+| [`@lot-agent/core`](packages/core) | Agent 循环、LLM 提供器（OpenAI / Responses / Anthropic / Gemini / Retry）、图片与视频适配器、工具契约、技能加载与上下文/记忆抽象 |
+| [`@lot-agent/server`](packages/server) | Hono HTTP API、本地用户上下文注入、三分类 `model-settings`、火山方舟 IAM 签名、SQLite 仓储、文件生成、飞书与进程内任务调度 |
 | [`@lot-agent/web`](packages/web) | React 19 / Vite 个人助理工作台、三分类模型设置弹窗、悬浮胶囊输入与交互卡片 |
-| [`@lot-agent/desktop`](packages/desktop) | Electron 客户端（复用 Web 前端），提供本地代理、下载、通知、凭据存储与本地工作目录授权 |
+| [`@lot-agent/desktop`](packages/desktop) | Electron 客户端（内置 Web 前端和本地后端），提供本地代理、下载、通知、凭据存储与本地工作目录授权 |
 | [`@lot-agent/miniprogram`](packages/miniprogram) | 微信小程序原生端（图片 / 视频创作、轮询、作品管理与分享） |
 
 ```text
@@ -52,90 +52,49 @@ Web / Electron / 微信小程序
            Hono API
               ├── ModelSettingsService（三分类官方预设 / 自定义 API / 密钥加密 / IAM 签名）
               ├── AgentService（通用助手 / 技能 / 工具 / 记忆 / PPT / 合同对比）
-              ├── PostgreSQL（会话、项目、消息、任务、模型配置与本地用量日志）
-              └── Redis + BullMQ
-                        └── Worker（图片 / 视频生成、文档导出、记忆提取）
+              ├── SQLite（会话、项目、消息、任务、模型配置、长期记忆与用量日志）
+              ├── 本地任务队列（图片、视频、下载、记忆提取）
+              └── 进程内缓存（会话短期记忆、限流计数）
 ```
 
-> 说明：生成的媒体、文档与上传文件默认保存在本地 `data/` 目录。服务启动时会自动执行 [packages/server/src/db/migrations](packages/server/src/db/migrations) 中的版本化迁移（当前最新为 `0118-prune-audio-portrait-model-settings.ts`）。`docker-compose.yml` 中的 PostgreSQL 保留 `pgvector/pgvector:pg16` 镜像，仅用于兼容空库首次启动时顺序重放历史迁移 `0026`。
+## 本地运行
 
-## 本地开发与部署
+### 独立桌面端
 
-### 1. 环境准备与依赖安装
+安装后直接打开应用，在左下角「模型设置」里配置模型。Electron 随应用启动独立的本地 Node 子进程，退出时关闭，无需另装 Node.js、数据库、队列服务或 Docker。安装包内含 Web、服务端、默认配置、技能、字体和平台相关生产依赖。应用只在回环地址上分配临时端口，代理给本地请求添加本次启动专用的凭证。
 
-本地开发建议使用 Node.js 22，仓库已在 [`package.json`](package.json) 锁定 `pnpm@10.33.0`，并需要 PostgreSQL 与 Redis：
+- 桌面数据位于 Electron `userData/data/`，数据库为 `agent.db`。macOS 默认位置为 `~/Library/Application Support/Lot Agent/data/`，Windows 为 `%APPDATA%\Lot Agent\data`。
+- `userData/master-key.enc` 由系统安全存储保护。备份前完全退出应用，将密钥文件与数据目录一并备份。恢复密钥还需要原系统用户的密钥存储。
+- 默认使用独立模式。仅显式选择远端时才连接其他服务。启动参数 `--local` 可切回本地。
+- 本地文件和对话不会自动从旧服务器导入。升级前保留旧库、主密钥和原文件目录。不要删除旧数据卷。
+- 云端模型、飞书、海报参考库等联网功能需要对应服务可用。仅本机可访问的链接无法用于外部分享或供云端抓取。
+
+### 源码开发
+
+使用支持 `node:sqlite` 的 Node.js（推荐 22.23.4 或 24 LTS）和 `pnpm@10.33.0`。
 
 ```bash
 corepack enable
 pnpm install --frozen-lockfile
-pnpm --filter @lot-agent/core build
-cp .env.example .env
-```
-
-可使用 Docker 快速启动本地数据库与 Redis：
-
-```bash
-docker run -d --name lot-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=lot -p 127.0.0.1:5432:5432 pgvector/pgvector:pg16
-docker run -d --name lot-redis -p 127.0.0.1:6379:6379 redis:7
-```
-
-### 2. 配置环境变量
-
-编辑 `.env`（完整模板见 [`.env.example`](.env.example)，Docker 部署模板见 [`deploy/.env.example`](deploy/.env.example)），核心基础变量如下：
-
-```dotenv
-PG_HOST=localhost
-PG_PORT=5432
-PG_USER=postgres
-PG_PASSWORD=postgres
-PG_DATABASE=lot
-REDIS_URL=redis://localhost:6379
-REDIS_PASSWORD=
-
-# 用于加密数据库中的模型 API Key、IAM 凭据、飞书密钥与签名临时链接
-SECRET_MASTER_KEY=your-64-hex-secret-key
-
-PORT=3000
-CORS_ORIGIN=http://localhost:5173
-PUBLIC_BASE_URL=
-```
-
-可使用 `openssl rand -hex 32` 生成 `SECRET_MASTER_KEY`。模型 API Key 推荐直接在应用左下角 **模型设置** 界面配置并加密存库；未在界面配置时，系统会自动回退读取 `.env` 中的厂商密钥环境变量（如 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY`、`DEEPSEEK_API_KEY`、`MOONSHOT_API_KEY`、`DASHSCOPE_API_KEY`、`ARK_API_KEY`、`IMAGE_GEN_API_KEY`、`VIDEO_GEN_API_KEY`）。
-
-非秘密的模型默认参数与 Agent 提示词位于 [`config/default.json`](config/default.json)；MCP 服务列表位于 [`config/mcp-servers.json`](config/mcp-servers.json)。如需生成 PPT 页面缩略图，可安装 LibreOffice 与 `pdftoppm` 并配置 `PPT_SOFFICE_PATH` / `PPT_PDFTOPPM_PATH`（未安装时仍可正常导出 `.pptx`）。
-
-### 3. 启动开发环境
-
-首次初始化空库建议先启动服务端完成迁移：
-
-```bash
-pnpm dev:server
-```
-
-迁移完成后，在根目录启动全栈开发进程：
-
-```bash
-pnpm dev
-```
-
-`pnpm dev` 会并行启动 4 个进程：
-
-| 进程 | 用途 |
-| --- | --- |
-| `core` | 监听并增量构建 `@lot-agent/core` |
-| `server` | Hono HTTP API（默认 `:3000`） |
-| `worker` | BullMQ 异步任务消费者（图片 / 视频生成等） |
-| `web` | Vite 开发服务器（默认 `:5173`，自动代理 `/api` 与 `/static`） |
-
-访问 [http://localhost:5173](http://localhost:5173) 即可使用，服务端健康检查地址为 `/health`。也可按需单独启动桌面端：
-
-```bash
 pnpm dev:desktop
 ```
 
-### 4. Docker Compose 部署
+如需开发浏览器版，在仓库根目录运行以下命令并打开 [本地工作台](http://127.0.0.1:5173)。
 
-容器编排模板位于 [`docker-compose.yml`](docker-compose.yml)，环境变量模板位于 [`deploy/.env.example`](deploy/.env.example)（复制为 `.env` 并填好 `PG_PASSWORD`、`REDIS_PASSWORD` 与 `SECRET_MASTER_KEY` 后使用 `docker compose up -d` 启动 `postgres`、`redis`、`server`、`worker` 与 `web`）。
+```bash
+pnpm --filter @lot-agent/core build
+pnpm dev
+```
+
+`pnpm dev` 启动 core 增量构建、Hono API（默认 `127.0.0.1:3000`）和 Vite。后端启动会自动建库并应用 [SQLite 迁移](packages/server/src/db/migrations/index.ts)。[本地调度器](packages/server/src/jobs/local-queue.ts) 直接消费任务表。重启后按持久化回执恢复可续作的任务，未知写入需核实，避免重复付费。
+
+浏览器版默认使用仓库根目录 `data/`，可通过 `LOT_DATA_DIR` 设置绝对路径。每个目录只能由一个后端打开。未提供 `SECRET_MASTER_KEY` 时会生成 `data/.master-key`，请和整个数据目录一起妥善备份。桌面版与浏览器版默认使用独立数据目录。
+
+[.env.example](.env.example) 提供可选设置。使用源码版时，可通过 `.env` 配置模型回退凭据和私有模型地址白名单。打包桌面版不会读取开发目录的 `.env`。模型默认参数位于 [config/default.json](config/default.json)。PPT 缩略图可选安装 LibreOffice 和 `pdftoppm`，生成 `.pptx` 无需这两个程序。
+
+### 可选容器部署
+
+[docker-compose.yml](docker-compose.yml) 仅启动 server 和 web。运行 `docker compose up -d --build` 后可在本机访问 [Web 界面](http://127.0.0.1)。配置模板见 [deploy/.env.example](deploy/.env.example)。
 
 ## API 路由概览
 

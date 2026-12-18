@@ -1,4 +1,7 @@
+import { setTimeout as wait } from "node:timers/promises";
 import { Hono } from "hono";
+import { DB } from "../db/database.js";
+import { LocalJobQueue } from "../jobs/local-queue.js";
 import { expect, it, vi } from "vitest";
 import type { AgentService } from "../services/agent-service.js";
 import { createGenerationRoutes } from "./conversations.js";
@@ -6,6 +9,7 @@ import { createGenerationRoutes } from "./conversations.js";
 function setup() {
   const metadata = new Map<string, Record<string, unknown>>();
   const db = {
+    pool: { transaction: (work: () => Promise<unknown>) => work() },
     getConversation: vi.fn(async () => ({ user_id: "owner", agent_id: "image" })),
     claimConversationRun: vi.fn(async () => true),
     releaseConversationRun: vi.fn(async () => {}),
@@ -150,4 +154,51 @@ it("carries the original task and missing count into a download retry", async ()
   expect(db.updateMessageGeneration).toHaveBeenCalledWith("original-message", expect.objectContaining({
     metadata: expect.objectContaining({ originalTaskId: "original", missing: 2 }),
   }), { conversationId: "chat", userId: "owner" });
+});
+
+it("rolls back both messages and the task on an interrupted submission, even if the worker wakes during the transaction", async () => {
+  const db = new DB({ path: ":memory:" });
+  const jobQueue = new LocalJobQueue(db);
+  const handler = vi.fn(async () => ({ assets: [] }));
+  try {
+    await db.migrate();
+    await db.createConversation("chat", "local", undefined, undefined, "image", "owner");
+    jobQueue.process("image.generate", handler);
+    await jobQueue.start();
+    // Let the startup scan finish first. This enqueue wakes an idle queue inside the transaction.
+    await wait(10);
+    const service = { db, jobQueue, generationSupportsProgress: { image: true }, generateTitle: async () => null } as unknown as AgentService;
+    const app = new Hono<{ Variables: { userId: string } }>();
+    app.use("*", async (c, next) => { c.set("userId", "owner"); await next(); });
+    app.route("/", createGenerationRoutes(service));
+    app.onError(() => new Response(null, { status: 500 }));
+    const submit = (signal?: AbortSignal) => app.request("/chat/generations", {
+      method: "POST", signal,
+      body: JSON.stringify({ mediaType: "image", prompt: "a dog", requestId: "submission-transaction-1" }),
+    });
+    const controller = new AbortController();
+    const add = db.addMessage.bind(db);
+    const spy = vi.spyOn(db, "addMessage").mockImplementation(async (...args) => {
+      await add(...args);
+      if (args[2] === "assistant") {
+        await wait(10);
+        controller.abort();
+      }
+    });
+    expect((await submit(controller.signal)).status).toBe(500);
+    expect(controller.signal.aborted).toBe(true);
+    spy.mockRestore();
+    expect(await db.getMessages("chat")).toEqual([]);
+    expect((await db.pool.query("SELECT id FROM tasks")).rows).toEqual([]);
+    expect(handler).not.toHaveBeenCalled();
+    const accepted = await submit();
+    expect(accepted.status).toBe(202);
+    const { taskId } = await accepted.json() as { taskId: string };
+    expect((await db.getMessages("chat"))[1].metadata).toMatchObject({ taskId, submissionTaskId: taskId });
+    expect(await (await submit()).json()).toMatchObject({ taskId });
+    await vi.waitFor(() => expect(handler).toHaveBeenCalledOnce());
+  } finally {
+    await jobQueue.close();
+    await db.close();
+  }
 });

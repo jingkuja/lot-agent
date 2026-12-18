@@ -926,7 +926,19 @@ export const InputBox = forwardRef<InputBoxHandle, InputBoxProps>(function Input
         </div>
 
         <div className="input-toolbar-right">
-          {onModelChange && !imageMode && (
+          {noModels && onOpenModelSettings ? (
+            <button
+              type="button"
+              className="model-setup-trigger"
+              onClick={() => onOpenModelSettings(settingsCategory)}
+              disabled={disabled}
+            >
+              <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                <path d="m10 2 8 4.5v7L10 18l-8-4.5v-7zM2 6.5l8 4.4 8-4.4M10 11v7" strokeLinejoin="round" />
+              </svg>
+              {t("配置模型")}
+            </button>
+          ) : onModelChange && !imageMode && (
             <ModelPicker models={pickerModels} value={pickerSelected} onChange={onModelChange} disabled={disabled} />
           )}
           {imageMode && (

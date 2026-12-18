@@ -21,13 +21,12 @@ interface JobMeta {
 }
 
 /**
- * Pure in-memory job queue — no Redis required. Intended for unit tests and
- * local development, and the contract baseline for real backends (BullMQ).
+ * Pure in-memory job queue for tests and ephemeral workloads.
  *
  * v2 semantics: delayed execution, cancellation (pending + running), bounded
  * retries (`maxAttempts`), idempotency keys, per-job `JobControl` (abort signal
  * + heartbeat). `priority` is accepted for API parity but has no effect here
- * (jobs run immediately on their own microtask); real ordering is a BullMQ concern.
+ * (jobs run immediately on their own microtask).
  *
  * IMPORTANT: `process(type, handler)` MUST be called before `enqueue(type, ...)`.
  * If no handler is registered at enqueue time, the job stays "pending" forever.

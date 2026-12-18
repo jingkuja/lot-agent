@@ -1,6 +1,8 @@
 import { DesktopToolHost } from "./tool-host.js";
 import { DesktopUpdater } from "./updater.js";
 import path from "node:path";
+import { randomBytes } from "node:crypto";
+import { startBackend } from "./backend.js";
 import { fileURLToPath } from "node:url";
 import {
   app,
@@ -21,14 +23,7 @@ import { SecureTokenStore, type TokenCipher } from "./secure-token.js";
 import { classifyWindowOpen } from "./window-open.js";
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
-/** Dev mode loads the vite dev server (HMR); prod loads the loopback server. */
-const isDev = process.env.LOT_DESKTOP_DEV === "1";
-const DEV_SERVER_URL = process.env.LOT_DEV_SERVER_URL ?? "http://localhost:5173";
-
-// Unpackaged dev runs would otherwise derive the userData dir from the scoped
-// package name ("@lot-agent/desktop"); pin it so dev and packaged builds share
-// config/token — and so the vite dev proxy can find config.json (see
-// packages/web/vite.config.ts).
+const projectRoot = path.resolve(moduleDir, "../../../..");
 app.setName("Lot Agent");
 
 let mainWindow: BrowserWindow | null = null;
@@ -54,19 +49,13 @@ if (!gotLock) {
 }
 
 function tokenCipher(): TokenCipher {
-  if (safeStorage.isEncryptionAvailable()) {
+  if (safeStorage.isEncryptionAvailable() && (process.platform !== "linux" || safeStorage.getSelectedStorageBackend() !== "basic_text")) {
     return {
       encrypt: (plain) => safeStorage.encryptString(plain),
       decrypt: (encrypted) => safeStorage.decryptString(encrypted),
     };
   }
-  // Linux without a keyring etc. — base64 is NOT encryption, just framing;
-  // the token file is still 0600 in the user's own profile dir.
-  console.warn("[lot-agent] safeStorage unavailable, token stored obfuscated only");
-  return {
-    encrypt: (plain) => Buffer.from(plain, "utf8"),
-    decrypt: (encrypted) => encrypted.toString("utf8"),
-  };
+  throw new Error("无法访问系统安全存储，请先解锁钥匙串或启用系统密钥服务");
 }
 
 function buildMenu(): void {
@@ -106,14 +95,16 @@ function buildMenu(): void {
 }
 
 function setupTray(): void {
+  const iconFile = process.platform === "darwin" ? "tray-iconTemplate.png" : "tray-icon.png";
   const iconPath = app.isPackaged
-    ? path.join(process.resourcesPath, "icons", "tray-icon.png")
-    : path.resolve(moduleDir, "../../build/tray-icon.png");
+    ? path.join(process.resourcesPath, "icons", iconFile)
+    : path.resolve(moduleDir, "../../build", iconFile);
   const icon = nativeImage.createFromPath(iconPath);
   if (icon.isEmpty()) {
     console.warn("[lot-agent] tray icon missing:", iconPath);
     return;
   }
+  if (process.platform === "darwin") icon.setTemplateImage(true);
   tray = new Tray(icon);
   tray.setToolTip("Lot Agent");
 
@@ -137,26 +128,42 @@ async function main(): Promise<void> {
   const userData = app.getPath("userData");
   const configFile = path.join(userData, "config.json");
   let config = readConfig(configFile);
-  const tokenStore = new SecureTokenStore(
-    path.join(userData, "session-token"),
-    tokenCipher()
-  );
-
-  const serverUrl = resolveServerUrl({
-    argv: process.argv, config, isDev,
+  const cipher = tokenCipher();
+  const tokenStore = new SecureTokenStore(path.join(userData, "session-token"), cipher);
+  const remote = resolveServerUrl({
+    argv: process.argv, config,
     bundledDefault: process.env.LOT_DESKTOP_DEFAULT_SERVER_URL,
   });
-  if (!tokenMatchesServer(config, serverUrl)) tokenStore.set(null);
-  // Persist the effective origin so the Vite dev proxy and native tools agree.
-  // This also binds secure storage to the selected backend across restarts.
-  config = { ...config, serverUrl, tokenServerUrl: serverUrl };
+  const backend = remote ? null : await startBackend({
+    root: app.isPackaged ? path.join(process.resourcesPath, "runtime") : projectRoot,
+    userData,
+    cipher,
+    onExit: () => {
+      if (!isQuitting) dialog.showErrorBox("Lot Agent", "内置服务意外退出，请重新打开应用");
+      app.quit();
+    },
+  });
+  if (backend) {
+    let stopped = false;
+    app.on("before-quit", (event) => {
+      if (stopped) return;
+      event.preventDefault();
+      void backend.close().then(() => { stopped = true; app.quit(); });
+    });
+  }
+  let serverUrl = remote ?? backend!.url;
+  if (!remote || !tokenMatchesServer(config, remote)) tokenStore.set(null);
+  // Never persist an ephemeral local port or treat old auto-saved cloud
+  // defaults as a request to send the user's data to a remote service.
+  config = { ...config, remote: !!remote, serverUrl: remote ?? undefined, tokenServerUrl: remote ?? undefined };
   writeConfig(configFile, config);
 
   let rendererOrigin = "";
   const toolHost = new DesktopToolHost({
     getWindow: () => mainWindow,
-    getServerUrl: () => config.serverUrl!,
+    getServerUrl: () => serverUrl,
     getToken: () => tokenStore.get(),
+    getLocalToken: () => serverUrl === backend?.url ? backend.token : undefined,
     getRendererOrigin: () => rendererOrigin,
   });
   app.on("before-quit", () => toolHost.reset());
@@ -179,14 +186,16 @@ async function main(): Promise<void> {
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
+    if (url === serverUrl) return { ok: true };
     const probe = await probeServer(url);
     if (!probe.ok) return probe;
     toolHost.reset();
-    const changed = config.serverUrl !== url;
-    if (changed) tokenStore.set(null);
-    config = { ...config, serverUrl: url, tokenServerUrl: url };
+    tokenStore.set(null);
+    serverUrl = url;
+    config = { ...config, remote: true, serverUrl: url, tokenServerUrl: url };
     writeConfig(configFile, config);
-    if (changed) mainWindow?.webContents.reload();
+    await backend?.close();
+    mainWindow?.webContents.reload();
     return { ok: true };
   };
 
@@ -195,7 +204,7 @@ async function main(): Promise<void> {
     tokenStore,
     toolHost,
     updater,
-    getServerUrl: () => config.serverUrl!,
+    getServerUrl: () => serverUrl,
     setServerUrl,
   });
 
@@ -203,20 +212,16 @@ async function main(): Promise<void> {
 
   buildMenu();
 
-  // ── Loopback server (prod): static web app + reverse proxy ─────────────────
-  let serverPort = 0;
-  if (!isDev) {
-    const webDistDir = app.isPackaged
-      ? path.join(process.resourcesPath, "web-dist")
-      : path.resolve(moduleDir, "../../../web/dist");
-    const server = await startLocalServer({
-      webDistDir,
-      getServerUrl: () => config.serverUrl!,
-      onServerUrlChange: setServerUrl,
-    });
-    serverPort = server.port;
-    app.on("quit", () => void server.close());
-  }
+  // The same transport serves unpackaged development and installed builds.
+  const session = randomBytes(32).toString("hex");
+  const server = await startLocalServer({
+    webDistDir: app.isPackaged ? path.join(process.resourcesPath, "web-dist") : path.join(projectRoot, "packages/web/dist"),
+    getServerUrl: () => serverUrl,
+    onServerUrlChange: setServerUrl,
+    session,
+    backend,
+  });
+  app.on("quit", () => void server.close());
 
   mainWindow = new BrowserWindow({
     width: 1280,
@@ -226,7 +231,7 @@ async function main(): Promise<void> {
     title: "Lot Agent",
     show: false,
     // Matches the web light-theme --bg so the pre-paint flash is themed.
-    backgroundColor: "#f0f0f5",
+    backgroundColor: "#fffaf1",
     ...(process.platform === "darwin"
       ? { titleBarStyle: "hiddenInset" as const }
       : {}),
@@ -262,11 +267,18 @@ async function main(): Promise<void> {
     else mainWindow?.flashFrame(false);
   });
 
-  const loadUrl = isDev ? DEV_SERVER_URL : `http://127.0.0.1:${serverPort}/`;
-  console.log(`[lot-agent] loading ${loadUrl} (server: ${config.serverUrl})`);
+  const loadUrl = `http://127.0.0.1:${server.port}/`;
+  console.log(`[lot-agent] loading ${loadUrl} (${remote ? "remote" : "local"})`);
   rendererOrigin = new URL(loadUrl).origin;
   mainWindow.webContents.session.webRequest.onBeforeSendHeaders((details, callback) => {
-    callback({ requestHeaders: toolHost.attachHeader(details.url, details.webContentsId ?? -1, details.method, details.requestHeaders) });
+    const headers = toolHost.attachHeader(details.url, details.webContentsId ?? -1, details.method, details.requestHeaders);
+    for (const key of Object.keys(headers)) {
+      if (["x-lot-desktop-session", "x-lot-local-token"].includes(key.toLowerCase())) delete headers[key];
+    }
+    if (mainWindow && details.webContentsId === mainWindow.webContents.id && new URL(details.url).origin === rendererOrigin) {
+      headers["X-Lot-Desktop-Session"] = session;
+    }
+    callback({ requestHeaders: headers });
   });
   mainWindow.webContents.on("will-navigate", (event, url) => {
     if (new URL(url).origin !== rendererOrigin) event.preventDefault();
@@ -295,10 +307,9 @@ app.on("before-quit", () => {
 });
 
 app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") app.quit();
+  app.quit();
 });
 
 app.on("activate", () => {
-  if (BrowserWindow.getAllWindows().length === 0) void main();
-  else mainWindow?.show(); // dock click after hide-to-tray
+  mainWindow?.show(); // dock click after hide-to-tray
 });

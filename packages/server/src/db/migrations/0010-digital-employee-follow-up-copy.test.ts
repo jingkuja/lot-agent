@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { QueryClient } from "../migration-runner.js";
-import { migrations } from "./index.js";
+import { migrations } from "./legacy.js";
 import { digitalEmployeeFollowUpCopy } from "./0010-digital-employee-follow-up-copy.js";
 
 function recordingClient() {

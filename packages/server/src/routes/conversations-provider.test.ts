@@ -19,6 +19,7 @@ function setup(category: ModelCategory) {
     listDefaults: async () => defaults,
   } as ModelSettingsRepository);
   const db = {
+    pool: { transaction: (work: () => Promise<unknown>) => work() },
     getConversation: async () => ({ user_id: "u", agent_id: category }),
     createConversation: vi.fn(async (_id, _title, model, provider) => ({ model, provider })),
     addMessage: vi.fn(), updateMessageGeneration: vi.fn(),

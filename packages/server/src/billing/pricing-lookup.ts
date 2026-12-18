@@ -1,17 +1,20 @@
 import type { ModelConfig, ModelType } from "@lot-agent/core";
-import { catalogModelConfig } from "../services/agent-service.js";
-import type { ModelCatalogConfig } from "../models/catalog.js";
+import { resolvePricing, type ModelCatalogConfig } from "../models/catalog.js";
 
-/**
- * Shared pricing-lookup builder for `UsageMeter` (#18): static `models` config
- * wins when it has an entry, otherwise fall back to the tokenhub model
- * catalog's pricing table. Both the server (agent-service.ts) and the worker
- * (workers/index.ts) must resolve dynamically-discovered model ids the same
- * way — the worker previously only checked the static map, so
- * `memory.extract` jobs running on a dynamic tokenhub model id were silently
- * skipped as "unknown model" instead of being billed via the catalog
- * fallback like the server's chat path.
- */
+/** Synthesize a ModelConfig (for the UsageMeter) for a dynamically-discovered
+ * model id that isn't in the static config, using the catalog's pricing table
+ * with per-type default fallback. */
+export function catalogModelConfig(
+  cfg: ModelCatalogConfig,
+  id: string,
+  type: ModelType
+): ModelConfig {
+  const p = resolvePricing(cfg, id, type);
+  const billingUnit = type === "llm" ? "token" : type === "video" ? "second" : "image";
+  return { id, type, provider: "", billingUnit, ...p, enabled: true };
+}
+
+/** Chat and background tasks share the same pricing resolution for dynamically configured models. */
 export function makePricingLookup(
   staticLookup: (id: string) => ModelConfig | undefined,
   catalog: ModelCatalogConfig,

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { customerProductMarketingLink } from "./0016-customer-product-marketing-link.js";
-import { migrations } from "./index.js";
+import { migrations } from "./legacy.js";
 
 describe("customer product marketing link migration", () => {
   it("adds and backfills marketing product references", async () => {

@@ -25,9 +25,9 @@ try {
     import { createRoot } from 'react-dom/client';
     import { Workspace } from ${JSON.stringify(resolve(root, "packages/web/src/pages/Workspace.tsx"))};
     import { LanguageProvider } from ${JSON.stringify(resolve(root, "packages/web/src/i18n/index.tsx"))};
-    import { setToken } from ${JSON.stringify(resolve(root, "packages/web/src/api/client.ts"))};
+    import appIcon from ${JSON.stringify(resolve(root, "packages/web/src/assets/lot/app-icon.svg"))};
     import ${JSON.stringify(resolve(root, "packages/web/src/App.css"))};
-    setToken('agent-navigation-test');
+    window.expectedAppIcon = appIcon;
     const modelCatalog = {
       llm: [{ id: 'test-llm', type: 'llm', provider: 'test' }],
       image: [{ id: 'gpt-image-1.5', type: 'image', provider: 'test' }],
@@ -41,13 +41,14 @@ try {
     configFile: false,
     root: temp,
     esbuild: { jsx: "automatic" },
-    optimizeDeps: { include: ["react", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime", "react-dom", "react-markdown", "remark-gfm"] },
+    optimizeDeps: { include: ["react", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime", "react-dom", "react-markdown", "remark-gfm", "qrcode"] },
     resolve: {
       alias: {
         react: resolve(root, "packages/web/node_modules/react"),
         "react-dom": resolve(root, "packages/web/node_modules/react-dom"),
         "react-markdown": resolve(root, "packages/web/node_modules/react-markdown"),
         "remark-gfm": resolve(root, "packages/web/node_modules/remark-gfm"),
+        qrcode: resolve(root, "packages/web/node_modules/qrcode"),
       },
     },
     server: { host: "127.0.0.1", port: 0, fs: { allow: [root, temp] } },
@@ -80,6 +81,7 @@ try {
     if (request.method() !== "GET") writes.push({ path, body: request.postDataJSON() });
     if (path === "/api/public/product") return json({ globle: 1 });
     if (path === "/api/agents") return json(agents);
+    if (path === "/api/tasks/fixture-task") return json({ id: "fixture-task", status: "running", progress: 25 });
     if (path === "/api/conversations/projects") return json([]);
     if (path === "/api/conversations") {
       if (request.method() === "POST") {
@@ -119,7 +121,13 @@ try {
     await page.screenshot({ path: join(screenshotDir, name), animations: "disabled" });
   };
 
-  assert.equal(await page.locator(".chat-empty-title").textContent(), "有什么可以帮您？");
+  assert.match(await page.locator(".chat-empty-title").textContent(), /^(早上好|下午好|晚上好)，我是乐乐！$/);
+  await page.locator(".chat-mascot").evaluate((image) => image.decode());
+  const logo = page.locator(".sidebar-wordmark img");
+  await logo.evaluate((image) => image.decode());
+  assert.ok(await logo.evaluate((image) => image.getAttribute("src") === window.expectedAppIcon));
+  const logoBox = await logo.boundingBox();
+  assert.equal(logoBox.width, logoBox.height);
   assert.equal(await page.locator(".sidebar-new-chat-btn").isVisible(), true);
   assert.equal(await page.getByText("general 历史记录", { exact: true }).isVisible(), true);
   assert.equal(await page.getByText("image 历史记录", { exact: true }).isVisible(), true);
@@ -153,10 +161,19 @@ try {
 
   await page.getByRole("button", { name: "Collapse sidebar" }).click();
   assert.equal(await page.locator(".sidebar-expand").isVisible(), true);
+  await page.locator(".sidebar-expand").click();
+  await page.locator(".sidebar-new-chat-btn").click();
+  assert.match(await page.locator(".chat-empty-title").textContent(), /Lele!/);
+  await snap("home-en-dark.png");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator(".sidebar-expand").waitFor();
+  await page.locator(".chat-quick-chip").first().waitFor();
+  assert.ok(await page.locator(".chat-panel").evaluate((panel) => panel.scrollWidth <= panel.clientWidth));
+  await snap("home-en-compact.png");
 
   assert.deepEqual(errors, []);
   assert.deepEqual(unexpectedRequests, []);
-  console.log("PASS: Image 4 sidebar, unified chats, direct mode switch, image submission, account menu, EN/dark/collapsed layouts.");
+  console.log("PASS Lot Agent welcome, sidebar, mode switching, image submission, account menu and English dark and compact layouts.");
 } catch (error) {
   console.error({ errors, unexpectedRequests, body: await page?.locator("body").innerText() });
   throw error;

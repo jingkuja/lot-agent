@@ -360,6 +360,9 @@ export function Sidebar({
 
         <div className="sidebar-section-label project-section-label">{t("聊天")}</div>
         {regularConversations.map(renderConversation)}
+        {!normalizedQuery && !loadingMore && conversations.length === 0 && (
+          <div className="sidebar-history-hint">{t("对话会保存在这里")}</div>
+        )}
         {normalizedQuery && filteredConversations.length === 0 && (
           <div className="sidebar-search-empty">{t("暂无匹配聊天")}</div>
         )}

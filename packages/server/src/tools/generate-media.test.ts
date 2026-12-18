@@ -58,9 +58,23 @@ describe("chat media generation", () => {
     expect(db.createChatGeneration).not.toHaveBeenCalled();
   });
 
+  it("checks the abort signal through commit but preserves the receipt on a later disconnect", async () => {
+    const { db, publish, registry, context } = setup();
+    const controller = new AbortController();
+    db.createChatGeneration.mockImplementationOnce(async (_input, signal) => {
+      expect(signal?.aborted).toBe(false);
+      controller.abort();
+      return true;
+    });
+    await registry.execute("generate_video", { prompt: "sunrise" }, { ...context, signal: controller.signal });
+    expect(db.createChatGeneration.mock.calls[0][1]?.aborted).toBe(true);
+    expect(publish).toHaveBeenCalledOnce();
+    expect(db.failUnpublishedChatGeneration).not.toHaveBeenCalled();
+  });
+
   it("fences late delivery and never re-publishes after an ambiguous queue error", async () => {
     const { run, db, publish } = setup();
-    publish.mockRejectedValueOnce(new Error("Redis timeout"));
+    publish.mockRejectedValueOnce(new Error("queue unavailable"));
     expect((await run("generate_video")).isError).toBe(true);
     const [{ taskId, messageId }] = db.createChatGeneration.mock.calls[0];
     expect(db.failUnpublishedChatGeneration).toHaveBeenCalledWith(taskId, messageId, expect.any(String));

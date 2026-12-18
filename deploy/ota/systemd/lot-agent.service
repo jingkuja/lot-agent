@@ -10,7 +10,7 @@ Wants=network-online.target
 Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=/opt/lot-agent
-ExecStart=/usr/bin/docker compose up -d
+ExecStart=/usr/bin/docker compose up -d --no-build server web
 ExecStop=/usr/bin/docker compose down
 TimeoutStartSec=300
 

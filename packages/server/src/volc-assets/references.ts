@@ -23,7 +23,7 @@ export async function resolveSeedanceReference(
     if (!useLibrary) throw new GenerationError("GENERATION_FAILED", "当前 Seedance 渠道使用素材链接，请提供图片、视频或音频 URL。");
     const id = /^asset:\/\/([A-Za-z0-9_-]{1,128})$/i.exec(url)?.[1];
     if (!id) throw new GenerationError("GENERATION_FAILED", "素材地址无效。");
-    const { rows } = await db.pool.query<{ owner_id: string; state: string; deleted: boolean }>(
+    const { rows } = await db.pool.query<{ owner_id: string; state: string; deleted: number }>(
       "SELECT owner_id, state, deleted FROM volc_assets WHERE remote_id=$1", [id],
     );
     if (rows.length && !rows.some(row => row.owner_id === owner && row.state === "active" && !row.deleted)) {
@@ -52,9 +52,9 @@ export async function resolveSeedanceReference(
     return (base ?? "") + signed;
   }
 
-  // Existing uploads and generated assets are queued when first referenced. The asset lock serializes this insert with deletion.
+  // Check ownership and enqueue in a single write so deletion cannot race the insert.
   await db.pool.query(`INSERT INTO volc_assets (asset_id, owner_id)
-    SELECT id, user_id FROM assets WHERE id=$1 AND user_id=$2 FOR SHARE
+    SELECT id, user_id FROM assets WHERE id=$1 AND user_id=$2
     ON CONFLICT (asset_id, owner_id) DO NOTHING`, [asset.id, owner]);
   const deadline = Date.now() + 120_000;
   do {

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { customerAcquisition } from "./0013-customer-acquisition.js";
-import { migrations } from "./index.js";
+import { migrations } from "./legacy.js";
 
 describe("customer acquisition migration", () => {
   it("registers the independent cohort-marketing lifecycle", async () => {

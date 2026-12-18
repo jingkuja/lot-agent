@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { catalogModelConfig } from "../services/agent-service.js";
+import { catalogModelConfig } from "./pricing-lookup.js";
 import type { ModelCatalogConfig } from "../models/catalog.js";
 
 const cfg: ModelCatalogConfig = {

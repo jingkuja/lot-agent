@@ -1,4 +1,4 @@
-import type pg from "pg";
+import type { SqliteDatabase } from "../db/sqlite.js";
 import type { LLMRetryPolicy } from "@lot-agent/core";
 import type { SecretBox } from "../auth/secret-box.js";
 import type {
@@ -8,8 +8,6 @@ import type {
   ModelProtocol,
   ModelProviderRecord,
   ProviderExtraSecrets,
-  ProviderModelEntry,
-  ProviderSettings,
 } from "./types.js";
 
 export interface ModelSettingsRepository {
@@ -33,17 +31,17 @@ interface RawProviderRow {
   api_key_encrypted: string;
   extra_secrets_encrypted: string;
   retry_policy: LLMRetryPolicy;
-  models: ProviderModelEntry[] | null;
-  settings: ProviderSettings | null;
-  enabled: boolean;
+  models: string;
+  settings: string;
+  enabled: number;
   sort_order: number;
-  created_at: Date;
-  updated_at: Date;
+  created_at: string;
+  updated_at: string;
 }
 
-export class PgModelSettingsRepository implements ModelSettingsRepository {
+export class SqliteModelSettingsRepository implements ModelSettingsRepository {
   constructor(
-    private readonly pool: Pick<pg.Pool, "query" | "connect">,
+    private readonly pool: SqliteDatabase,
     private readonly secretBox: Pick<SecretBox, "seal" | "open">,
   ) {}
 
@@ -83,12 +81,12 @@ export class PgModelSettingsRepository implements ModelSettingsRepository {
       apiKey: row.api_key_encrypted ? this.secretBox.open(row.api_key_encrypted) : "",
       extraSecrets: this.decodeExtraSecrets(row.extra_secrets_encrypted),
       retryPolicy: row.retry_policy,
-      models: Array.isArray(row.models) ? row.models : [],
-      settings: row.settings && typeof row.settings === "object" ? row.settings : {},
+      models: JSON.parse(row.models),
+      settings: JSON.parse(row.settings),
       enabled: Boolean(row.enabled),
       sortOrder: Number(row.sort_order ?? 0),
-      createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
-      updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
     };
   }
 
@@ -106,38 +104,15 @@ export class PgModelSettingsRepository implements ModelSettingsRepository {
   }
 
   async createProvider(record: Omit<ModelProviderRecord, "createdAt" | "updatedAt">): Promise<ModelProviderRecord> {
-    const { rows } = await this.pool.query<RawProviderRow>(
-      `INSERT INTO model_providers (
-         id, category, kind, preset_id, display_name, protocol, base_url,
-         api_key_encrypted, extra_secrets_encrypted, retry_policy, models, settings, enabled, sort_order
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13, $14)
-       RETURNING *`,
-      [
-        record.id,
-        record.category,
-        record.kind,
-        record.presetId,
-        record.displayName,
-        record.protocol,
-        record.baseUrl,
-        record.apiKey ? this.secretBox.seal(record.apiKey) : "",
-        this.encodeExtraSecrets(record.extraSecrets),
-        record.retryPolicy,
-        JSON.stringify(record.models),
-        JSON.stringify(record.settings),
-        record.enabled,
-        record.sortOrder,
-      ],
-    );
-    return this.toRecord(rows[0]);
+    return this.writeProvider(record, false);
   }
 
   async upsertProvider(record: Omit<ModelProviderRecord, "createdAt" | "updatedAt">): Promise<ModelProviderRecord> {
-    const { rows } = await this.pool.query<RawProviderRow>(
-      `INSERT INTO model_providers (
-         id, category, kind, preset_id, display_name, protocol, base_url,
-         api_key_encrypted, extra_secrets_encrypted, retry_policy, models, settings, enabled, sort_order
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13, $14)
+    return this.writeProvider(record, true);
+  }
+
+  private async writeProvider(record: ModelProviderRecord, update: boolean): Promise<ModelProviderRecord> {
+    const conflict = update ? `
        ON CONFLICT (id) DO UPDATE SET
          category = EXCLUDED.category,
          kind = EXCLUDED.kind,
@@ -152,7 +127,13 @@ export class PgModelSettingsRepository implements ModelSettingsRepository {
          settings = EXCLUDED.settings,
          enabled = EXCLUDED.enabled,
          sort_order = EXCLUDED.sort_order,
-         updated_at = now()
+         updated_at = now()` : "";
+    const { rows } = await this.pool.query<RawProviderRow>(
+      `INSERT INTO model_providers (
+         id, category, kind, preset_id, display_name, protocol, base_url,
+         api_key_encrypted, extra_secrets_encrypted, retry_policy, models, settings, enabled, sort_order
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+       ${conflict}
        RETURNING *`,
       [
         record.id,
@@ -167,7 +148,7 @@ export class PgModelSettingsRepository implements ModelSettingsRepository {
         record.retryPolicy,
         JSON.stringify(record.models),
         JSON.stringify(record.settings),
-        record.enabled,
+        Number(record.enabled),
         record.sortOrder,
       ],
     );
@@ -192,9 +173,7 @@ export class PgModelSettingsRepository implements ModelSettingsRepository {
 
   async setDefaults(entries: ModelDefaultBinding[]): Promise<void> {
     if (!entries.length) return;
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
+    await this.pool.transaction(async client => {
       for (const entry of entries) {
         if (!entry.providerId) {
           await client.query("DELETE FROM model_defaults WHERE scene = $1", [entry.scene]);
@@ -210,12 +189,6 @@ export class PgModelSettingsRepository implements ModelSettingsRepository {
           [entry.scene, entry.providerId, entry.modelId],
         );
       }
-      await client.query("COMMIT");
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
 }

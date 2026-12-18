@@ -8,6 +8,7 @@ function fakeService() {
   return {
     messages,
     db: {
+      pool: { transaction: (work: () => Promise<unknown>) => work() },
       claimConversationRun: vi.fn(async () => true),
       releaseConversationRun: vi.fn(async () => {}),
       getMessages: vi.fn(async () => messages),
@@ -588,11 +589,15 @@ describe("miniprogram video duplicate protection", () => {
     expect(service.db.releaseConversationRun).toHaveBeenCalledTimes(1);
     expect(service.jobQueue.enqueue).toHaveBeenCalledTimes(1);
   });
-  it("never re-enqueues when the first enqueue result was lost", async () => {
-    const service = scenarioService(); service.jobQueue.enqueue.mockRejectedValue(new Error("lost response"));
+  it("replays a committed task after its first response was lost", async () => {
+    const service = scenarioService();
+    service.db.pool.transaction = async (work: () => Promise<void>) => {
+      await work();
+      throw new Error("lost response");
+    };
     const a = app(service); a.onError(() => new Response("unavailable", { status: 500 }));
     expect((await submit(a)).status).toBe(500);
-    expect((await submit(a)).status).toBe(409);
+    expect((await submit(a)).status).toBe(202);
     expect(service.jobQueue.enqueue).toHaveBeenCalledTimes(1);
     expect(service.db.releaseConversationRun).toHaveBeenCalledTimes(2);
   });
@@ -937,7 +942,7 @@ describe("POST /conversations/:id/generations/:messageId/redo", () => {
 
   it("releases the set when queueing fails", async () => {
     const { service, redo, meta } = setup();
-    service.jobQueue.enqueue = vi.fn(async () => { throw new Error("redis down"); });
+    service.jobQueue.enqueue = vi.fn(async () => { throw new Error("queue unavailable"); });
     expect((await redo({ index: 1 })).status).toBe(500);
     expect(meta().redo).toBeUndefined();
   });

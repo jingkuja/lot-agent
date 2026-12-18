@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@fontsource/noto-sans-sc": "5.3.1",
+    "@fontsource/zcool-kuaile": "5.3.1",
     "@lot-agent/core": "workspace:*",
     "node-forge": "^1.4.0",
     "qrcode": "1.5.4",

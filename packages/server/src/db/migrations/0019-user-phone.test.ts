@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { migrations } from "./index.js";
+import { migrations } from "./legacy.js";
 import { userPhone } from "./0019-user-phone.js";
 
 describe("user phone migration", () => {
